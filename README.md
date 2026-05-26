@@ -1,0 +1,97 @@
+# Vidsight
+
+一个本地运行的通用视频总结工具，既有网页界面，也保留 CLI。
+
+网页界面支持：
+
+- 输入 B 站链接
+- 网页里直接播放原视频
+- 展示完整原文转写
+- 用可配置 LLM 做全文总结
+- 保存 LLM 配置到浏览器本地
+
+## 使用
+
+```bash
+./summarize 'https://www.bilibili.com/video/BV...'
+```
+
+如果已经运行过 `./install_local_deps.sh`，推荐直接用项目脚本：
+
+```bash
+./summarize 'https://www.bilibili.com/video/BV...'
+./serve
+```
+
+CLI 也保留：
+
+```bash
+./summarize --asr-model small 'https://www.bilibili.com/video/BV...'
+./summarize --output summary.md 'https://www.bilibili.com/video/BV...'
+./summarize --no-asr 'https://www.bilibili.com/video/BV...'
+./summarize --transcript-file transcript.txt
+```
+
+## 免费本地依赖
+
+公开视频字幕路径不需要第三方 Python 包。无字幕视频需要本机安装：
+
+```bash
+sudo apt install ffmpeg
+curl -LsSf https://astral.sh/uv/install.sh | sh
+UV_CACHE_DIR=.uv-cache uv sync
+```
+
+或者直接运行项目里的安装脚本：
+
+```bash
+./install_local_deps.sh
+```
+
+macOS：
+
+```bash
+brew install ffmpeg
+curl -LsSf https://astral.sh/uv/install.sh | sh
+UV_CACHE_DIR=.uv-cache uv sync
+```
+
+说明：
+
+- `yt-dlp` 用来下载视频音频。
+- `ffmpeg` 是音视频处理基础工具。
+- `faster-whisper` 是本地开源语音识别，不需要 API Key。
+- `uv` 用来创建项目 `.venv` 并安装 Python 依赖，避免 Ubuntu 的 externally-managed-environment 问题。
+- 首次运行 Whisper 会下载模型文件，例如 `base` / `small`，这是免费模型文件，但需要网络。
+
+## 网页入口
+
+启动网页：
+
+```bash
+./serve
+```
+
+打开 `http://127.0.0.1:8000`。
+
+LLM 配置说明：
+
+- `LLM API Base` 默认是 `https://api.deepseek.com/v1`
+- `LLM API Key` 只保存在浏览器本地 `localStorage`
+- `Model` 默认是 `deepseek-chat`
+- 没有填 API Key 时，会自动回退到本地抽取式摘要，页面仍然可用
+
+## 当前能力
+
+- 支持 B 站 `BV...` / `av...` 视频链接。
+- 支持链接里的 `?p=2` 分 P 参数。
+- 优先选择中文字幕，找不到时使用字幕列表里的第一个字幕。
+- 没有公开字幕时，可自动使用本地 Whisper 转写。
+- 网页版会显示完整原文、LLM 总结、关键词和章节结构。
+- 支持已有转写文本：`--transcript-file transcript.txt`。
+
+## 限制
+
+- B 站部分视频可能需要登录态或 cookies，当前没有内置登录支持。
+- 当前摘要是本地抽取式摘要，不调用大模型；优点是无需 API Key，缺点是表达不如 LLM 摘要自然。
+- Whisper 转写速度取决于本机性能；`tiny` 更快但准确率低，`small` 较稳但更慢。

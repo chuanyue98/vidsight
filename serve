@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+if command -v uv >/dev/null 2>&1; then
+  UV_BIN="uv"
+elif [ -x "$HOME/.local/bin/uv" ]; then
+  UV_BIN="$HOME/.local/bin/uv"
+else
+  echo "缺少 uv。请先运行: ./install_local_deps.sh" >&2
+  exit 1
+fi
+
+UV_CACHE_DIR=.uv-cache "$UV_BIN" run uvicorn app:app --host 127.0.0.1 --port 8000 "$@"

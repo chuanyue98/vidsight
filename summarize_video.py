@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""Summarize video content from a Bilibili URL.
+
+The tool prefers official subtitle data when available. It intentionally uses
+only the Python standard library so it can run in a fresh environment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import math
+import os
+import shutil
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+)
+PROJECT_DIR = Path(__file__).resolve().parent
+
+STOPWORDS = {
+    "一个",
+    "一些",
+    "这个",
+    "那个",
+    "这些",
+    "那些",
+    "我们",
+    "你们",
+    "他们",
+    "它们",
+    "自己",
+    "就是",
+    "然后",
+    "因为",
+    "所以",
+    "但是",
+    "如果",
+    "还是",
+    "可以",
+    "可能",
+    "应该",
+    "其实",
+    "比较",
+    "非常",
+    "进行",
+    "通过",
+    "对于",
+    "关于",
+    "以及",
+    "或者",
+    "没有",
+    "不是",
+    "什么",
+    "这样",
+    "这种",
+    "时候",
+    "今天",
+    "大家",
+}
+
+
+@dataclass
+class VideoInfo:
+    title: str
+    bvid: str
+    aid: int | None
+    cid: int
+    page_no: int = 1
+    page_title: str | None = None
+    owner: str | None = None
+    description: str | None = None
+
+
+@dataclass
+class SubtitleLine:
+    start: float
+    end: float
+    text: str
+
+
+class VideoSummaryError(RuntimeError):
+    pass
+
+
+class MissingSubtitleError(VideoSummaryError):
+    pass
+
+
+def fetch_text(url: str, referer: str | None = None) -> str:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/json,text/plain,*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    if referer:
+        headers["Referer"] = referer
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = response.read()
+            charset = response.headers.get_content_charset() or "utf-8"
+            return data.decode(charset, errors="replace")
+    except urllib.error.HTTPError as exc:
+        raise VideoSummaryError(f"请求失败: HTTP {exc.code} {url}") from exc
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"请求失败: {exc.reason} {url}") from exc
+
+
+def extract_initial_state(page_html: str) -> dict[str, Any]:
+    match = re.search(
+        r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*;\s*\(function\(\)",
+        page_html,
+        flags=re.S,
+    )
+    if not match:
+        raise VideoSummaryError("未能解析 B 站页面信息，页面结构可能已变化。")
+    return json.loads(match.group(1))
+
+
+def choose_page(pages: list[dict[str, Any]], requested_page: int | None) -> dict[str, Any]:
+    if not pages:
+        raise VideoSummaryError("未找到视频分 P 信息。")
+    if requested_page is None:
+        return pages[0]
+    for page in pages:
+        if int(page.get("page", 0)) == requested_page:
+            return page
+    raise VideoSummaryError(f"未找到第 {requested_page} P。")
+
+
+def normalize_url(url: str) -> str:
+    """Accept URLs copied from shells where query characters were escaped."""
+    url = url.strip()
+    url = re.sub(r"\\([?&=/#:])", r"\1", url)
+    return url
+
+
+def canonical_bilibili_url(video_id: str, requested_page: int | None) -> str:
+    url = f"https://www.bilibili.com/video/{video_id}/"
+    if requested_page is not None:
+        url += "?" + urllib.parse.urlencode({"p": requested_page})
+    return url
+
+
+def parse_bilibili_url(url: str) -> tuple[str, int | None]:
+    url = normalize_url(url)
+    parsed = urllib.parse.urlparse(url)
+    query = urllib.parse.parse_qs(parsed.query)
+    requested_page = None
+    if "p" in query and query["p"]:
+        try:
+            requested_page = int(query["p"][0])
+        except ValueError:
+            pass
+
+    match = re.search(r"/video/(BV[a-zA-Z0-9]+|av\d+)", parsed.path)
+    if not match:
+        raise VideoSummaryError("当前只支持形如 https://www.bilibili.com/video/BV... 的链接。")
+    return match.group(1), requested_page
+
+
+def get_bilibili_info(video_id: str, requested_page: int | None) -> VideoInfo:
+    params = {"bvid": video_id}
+    if video_id.lower().startswith("av"):
+        params = {"aid": video_id[2:]}
+    api = "https://api.bilibili.com/x/web-interface/view?" + urllib.parse.urlencode(params)
+    payload = json.loads(fetch_text(api, referer="https://www.bilibili.com/"))
+    if payload.get("code") != 0:
+        raise VideoSummaryError(f"视频信息接口返回错误: {payload.get('message') or payload.get('code')}")
+
+    video = payload.get("data") or {}
+    pages = video.get("pages") or []
+    page = choose_page(pages, requested_page)
+
+    bvid = video.get("bvid") or video_id
+    owner = None
+    if isinstance(video.get("owner"), dict):
+        owner = video["owner"].get("name")
+
+    return VideoInfo(
+        title=html.unescape(video.get("title") or "未命名视频"),
+        bvid=bvid,
+        aid=video.get("aid"),
+        cid=int(page["cid"]),
+        page_no=int(page.get("page") or 1),
+        page_title=html.unescape(page.get("part") or "") or None,
+        owner=owner,
+        description=html.unescape(video.get("desc") or "") or None,
+    )
+
+
+def get_subtitle_url(info: VideoInfo) -> str:
+    api = "https://api.bilibili.com/x/player/v2?" + urllib.parse.urlencode(
+        {"bvid": info.bvid, "cid": info.cid}
+    )
+    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{info.bvid}"))
+    if payload.get("code") != 0:
+        raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
+
+    subtitles = (((payload.get("data") or {}).get("subtitle") or {}).get("subtitles") or [])
+    if not subtitles:
+        raise MissingSubtitleError("该视频没有公开字幕。")
+
+    preferred = None
+    for subtitle in subtitles:
+        lan = str(subtitle.get("lan") or "").lower()
+        if lan in {"zh-cn", "zh-hans", "ai-zh"}:
+            preferred = subtitle
+            break
+    preferred = preferred or subtitles[0]
+    subtitle_url = preferred.get("subtitle_url")
+    if not subtitle_url:
+        raise VideoSummaryError("字幕列表存在，但没有可下载的字幕地址。")
+    if subtitle_url.startswith("//"):
+        subtitle_url = "https:" + subtitle_url
+    return subtitle_url
+
+
+def load_bilibili_subtitles(info: VideoInfo) -> list[SubtitleLine]:
+    subtitle_url = get_subtitle_url(info)
+    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{info.bvid}"))
+    lines = []
+    for item in payload.get("body") or []:
+        text = clean_text(str(item.get("content") or ""))
+        if text:
+            lines.append(
+                SubtitleLine(
+                    start=float(item.get("from") or 0),
+                    end=float(item.get("to") or 0),
+                    text=text,
+                )
+            )
+    if not lines:
+        raise VideoSummaryError("字幕文件为空。")
+    return lines
+
+
+def video_embed_url(info: VideoInfo) -> str:
+    query = urllib.parse.urlencode({"bvid": info.bvid, "page": max(1, info.page_no)})
+    return f"https://player.bilibili.com/player.html?{query}"
+
+
+def transcript_lines_to_text(lines: list[SubtitleLine]) -> str:
+    return "\n".join(line.text for line in lines).strip()
+
+
+def transcript_lines_to_timestamped_text(lines: list[SubtitleLine]) -> str:
+    rendered = []
+    for line in lines:
+        if line.start or line.end:
+            rendered.append(f"[{format_time(line.start)}-{format_time(line.end)}] {line.text}")
+        else:
+            rendered.append(line.text)
+    return "\n".join(rendered).strip()
+
+
+def clean_text(value: str) -> str:
+    value = html.unescape(value)
+    value = re.sub(r"<[^>]+>", "", value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def load_transcript_file(path: str) -> list[SubtitleLine]:
+    with open(path, "r", encoding="utf-8") as handle:
+        text = clean_text(handle.read())
+    if not text:
+        raise VideoSummaryError("转写文本为空。")
+    return [SubtitleLine(start=0, end=0, text=text)]
+
+
+def require_command(name: str, install_hint: str) -> str:
+    path = shutil.which(name)
+    if path:
+        return path
+    venv_path = PROJECT_DIR / ".venv" / "bin" / name
+    if venv_path.exists():
+        return str(venv_path)
+    raise VideoSummaryError(f"缺少命令 `{name}`。\n安装参考:\n{install_hint}")
+
+
+def download_audio(url: str, work_dir: Path) -> Path:
+    yt_dlp = require_command(
+        "yt-dlp",
+        "  ./install_local_deps.sh\n"
+        "或手动执行: uv sync",
+    )
+    output_template = str(work_dir / "audio.%(ext)s")
+    command = [
+        yt_dlp,
+        "--no-playlist",
+        "-f",
+        "bestaudio/best",
+        "-o",
+        output_template,
+        url,
+    ]
+    run_command(command, "下载音频失败")
+
+    candidates = [
+        path
+        for path in work_dir.glob("audio.*")
+        if path.is_file() and path.suffix.lower() not in {".json", ".part", ".ytdl"}
+    ]
+    if not candidates:
+        raise VideoSummaryError("yt-dlp 执行完成，但没有找到下载后的音频文件。")
+    return max(candidates, key=lambda path: path.stat().st_size)
+
+
+def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str) -> str:
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise VideoSummaryError(
+            "缺少 Python 包 `faster-whisper`。\n安装参考:\n  ./install_local_deps.sh\n或手动执行: uv sync"
+        ) from exc
+
+    whisper = WhisperModel(model, device="cpu", compute_type="int8")
+    segments, _ = whisper.transcribe(str(audio_path), language=normalize_asr_language(language))
+    transcript_parts = [segment.text.strip() for segment in segments if segment.text.strip()]
+    transcript = "\n".join(transcript_parts).strip()
+    transcript_path = work_dir / f"{audio_path.stem}.txt"
+    transcript_path.write_text(transcript, encoding="utf-8")
+    return transcript
+
+
+def normalize_asr_language(language: str) -> str | None:
+    value = language.strip().lower()
+    if not value or value == "auto":
+        return None
+    aliases = {"chinese": "zh", "中文": "zh", "zh-cn": "zh", "mandarin": "zh"}
+    return aliases.get(value, value)
+
+
+def run_command(command: list[str], error_prefix: str) -> None:
+    try:
+        subprocess.run(command, check=True)
+    except subprocess.CalledProcessError as exc:
+        raise VideoSummaryError(f"{error_prefix}，退出码 {exc.returncode}。") from exc
+
+
+def transcribe_video_url(
+    url: str,
+    work_dir: str | None,
+    keep_files: bool,
+    model: str,
+    language: str,
+) -> list[SubtitleLine]:
+    if work_dir:
+        directory = Path(work_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        audio_path = download_audio(url, directory)
+        transcript = transcribe_audio(audio_path, directory, model, language)
+    else:
+        with tempfile.TemporaryDirectory(prefix="video-summarizer-") as temp_dir:
+            directory = Path(temp_dir)
+            audio_path = download_audio(url, directory)
+            transcript = transcribe_audio(audio_path, directory, model, language)
+            if keep_files:
+                keep_dir = Path("video-summarizer-work")
+                keep_dir.mkdir(exist_ok=True)
+                for path in directory.iterdir():
+                    shutil.copy2(path, keep_dir / path.name)
+
+    if not transcript:
+        raise VideoSummaryError("转写结果为空。")
+    return [SubtitleLine(start=0, end=0, text=transcript)]
+
+
+def split_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
+    sentences = [clean_text(part) for part in parts if clean_text(part)]
+    if len(sentences) <= 1:
+        sentences = [s for s in re.split(r"(?<=[,.，])\s*", text) if clean_text(s)]
+    return sentences
+
+
+def tokenize(text: str) -> list[str]:
+    chinese: list[str] = []
+    for block in re.findall(r"[\u4e00-\u9fff]{2,}", text):
+        chinese.extend(block[idx : idx + 2] for idx in range(0, max(0, len(block) - 1)))
+    latin = re.findall(r"[A-Za-z][A-Za-z0-9_+-]{2,}", text.lower())
+    tokens = chinese + latin
+    return [token for token in tokens if token not in STOPWORDS]
+
+
+def sentence_scores(sentences: list[str]) -> list[tuple[int, float]]:
+    freqs = Counter()
+    for sentence in sentences:
+        freqs.update(tokenize(sentence))
+    if not freqs:
+        return [(idx, 1.0) for idx, _ in enumerate(sentences)]
+
+    max_freq = max(freqs.values())
+    normalized = {token: count / max_freq for token, count in freqs.items()}
+    scored = []
+    for idx, sentence in enumerate(sentences):
+        tokens = tokenize(sentence)
+        if not tokens:
+            score = 0.0
+        else:
+            score = sum(normalized.get(token, 0.0) for token in tokens) / math.sqrt(len(tokens))
+        if 18 <= len(sentence) <= 120:
+            score *= 1.15
+        scored.append((idx, score))
+    return scored
+
+
+def summarize(lines: list[SubtitleLine], bullet_count: int) -> dict[str, Any]:
+    transcript = "。".join(line.text.rstrip("。！？!?") for line in lines)
+    sentences = split_sentences(transcript)
+    if not sentences:
+        raise VideoSummaryError("没有足够文本可用于摘要。")
+
+    scored = sentence_scores(sentences)
+    selected_idx = {
+        idx
+        for idx, _ in sorted(scored, key=lambda item: item[1], reverse=True)[
+            : max(1, min(bullet_count, len(scored)))
+        ]
+    }
+    bullets = [sentences[idx] for idx in sorted(selected_idx)]
+
+    keywords = extract_keywords(transcript)
+    outline = build_outline(lines)
+    return {"bullets": bullets, "keywords": keywords, "outline": outline, "chars": len(transcript)}
+
+
+def extract_keywords(text: str, limit: int = 12) -> list[str]:
+    bad_edges = set("的一是在有和与或及就都很也从到把被让对为以会能要个")
+    candidates: Counter[str] = Counter()
+    for block in re.findall(r"[\u4e00-\u9fff]{2,}", text):
+        for size in range(2, min(2, len(block)) + 1):
+            for idx in range(0, len(block) - size + 1):
+                phrase = block[idx : idx + size]
+                if phrase[0] in bad_edges or phrase[-1] in bad_edges:
+                    continue
+                if phrase in STOPWORDS:
+                    continue
+                candidates[phrase] += 1
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_+-]{2,}", text):
+        candidates[word] += 1
+
+    ranked = sorted(
+        candidates.items(),
+        key=lambda item: (item[1] * 10 + min(len(item[0]), 4), item[1], len(item[0])),
+        reverse=True,
+    )
+    selected: list[str] = []
+    for phrase, count in ranked:
+        if count == 1 and len(phrase) > 4:
+            continue
+        if count == 1 and len(selected) >= 6:
+            continue
+        if any(phrase in existing or existing in phrase for existing in selected):
+            continue
+        selected.append(phrase)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
+def build_outline(lines: list[SubtitleLine]) -> list[tuple[str, str]]:
+    if len(lines) < 8 or lines[-1].end <= 0:
+        return []
+    duration = lines[-1].end
+    bucket_size = max(60, duration / 6)
+    buckets: list[list[SubtitleLine]] = []
+    current: list[SubtitleLine] = []
+    boundary = bucket_size
+    for line in lines:
+        if line.start > boundary and current:
+            buckets.append(current)
+            current = []
+            boundary += bucket_size
+        current.append(line)
+    if current:
+        buckets.append(current)
+
+    outline = []
+    for bucket in buckets[:8]:
+        text = "。".join(line.text for line in bucket)
+        sentences = split_sentences(text)
+        if not sentences:
+            continue
+        best_idx = max(sentence_scores(sentences), key=lambda item: item[1])[0]
+        outline.append((format_time(bucket[0].start), sentences[best_idx]))
+    return outline
+
+
+def format_time(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def render_summary(info: VideoInfo | None, result: dict[str, Any], source: str) -> str:
+    lines = []
+    if info:
+        lines.append(f"# {info.title}")
+        if info.page_title and info.page_title != info.title:
+            lines.append(f"分 P: {info.page_title}")
+        if info.owner:
+            lines.append(f"UP 主: {info.owner}")
+        lines.append("")
+    else:
+        lines.append(f"# {os.path.basename(source)}")
+        lines.append("")
+
+    lines.append("## 快速总结")
+    for bullet in result["bullets"]:
+        lines.append(f"- {bullet}")
+
+    if result["keywords"]:
+        lines.append("")
+        lines.append("## 关键词")
+        lines.append("、".join(result["keywords"]))
+
+    if result["outline"]:
+        lines.append("")
+        lines.append("## 时间线")
+        for timestamp, text in result["outline"]:
+            lines.append(f"- {timestamp} {text}")
+
+    lines.append("")
+    lines.append(f"文本量: {result['chars']} 字符")
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Summarize a Bilibili video using subtitles or local Whisper ASR.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=textwrap.dedent(
+            """\
+            Examples:
+              python3 summarize_video.py 'https://www.bilibili.com/video/BV...'
+              python3 summarize_video.py --bullets 8 --output summary.md 'https://www.bilibili.com/video/BV...?p=2'
+              python3 summarize_video.py --asr-model small 'https://www.bilibili.com/video/BV...'
+              python3 summarize_video.py --transcript-file transcript.txt
+            """
+        ),
+    )
+    parser.add_argument("url", nargs="?", help="Bilibili video URL")
+    parser.add_argument("--transcript-file", help="Summarize an existing transcript text file")
+    parser.add_argument("--bullets", type=int, default=6, help="Number of summary bullets")
+    parser.add_argument("--output", "-o", help="Write summary to a markdown file")
+    parser.add_argument("--no-asr", action="store_true", help="Do not fallback to local Whisper when subtitles are missing")
+    parser.add_argument("--asr-model", default="base", help="Whisper model for local ASR, e.g. tiny/base/small/medium")
+    parser.add_argument("--asr-language", default="Chinese", help="Whisper language name, default: Chinese")
+    parser.add_argument("--work-dir", help="Directory for downloaded audio and transcript")
+    parser.add_argument("--keep-files", action="store_true", help="Keep temporary ASR files in ./video-summarizer-work")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.url and not args.transcript_file:
+        parser.error("需要提供 B 站链接或 --transcript-file")
+
+    try:
+        info = None
+        if args.transcript_file:
+            lines = load_transcript_file(args.transcript_file)
+            source = args.transcript_file
+        else:
+            video_id, requested_page = parse_bilibili_url(args.url)
+            source = canonical_bilibili_url(video_id, requested_page)
+            info = get_bilibili_info(video_id, requested_page)
+            try:
+                lines = load_bilibili_subtitles(info)
+            except MissingSubtitleError:
+                if args.no_asr:
+                    raise VideoSummaryError(
+                        "该视频没有公开字幕，且已指定 --no-asr。可去掉 --no-asr 使用本地 Whisper 转写。"
+                    )
+                print("未找到公开视频字幕，开始本地下载音频并使用 Whisper 转写...", file=sys.stderr)
+                lines = transcribe_video_url(
+                    source,
+                    work_dir=args.work_dir,
+                    keep_files=args.keep_files,
+                    model=args.asr_model,
+                    language=args.asr_language,
+                )
+
+        result = summarize(lines, max(1, args.bullets))
+        output = render_summary(info, result, source)
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as handle:
+                handle.write(output + "\n")
+        else:
+            print(output)
+        return 0
+    except VideoSummaryError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已中断。", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
