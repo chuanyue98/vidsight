@@ -30,6 +30,8 @@ from summarize_video import (
     VideoSummaryError,
     canonical_bilibili_url,
     get_bilibili_info,
+    get_douyin_info,
+    is_douyin_url,
     load_bilibili_subtitles,
     normalize_url,
     parse_bilibili_url,
@@ -305,21 +307,21 @@ def summarize_locally(info: VideoInfo, lines: list[Any]) -> dict[str, Any]:
 
 def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
     url = normalize_url(config.url)
-    video_id, requested_page = parse_bilibili_url(url)
-    info = get_bilibili_info(video_id, requested_page)
-    source_url = canonical_bilibili_url(video_id, requested_page)
-
-    try:
-        lines = load_bilibili_subtitles(info)
-        source = "subtitle"
-    except MissingSubtitleError:
+    
+    if is_douyin_url(url):
+        info, play_url = get_douyin_info(url)
+        source_url = url  # Keep original URL as source_url
+        transcribe_url = play_url # Use play_url for transcription
+        
+        # Douyin doesn't have public subtitles
         if not config.allow_asr:
-            raise VideoSummaryError("该视频没有公开字幕，且当前关闭了本地 ASR。")
+            raise VideoSummaryError("抖音视频没有公开字幕，且当前关闭了本地 ASR。")
+        
         if config.work_dir.strip():
             work_dir = str(Path(config.work_dir).expanduser())
             Path(work_dir).mkdir(parents=True, exist_ok=True)
             lines = transcribe_video_url(
-                source_url,
+                transcribe_url,
                 work_dir=work_dir,
                 keep_files=config.keep_files,
                 model=config.asr_model,
@@ -328,13 +330,45 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
         else:
             with tempfile.TemporaryDirectory(prefix="video-summarizer-web-") as temp_dir:
                 lines = transcribe_video_url(
-                    source_url,
+                    transcribe_url,
                     work_dir=temp_dir,
                     keep_files=config.keep_files,
                     model=config.asr_model,
                     language=config.asr_language,
                 )
         source = "asr"
+    else:
+        video_id, requested_page = parse_bilibili_url(url)
+        info = get_bilibili_info(video_id, requested_page)
+        source_url = canonical_bilibili_url(video_id, requested_page)
+        transcribe_url = source_url
+
+        try:
+            lines = load_bilibili_subtitles(info)
+            source = "subtitle"
+        except MissingSubtitleError:
+            if not config.allow_asr:
+                raise VideoSummaryError("该视频没有公开字幕，且当前关闭了本地 ASR。")
+            if config.work_dir.strip():
+                work_dir = str(Path(config.work_dir).expanduser())
+                Path(work_dir).mkdir(parents=True, exist_ok=True)
+                lines = transcribe_video_url(
+                    transcribe_url,
+                    work_dir=work_dir,
+                    keep_files=config.keep_files,
+                    model=config.asr_model,
+                    language=config.asr_language,
+                )
+            else:
+                with tempfile.TemporaryDirectory(prefix="video-summarizer-web-") as temp_dir:
+                    lines = transcribe_video_url(
+                        transcribe_url,
+                        work_dir=temp_dir,
+                        keep_files=config.keep_files,
+                        model=config.asr_model,
+                        language=config.asr_language,
+                    )
+            source = "asr"
 
     plain_text = transcript_lines_to_text(lines)
     timestamped_text = transcript_lines_to_timestamped_text(lines)

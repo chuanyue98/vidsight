@@ -85,6 +85,7 @@ class VideoInfo:
     page_title: str | None = None
     owner: str | None = None
     description: str | None = None
+    embed_url: str | None = None
 
 
 @dataclass
@@ -102,15 +103,18 @@ class MissingSubtitleError(VideoSummaryError):
     pass
 
 
-def fetch_text(url: str, referer: str | None = None) -> str:
-    headers = {
+def fetch_text(url: str, referer: str | None = None, headers: dict[str, str] | None = None) -> str:
+    all_headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/json,text/plain,*/*",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
     if referer:
-        headers["Referer"] = referer
-    request = urllib.request.Request(url, headers=headers)
+        all_headers["Referer"] = referer
+    if headers:
+        all_headers.update(headers)
+    
+    request = urllib.request.Request(url, headers=all_headers)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             data = response.read()
@@ -173,6 +177,72 @@ def parse_bilibili_url(url: str) -> tuple[str, int | None]:
     if not match:
         raise VideoSummaryError("当前只支持形如 https://www.bilibili.com/video/BV... 的链接。")
     return match.group(1), requested_page
+
+
+def is_douyin_url(url: str) -> bool:
+    return "douyin.com" in url
+
+
+def get_douyin_info(url: str) -> tuple[VideoInfo, str]:
+    # Resolve short URL and get video page content
+    headers = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1"}
+    
+    # Resolve short URL if needed
+    if "v.douyin.com" in url:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            url = resp.geturl()
+
+    content = fetch_text(url, headers=headers)
+    
+    # Try to find window._ROUTER_DATA
+    start_marker = 'window._ROUTER_DATA = '
+    if start_marker not in content:
+        raise VideoSummaryError("未能解析抖音页面信息（未找到 _ROUTER_DATA）。")
+    
+    start_idx = content.find(start_marker) + len(start_marker)
+    end_script = content.find('</script>', start_idx)
+    if end_script == -1:
+        raise VideoSummaryError("未能解析抖音页面信息（未找到结束标签）。")
+    
+    json_str = content[start_idx:end_script].strip()
+    if json_str.endswith(';'):
+        json_str = json_str[:-1]
+    
+    try:
+        data = json.loads(json_str)
+        loader_data = data.get('loaderData', {})
+        for key, val in loader_data.items():
+            if 'video' in key and isinstance(val, dict):
+                video_info_res = val.get('videoInfoRes', {})
+                item_list = video_info_res.get('item_list', [])
+                if item_list:
+                    item = item_list[0]
+                    video_data = item.get('video', {})
+                    play_addr = video_data.get('play_addr', {})
+                    url_list = play_addr.get('url_list', [])
+                    
+                    if not url_list:
+                        raise VideoSummaryError("未能获取抖音视频播放地址。")
+                    
+                    play_url = url_list[0]
+                    # Convert to no-watermark version if possible (optional)
+                    # play_url = play_url.replace("/playwm/", "/play/")
+                    
+                    info = VideoInfo(
+                        title=html.unescape(item.get('desc') or "抖音视频"),
+                        bvid=item.get('aweme_id', 'douyin'),
+                        aid=None,
+                        cid=0,
+                        owner=item.get('author', {}).get('nickname'),
+                        description=item.get('desc'),
+                        embed_url=play_url
+                    )
+                    return info, play_url
+    except Exception as e:
+        raise VideoSummaryError(f"解析抖音 JSON 失败: {e}")
+
+    raise VideoSummaryError("未能从抖音页面中提取视频信息。")
 
 
 def get_bilibili_info(video_id: str, requested_page: int | None) -> VideoInfo:
@@ -252,6 +322,8 @@ def load_bilibili_subtitles(info: VideoInfo) -> list[SubtitleLine]:
 
 
 def video_embed_url(info: VideoInfo) -> str:
+    if info.embed_url:
+        return info.embed_url
     query = urllib.parse.urlencode({"bvid": info.bvid, "page": max(1, info.page_no)})
     return f"https://player.bilibili.com/player.html?{query}"
 
@@ -579,6 +651,18 @@ def main(argv: list[str]) -> int:
         if args.transcript_file:
             lines = load_transcript_file(args.transcript_file)
             source = args.transcript_file
+        elif is_douyin_url(args.url):
+            info, play_url = get_douyin_info(args.url)
+            source = play_url
+            print(f"正在分析抖音视频: {info.title}", file=sys.stderr)
+            print("抖音视频不支持公开字幕，将使用本地 Whisper 转写...", file=sys.stderr)
+            lines = transcribe_video_url(
+                source,
+                work_dir=args.work_dir,
+                keep_files=args.keep_files,
+                model=args.asr_model,
+                language=args.asr_language,
+            )
         else:
             video_id, requested_page = parse_bilibili_url(args.url)
             source = canonical_bilibili_url(video_id, requested_page)
