@@ -68,6 +68,7 @@ class AnalyzeRequest(BaseModel):
     work_dir: str = ""
     keep_files: bool = False
     allow_asr: bool = True
+    custom_prompt: str = ""
 
 
 def normalize_api_base(api_base: str) -> str:
@@ -170,11 +171,15 @@ def llm_json_summary(
     transcript: str,
     temperature: float,
     max_tokens: int,
+    custom_prompt: str = "",
 ) -> dict[str, Any]:
     system_prompt = (
         "你是一个严谨的中文视频总结助手。"
         "只输出严格 JSON，不要输出 Markdown、代码块或额外解释。"
     )
+    
+    additional_req = f"\n用户附加要求：\n{custom_prompt}\n" if custom_prompt.strip() else ""
+    
     user_prompt = f"""
 视频标题：{title}
 
@@ -184,7 +189,7 @@ def llm_json_summary(
 3. `key_points`：5-10 条关键要点，使用简短完整句。
 4. `chapter_outline`：3-8 个章节，每个章节包含 `title` 和 `summary`。
 5. `keywords`：5-12 个关键词。
-6. `action_items`：如果有可执行建议或结论，列出来；否则返回空数组。
+6. `action_items`：如果有可执行建议或结论，列出来；否则返回空数组。{additional_req}
 
 转写内容：
 {transcript}
@@ -230,6 +235,7 @@ def summarize_with_llm(
             transcript=transcript_text,
             temperature=config.temperature,
             max_tokens=config.max_tokens,
+            custom_prompt=config.custom_prompt,
         )
 
     chunk_summaries: list[dict[str, Any]] = []
@@ -243,10 +249,12 @@ def summarize_with_llm(
                 transcript=chunk,
                 temperature=config.temperature,
                 max_tokens=max(900, config.max_tokens // 2),
+                custom_prompt=config.custom_prompt,
             )
         )
 
     merged_input = json.dumps(chunk_summaries, ensure_ascii=False, indent=2)
+    additional_req = f"\n用户附加要求：\n{config.custom_prompt}\n" if config.custom_prompt.strip() else ""
     merged_prompt = f"""
 视频标题：{info.title}
 
@@ -259,7 +267,7 @@ def summarize_with_llm(
 3. `key_points`
 4. `chapter_outline`
 5. `keywords`
-6. `action_items`
+6. `action_items`{additional_req}
 """
     content = openai_chat_completion(
         api_base=config.api_base,
@@ -675,6 +683,9 @@ def index() -> str:
         <label for="api_key">LLM API Key</label>
         <input id="api_key" type="password" placeholder="只存浏览器本地" value="{env_api_key}" />
 
+        <label for="custom_prompt">自定义提示词 (可选)</label>
+        <textarea id="custom_prompt" placeholder="例如：请重点提取视频中的食谱配料表，或者提取主讲人提到的书单。"></textarea>
+
         <div class="row">
           <div>
             <label for="model">Model</label>
@@ -760,7 +771,10 @@ def index() -> str:
         </div>
 
         <div class="card panel">
-          <h2>原文</h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+            <h2 style="margin: 0;">原文</h2>
+            <button class="ghost" style="padding: 6px 12px; font-size: 12px;" onclick="copyTranscript()">复制原文</button>
+          </div>
           <div id="transcript" class="transcript empty">这里会显示完整转写文本。</div>
         </div>
       </div>
@@ -770,7 +784,7 @@ def index() -> str:
   <script>
     const $ = (id) => document.getElementById(id);
     const stateKeys = [
-      "api_base", "api_key", "model", "temperature", "max_tokens", "chunk_chars",
+      "api_base", "api_key", "custom_prompt", "model", "temperature", "max_tokens", "chunk_chars",
       "asr_model", "asr_language", "work_dir", "max_input_chars",
       "use_llm", "allow_asr", "keep_files"
     ];
@@ -1011,4 +1025,11 @@ def analyze(request: AnalyzeRequest) -> JSONResponse:
         payload = prepare_video_content(request)
     except VideoSummaryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    return JSONResponse(payload)
+xc))
+    return JSONResponse(payload)
+ as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return JSONResponse(payload)
+xc))
     return JSONResponse(payload)
