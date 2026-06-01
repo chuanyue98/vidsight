@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
 import argparse
-import os
 import sys
 from pathlib import Path
+from platforms import resolve_content
 from summarize_video import (
-    is_douyin_url, 
-    get_douyin_info, 
-    parse_bilibili_url, 
-    canonical_bilibili_url, 
     require_command, 
     run_command
 )
@@ -25,19 +21,14 @@ def download_video(url: str, output_dir: str = "."):
     # Template for output filename
     output_template = str(out_path / "%(title)s.%(ext)s")
     
-    if is_douyin_url(url):
-        print(f"正在解析抖音链接: {url}")
-        info, play_url = get_douyin_info(url)
-        print(f"发现视频: {info.title}")
-        target_url = play_url
-    else:
-        try:
-            video_id, requested_page = parse_bilibili_url(url)
-            target_url = canonical_bilibili_url(video_id, requested_page)
-            print(f"正在解析 B 站链接: {target_url}")
-        except Exception:
-            print(f"无法识别的链接，尝试直接交给 yt-dlp: {url}")
-            target_url = url
+    try:
+        content = resolve_content(url)
+        print(f"正在解析 {content.platform} 链接: {content.source_url}")
+        print(f"发现视频: {content.info.title}")
+        target_url = content.media_url or content.source_url
+    except Exception:
+        print(f"无法识别的链接，尝试直接交给 yt-dlp: {url}")
+        target_url = url
 
     print("开始下载视频...")
     # -f "bestvideo+bestaudio/best" downloads the best quality available

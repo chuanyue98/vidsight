@@ -4,7 +4,7 @@
 
 网页界面支持：
 
-- 输入 B 站或抖音链接
+- 输入 B 站、抖音或 `yt-dlp` 支持的公开视频链接
 - 网页里直接播放原视频
 - 展示完整原文转写
 - 用可配置 LLM 做全文总结
@@ -30,6 +30,7 @@ CLI 也保留：
 ./summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./summarize --no-asr 'https://www.bilibili.com/video/BV...'
 ./summarize 'https://v.douyin.com/...'
+./summarize 'https://www.youtube.com/watch?v=...'
 ./summarize --transcript-file transcript.txt
 ```
 
@@ -86,11 +87,20 @@ LLM 配置说明：
 
 - 支持 B 站 `BV...` / `av...` 视频链接。
 - 支持抖音分享链接，抖音会通过本地 Whisper 转写。
+- 支持 `yt-dlp` 可解析的公开视频链接作为通用 fallback，例如 YouTube 等。
 - 支持链接里的 `?p=2` 分 P 参数。
 - 优先选择中文字幕，找不到时使用字幕列表里的第一个字幕。
 - 没有公开字幕时，可自动使用本地 Whisper 转写。
 - 网页版会显示完整原文、LLM 总结、关键词和章节结构。
 - 支持已有转写文本：`--transcript-file transcript.txt`。
+
+## 平台扩展
+
+平台获取逻辑集中在 `platforms/` 目录：
+
+- `platforms/resolver.py` 负责识别 URL 并分发到具体平台适配器。
+- `platforms/base.py` 定义统一的 `ContentItem` 数据结构。
+- 新平台只需要新增适配器模块，并在 `EXTRACTORS` 里注册。
 
 ## 限制
 

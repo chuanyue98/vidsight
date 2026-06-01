@@ -25,22 +25,14 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from summarize_video import (
-    MissingSubtitleError,
     VideoInfo,
     VideoSummaryError,
-    canonical_bilibili_url,
-    get_bilibili_info,
-    get_douyin_info,
-    is_douyin_url,
-    load_bilibili_subtitles,
-    normalize_url,
-    parse_bilibili_url,
     summarize,
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
-    video_embed_url,
 )
+from platforms import resolve_content
 
 
 app = FastAPI(title="Video Summarizer")
@@ -314,17 +306,16 @@ def summarize_locally(info: VideoInfo, lines: list[Any]) -> dict[str, Any]:
 
 
 def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
-    url = normalize_url(config.url)
-    
-    if is_douyin_url(url):
-        info, play_url = get_douyin_info(url)
-        source_url = url  # Keep original URL as source_url
-        transcribe_url = play_url # Use play_url for transcription
-        
-        # Douyin doesn't have public subtitles
+    content = resolve_content(config.url)
+    info = content.info
+    lines = content.transcript
+    source = content.transcript_source
+
+    if content.requires_asr:
         if not config.allow_asr:
-            raise VideoSummaryError("抖音视频没有公开字幕，且当前关闭了本地 ASR。")
-        
+            raise VideoSummaryError("该内容没有可直接读取的字幕/文本，且当前关闭了本地 ASR。")
+
+        transcribe_url = content.media_url or content.source_url
         if config.work_dir.strip():
             work_dir = str(Path(config.work_dir).expanduser())
             Path(work_dir).mkdir(parents=True, exist_ok=True)
@@ -345,38 +336,9 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
                     language=config.asr_language,
                 )
         source = "asr"
-    else:
-        video_id, requested_page = parse_bilibili_url(url)
-        info = get_bilibili_info(video_id, requested_page)
-        source_url = canonical_bilibili_url(video_id, requested_page)
-        transcribe_url = source_url
 
-        try:
-            lines = load_bilibili_subtitles(info)
-            source = "subtitle"
-        except MissingSubtitleError:
-            if not config.allow_asr:
-                raise VideoSummaryError("该视频没有公开字幕，且当前关闭了本地 ASR。")
-            if config.work_dir.strip():
-                work_dir = str(Path(config.work_dir).expanduser())
-                Path(work_dir).mkdir(parents=True, exist_ok=True)
-                lines = transcribe_video_url(
-                    transcribe_url,
-                    work_dir=work_dir,
-                    keep_files=config.keep_files,
-                    model=config.asr_model,
-                    language=config.asr_language,
-                )
-            else:
-                with tempfile.TemporaryDirectory(prefix="video-summarizer-web-") as temp_dir:
-                    lines = transcribe_video_url(
-                        transcribe_url,
-                        work_dir=temp_dir,
-                        keep_files=config.keep_files,
-                        model=config.asr_model,
-                        language=config.asr_language,
-                    )
-            source = "asr"
+    if not lines:
+        raise VideoSummaryError("没有可用于总结的文本内容。")
 
     plain_text = transcript_lines_to_text(lines)
     timestamped_text = transcript_lines_to_timestamped_text(lines)
@@ -391,8 +353,9 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
     return {
         "video": {
             **asdict(info),
-            "source_url": source_url,
-            "embed_url": video_embed_url(info),
+            "platform": content.platform,
+            "source_url": content.source_url,
+            "embed_url": content.embed_url,
             "source": source,
         },
         "transcript": {
@@ -664,7 +627,7 @@ def index() -> str:
       <div class="eyebrow">Vidsight</div>
       <h1>网页直接播放原视频，提取原文，并用可配置 LLM 做全文总结</h1>
       <div class="sub">
-        输入 B 站链接后，页面会先尝试公开视频字幕；没有字幕时可用本地 `yt-dlp + faster-whisper` 转写。
+        输入公开视频链接后，页面会先尝试平台适配器；没有可直接读取的字幕或文本时可用本地 `yt-dlp + faster-whisper` 转写。
         右侧的 LLM 配置支持 DeepSeek 这类 OpenAI 兼容接口，API Key 只保存在浏览器本地。
       </div>
     </div>
@@ -673,7 +636,7 @@ def index() -> str:
       <div class="card controls">
         <h2>分析设置</h2>
         <label for="url">视频链接</label>
-        <input id="url" type="text" placeholder="https://www.bilibili.com/video/BV..." />
+        <input id="url" type="text" placeholder="https://www.bilibili.com/video/BV... 或其他公开视频链接" />
 
         <label for="api_base">LLM API Base</label>
         <input id="api_base" type="text" value="https://api.deepseek.com/v1" />
@@ -742,7 +705,7 @@ def index() -> str:
       <div class="stack">
         <div class="card panel">
           <h2>视频播放</h2>
-          <iframe id="player" class="video-frame" title="Bilibili Player" src="about:blank" allowfullscreen></iframe>
+          <iframe id="player" class="video-frame" title="Video Player" src="about:blank" allowfullscreen></iframe>
           <div class="meta" id="video_meta">
             <div class="empty">输入链接并点击“开始分析”。</div>
           </div>

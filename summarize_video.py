@@ -27,6 +27,9 @@ from pathlib import Path
 from typing import Any
 
 
+sys.modules.setdefault("summarize_video", sys.modules[__name__])
+
+
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -616,19 +619,20 @@ def render_summary(info: VideoInfo | None, result: dict[str, Any], source: str) 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Summarize a Bilibili video using subtitles or local Whisper ASR.",
+        description="Summarize supported video links using subtitles or local Whisper ASR.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=textwrap.dedent(
             """\
             Examples:
               python3 summarize_video.py 'https://www.bilibili.com/video/BV...'
+              python3 summarize_video.py 'https://v.douyin.com/...'
               python3 summarize_video.py --bullets 8 --output summary.md 'https://www.bilibili.com/video/BV...?p=2'
               python3 summarize_video.py --asr-model small 'https://www.bilibili.com/video/BV...'
               python3 summarize_video.py --transcript-file transcript.txt
             """
         ),
     )
-    parser.add_argument("url", nargs="?", help="Bilibili video URL")
+    parser.add_argument("url", nargs="?", help="Supported video URL")
     parser.add_argument("--transcript-file", help="Summarize an existing transcript text file")
     parser.add_argument("--bullets", type=int, default=6, help="Number of summary bullets")
     parser.add_argument("--output", "-o", help="Write summary to a markdown file")
@@ -651,37 +655,29 @@ def main(argv: list[str]) -> int:
         if args.transcript_file:
             lines = load_transcript_file(args.transcript_file)
             source = args.transcript_file
-        elif is_douyin_url(args.url):
-            info, play_url = get_douyin_info(args.url)
-            source = play_url
-            print(f"正在分析抖音视频: {info.title}", file=sys.stderr)
-            print("抖音视频不支持公开字幕，将使用本地 Whisper 转写...", file=sys.stderr)
-            lines = transcribe_video_url(
-                source,
-                work_dir=args.work_dir,
-                keep_files=args.keep_files,
-                model=args.asr_model,
-                language=args.asr_language,
-            )
         else:
-            video_id, requested_page = parse_bilibili_url(args.url)
-            source = canonical_bilibili_url(video_id, requested_page)
-            info = get_bilibili_info(video_id, requested_page)
-            try:
-                lines = load_bilibili_subtitles(info)
-            except MissingSubtitleError:
+            from platforms import resolve_content
+
+            content = resolve_content(args.url)
+            info = content.info
+            source = content.source_url
+            lines = content.transcript
+            if content.requires_asr:
                 if args.no_asr:
                     raise VideoSummaryError(
-                        "该视频没有公开字幕，且已指定 --no-asr。可去掉 --no-asr 使用本地 Whisper 转写。"
+                        "该内容没有可直接读取的字幕/文本，且已指定 --no-asr。可去掉 --no-asr 使用本地 Whisper 转写。"
                     )
-                print("未找到公开视频字幕，开始本地下载音频并使用 Whisper 转写...", file=sys.stderr)
+                print(f"正在分析 {content.platform} 内容: {info.title}", file=sys.stderr)
+                print("未找到可直接读取的字幕/文本，开始本地下载音频并使用 Whisper 转写...", file=sys.stderr)
                 lines = transcribe_video_url(
-                    source,
+                    content.media_url or content.source_url,
                     work_dir=args.work_dir,
                     keep_files=args.keep_files,
                     model=args.asr_model,
                     language=args.asr_language,
                 )
+            if not lines:
+                raise VideoSummaryError("没有可用于总结的文本内容。")
 
         result = summarize(lines, max(1, args.bullets))
         output = render_summary(info, result, source)
