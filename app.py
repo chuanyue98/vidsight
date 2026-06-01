@@ -24,8 +24,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+from platforms.base import ContentInfo
 from summarize_video import (
-    VideoInfo,
     VideoSummaryError,
     summarize,
     transcript_lines_to_text,
@@ -213,7 +213,7 @@ def llm_json_summary(
 
 
 def summarize_with_llm(
-    info: VideoInfo,
+    info: ContentInfo,
     transcript_text: str,
     config: AnalyzeRequest,
 ) -> dict[str, Any]:
@@ -289,7 +289,7 @@ def summarize_with_llm(
         }
 
 
-def summarize_locally(info: VideoInfo, lines: list[Any]) -> dict[str, Any]:
+def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     local = summarize(lines, 8)
     return {
         "title": info.title,
@@ -353,6 +353,7 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
     return {
         "video": {
             **asdict(info),
+            "author": info.author or info.owner,
             "platform": content.platform,
             "source_url": content.source_url,
             "embed_url": content.embed_url,
@@ -872,8 +873,9 @@ def index() -> str:
       meta.innerHTML = "";
       const items = [
         ["标题", video.title],
-        ["UP 主", video.owner],
-        ["分 P", video.page_title || video.page_no],
+        ["作者", video.author || video.owner],
+        ["类型", video.content_type],
+        ["分 P", video.page_title || (video.page_no > 1 ? video.page_no : "")],
         ["来源", video.source],
         ["字幕/转写行数", transcript.line_count],
       ];

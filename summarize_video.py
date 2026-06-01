@@ -371,14 +371,9 @@ def require_command(name: str, install_hint: str) -> str:
 
 
 def download_audio(url: str, work_dir: Path) -> Path:
-    yt_dlp = require_command(
-        "yt-dlp",
-        "  ./install_local_deps.sh\n"
-        "或手动执行: uv sync",
-    )
     output_template = str(work_dir / "audio.%(ext)s")
     command = [
-        yt_dlp,
+        *yt_dlp_command(),
         "--no-playlist",
         "-f",
         "bestaudio/best",
@@ -396,6 +391,20 @@ def download_audio(url: str, work_dir: Path) -> Path:
     if not candidates:
         raise VideoSummaryError("yt-dlp 执行完成，但没有找到下载后的音频文件。")
     return max(candidates, key=lambda path: path.stat().st_size)
+
+
+def yt_dlp_command() -> list[str]:
+    try:
+        import yt_dlp  # noqa: F401
+    except ImportError:
+        return [
+            require_command(
+                "yt-dlp",
+                "  ./install_local_deps.sh\n"
+                "或手动执行: uv sync",
+            )
+        ]
+    return [sys.executable, "-m", "yt_dlp"]
 
 
 def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str) -> str:
@@ -584,14 +593,18 @@ def format_time(seconds: float) -> str:
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
-def render_summary(info: VideoInfo | None, result: dict[str, Any], source: str) -> str:
+def render_summary(info: Any | None, result: dict[str, Any], source: str) -> str:
     lines = []
     if info:
         lines.append(f"# {info.title}")
         if info.page_title and info.page_title != info.title:
             lines.append(f"分 P: {info.page_title}")
-        if info.owner:
-            lines.append(f"UP 主: {info.owner}")
+        author = getattr(info, "author", None) or getattr(info, "owner", None)
+        if author:
+            lines.append(f"作者: {author}")
+        content_type = getattr(info, "content_type", None)
+        if content_type:
+            lines.append(f"类型: {content_type}")
         lines.append("")
     else:
         lines.append(f"# {os.path.basename(source)}")

@@ -4,17 +4,11 @@ import sys
 from pathlib import Path
 from platforms import resolve_content
 from summarize_video import (
-    require_command, 
-    run_command
+    run_command,
+    yt_dlp_command,
 )
 
 def download_video(url: str, output_dir: str = "."):
-    yt_dlp = require_command(
-        "yt-dlp",
-        "  ./install_local_deps.sh\n"
-        "或手动执行: uv sync",
-    )
-    
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     
@@ -24,7 +18,7 @@ def download_video(url: str, output_dir: str = "."):
     try:
         content = resolve_content(url)
         print(f"正在解析 {content.platform} 链接: {content.source_url}")
-        print(f"发现视频: {content.info.title}")
+        print(f"发现内容: {content.info.title}")
         target_url = content.media_url or content.source_url
     except Exception:
         print(f"无法识别的链接，尝试直接交给 yt-dlp: {url}")
@@ -33,7 +27,7 @@ def download_video(url: str, output_dir: str = "."):
     print("开始下载视频...")
     # -f "bestvideo+bestaudio/best" downloads the best quality available
     command = [
-        yt_dlp,
+        *yt_dlp_command(),
         "--no-playlist",
         "-f", "bestvideo+bestaudio/best",
         "--merge-output-format", "mp4",

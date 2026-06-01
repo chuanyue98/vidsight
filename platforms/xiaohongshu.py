@@ -4,8 +4,8 @@ import json
 import re
 import urllib.parse
 
-from .base import ContentItem
-from summarize_video import SubtitleLine, VideoInfo, VideoSummaryError, clean_text, fetch_text
+from .base import ContentInfo, ContentItem
+from summarize_video import SubtitleLine, VideoSummaryError, clean_text, fetch_text
 
 
 def match(url: str) -> bool:
@@ -24,14 +24,15 @@ def extract(url: str) -> ContentItem:
     video_url = first_video_url(note.get("video"))
     images = image_urls(note.get("imageList"))
     note_id = str(note.get("noteId") or parse_note_id(url) or "xiaohongshu")
-    info = VideoInfo(
+    info = ContentInfo(
         title=title,
-        bvid=note_id,
-        aid=None,
-        cid=0,
+        content_type="note",
+        external_id=note_id,
+        author=user.get("nickname"),
         owner=user.get("nickname"),
         description=desc or None,
         embed_url=final_url,
+        metadata={"note_id": note_id},
     )
 
     if desc:
