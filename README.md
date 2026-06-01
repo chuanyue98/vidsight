@@ -4,7 +4,7 @@
 
 网页界面支持：
 
-- 输入 B 站、抖音或 `yt-dlp` 支持的公开视频链接
+- 输入 B 站、抖音、小红书或 `yt-dlp` 支持的公开视频链接
 - 网页里直接播放原视频
 - 展示完整原文转写
 - 用可配置 LLM 做全文总结
@@ -30,6 +30,7 @@ CLI 也保留：
 ./summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./summarize --no-asr 'https://www.bilibili.com/video/BV...'
 ./summarize 'https://v.douyin.com/...'
+./summarize 'https://www.xiaohongshu.com/discovery/item/...'
 ./summarize 'https://www.youtube.com/watch?v=...'
 ./summarize --transcript-file transcript.txt
 ```
@@ -87,6 +88,7 @@ LLM 配置说明：
 
 - 支持 B 站 `BV...` / `av...` 视频链接。
 - 支持抖音分享链接，抖音会通过本地 Whisper 转写。
+- 支持小红书公开图文笔记正文提取，视频笔记在拿到视频地址时可转写。
 - 支持 `yt-dlp` 可解析的公开视频链接作为通用 fallback，例如 YouTube 等。
 - 支持链接里的 `?p=2` 分 P 参数。
 - 优先选择中文字幕，找不到时使用字幕列表里的第一个字幕。
