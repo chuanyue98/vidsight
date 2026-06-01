@@ -356,6 +356,7 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
             "platform": content.platform,
             "source_url": content.source_url,
             "embed_url": content.embed_url,
+            "images": content.images or [],
             "source": source,
         },
         "transcript": {

@@ -10,11 +10,11 @@ from summarize_video import SubtitleLine, VideoInfo, VideoSummaryError, clean_te
 
 def match(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
-    return parsed.netloc.endswith("xiaohongshu.com")
+    return parsed.netloc.endswith("xiaohongshu.com") or parsed.netloc.endswith("xhslink.com")
 
 
 def extract(url: str) -> ContentItem:
-    page_html = fetch_text(url)
+    page_html, final_url = fetch_page(url)
     state = extract_initial_state(page_html)
     note = extract_note(state)
 
@@ -22,6 +22,7 @@ def extract(url: str) -> ContentItem:
     desc = clean_text(note.get("desc") or "")
     user = note.get("user") if isinstance(note.get("user"), dict) else {}
     video_url = first_video_url(note.get("video"))
+    images = image_urls(note.get("imageList"))
     note_id = str(note.get("noteId") or parse_note_id(url) or "xiaohongshu")
     info = VideoInfo(
         title=title,
@@ -30,7 +31,7 @@ def extract(url: str) -> ContentItem:
         cid=0,
         owner=user.get("nickname"),
         description=desc or None,
-        embed_url=url,
+        embed_url=final_url,
     )
 
     if desc:
@@ -38,9 +39,10 @@ def extract(url: str) -> ContentItem:
         return ContentItem(
             platform="xiaohongshu",
             info=info,
-            source_url=url,
-            media_url=video_url or url,
-            embed_url=url,
+            source_url=final_url,
+            media_url=video_url or final_url,
+            embed_url=final_url,
+            images=images,
             transcript=[SubtitleLine(start=0, end=0, text=text)],
             transcript_source="text",
         )
@@ -48,11 +50,30 @@ def extract(url: str) -> ContentItem:
     return ContentItem(
         platform="xiaohongshu",
         info=info,
-        source_url=url,
-        media_url=video_url or url,
-        embed_url=url,
+        source_url=final_url,
+        media_url=video_url or final_url,
+        embed_url=final_url,
+        images=images,
         requires_asr=bool(video_url),
     )
+
+
+def fetch_page(url: str) -> tuple[str, str]:
+    import urllib.request
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = response.read()
+            charset = response.headers.get_content_charset() or "utf-8"
+            return data.decode(charset, errors="replace"), response.geturl()
+    except Exception:
+        return fetch_text(url), url
 
 
 def extract_initial_state(page_html: str) -> dict:
@@ -73,6 +94,16 @@ def extract_note(state: dict) -> dict:
         note = detail.get("note") if isinstance(detail, dict) else None
         if isinstance(note, dict):
             return note
+
+    note_data = state.get("noteData") or {}
+    if isinstance(note_data, dict):
+        nested_note = (((note_data.get("data") or {}).get("noteData")) or {})
+        if isinstance(nested_note, dict) and nested_note.get("desc"):
+            return nested_note
+        preload_note = note_data.get("normalNotePreloadData") or {}
+        if isinstance(preload_note, dict) and preload_note.get("desc"):
+            return preload_note
+
     raise VideoSummaryError("未能从小红书页面中提取笔记内容。")
 
 
@@ -92,6 +123,28 @@ def first_video_url(value: object) -> str | None:
             if found:
                 return found
     return None
+
+
+def image_urls(value: object) -> list[str]:
+    urls: list[str] = []
+    if not isinstance(value, list):
+        return urls
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        preferred = None
+        info_list = item.get("infoList")
+        if isinstance(info_list, list):
+            for info in info_list:
+                if not isinstance(info, dict):
+                    continue
+                if info.get("imageScene") == "H5_DTL" and isinstance(info.get("url"), str):
+                    preferred = info["url"]
+                    break
+        candidate = preferred or item.get("url")
+        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+            urls.append(candidate)
+    return urls
 
 
 def parse_note_id(url: str) -> str | None:
