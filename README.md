@@ -4,7 +4,7 @@
 
 网页界面支持：
 
-- 输入 B 站链接
+- 输入 B 站或抖音链接
 - 网页里直接播放原视频
 - 展示完整原文转写
 - 用可配置 LLM 做全文总结
@@ -29,6 +29,7 @@ CLI 也保留：
 ./summarize --asr-model small 'https://www.bilibili.com/video/BV...'
 ./summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./summarize --no-asr 'https://www.bilibili.com/video/BV...'
+./summarize 'https://v.douyin.com/...'
 ./summarize --transcript-file transcript.txt
 ```
 
@@ -84,6 +85,7 @@ LLM 配置说明：
 ## 当前能力
 
 - 支持 B 站 `BV...` / `av...` 视频链接。
+- 支持抖音分享链接，抖音会通过本地 Whisper 转写。
 - 支持链接里的 `?p=2` 分 P 参数。
 - 优先选择中文字幕，找不到时使用字幕列表里的第一个字幕。
 - 没有公开字幕时，可自动使用本地 Whisper 转写。
@@ -93,7 +95,8 @@ LLM 配置说明：
 ## 限制
 
 - B 站部分视频可能需要登录态或 cookies，当前没有内置登录支持。
-- 当前摘要是本地抽取式摘要，不调用大模型；优点是无需 API Key，缺点是表达不如 LLM 摘要自然。
+- CLI 当前使用本地抽取式摘要；网页端填入 OpenAI 兼容 API Key 后可使用 LLM 总结。
+- 抖音页面结构和播放地址可能变化，解析失败时需要更新提取逻辑。
 - Whisper 转写速度取决于本机性能；`tiny` 更快但准确率低，`small` 较稳但更慢。
 
 ## 路线图 (Roadmap)

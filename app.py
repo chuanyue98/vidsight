@@ -406,8 +406,6 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
-    # 尝试从环境变量获取 API Key，作为前端的默认值
-    env_api_key = os.getenv("DeepSeek-API_KEY", "")
     return f"""
 <!doctype html>
 <html lang="zh-CN">
@@ -681,7 +679,7 @@ def index() -> str:
         <input id="api_base" type="text" value="https://api.deepseek.com/v1" />
 
         <label for="api_key">LLM API Key</label>
-        <input id="api_key" type="password" placeholder="只存浏览器本地" value="{env_api_key}" />
+        <input id="api_key" type="password" placeholder="只存浏览器本地" />
 
         <label for="custom_prompt">自定义提示词 (可选)</label>
         <textarea id="custom_prompt" placeholder="例如：请重点提取视频中的食谱配料表，或者提取主讲人提到的书单。"></textarea>
