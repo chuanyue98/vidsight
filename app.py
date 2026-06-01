@@ -548,6 +548,25 @@ def index() -> str:
       color: var(--muted);
       font-size: 14px;
     }}
+    .image-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }}
+    .image-grid a {{
+      display: block;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.6);
+    }}
+    .image-grid img {{
+      display: block;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+    }}
     .summary-box {{
       display: grid;
       gap: 12px;
@@ -887,6 +906,26 @@ def index() -> str:
       const link = document.createElement("div");
       link.innerHTML = `<strong>原视频链接：</strong><a href="${{escapeHtml(video.source_url)}}" target="_blank" rel="noreferrer">打开原页面</a>`;
       meta.appendChild(link);
+      if (video.images && video.images.length) {{
+        const title = document.createElement("div");
+        title.innerHTML = `<strong>图片：</strong>${{video.images.length}} 张`;
+        meta.appendChild(title);
+        const grid = document.createElement("div");
+        grid.className = "image-grid";
+        for (const image of video.images) {{
+          const a = document.createElement("a");
+          a.href = image;
+          a.target = "_blank";
+          a.rel = "noreferrer";
+          const img = document.createElement("img");
+          img.src = image;
+          img.alt = video.title || "内容图片";
+          img.loading = "lazy";
+          a.appendChild(img);
+          grid.appendChild(a);
+        }}
+        meta.appendChild(grid);
+      }}
       $("player").src = video.embed_url;
     }}
 

@@ -35,6 +35,17 @@ def extract(url: str) -> ContentItem:
         metadata={"note_id": note_id},
     )
 
+    if video_url:
+        return ContentItem(
+            platform="xiaohongshu",
+            info=info,
+            source_url=final_url,
+            media_url=video_url,
+            embed_url=final_url,
+            images=images,
+            requires_asr=True,
+        )
+
     if desc:
         text = f"{title}\n\n{desc}" if title else desc
         return ContentItem(
@@ -93,19 +104,25 @@ def extract_note(state: dict) -> dict:
     note_map = (((state.get("note") or {}).get("noteDetailMap")) or {})
     for detail in note_map.values():
         note = detail.get("note") if isinstance(detail, dict) else None
-        if isinstance(note, dict):
+        if is_note_candidate(note):
             return note
 
     note_data = state.get("noteData") or {}
     if isinstance(note_data, dict):
         nested_note = (((note_data.get("data") or {}).get("noteData")) or {})
-        if isinstance(nested_note, dict) and nested_note.get("desc"):
+        if is_note_candidate(nested_note):
             return nested_note
         preload_note = note_data.get("normalNotePreloadData") or {}
-        if isinstance(preload_note, dict) and preload_note.get("desc"):
+        if is_note_candidate(preload_note):
             return preload_note
 
     raise VideoSummaryError("未能从小红书页面中提取笔记内容。")
+
+
+def is_note_candidate(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return any(value.get(key) for key in ("noteId", "title", "desc", "video", "imageList"))
 
 
 def first_video_url(value: object) -> str | None:
