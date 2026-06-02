@@ -34,6 +34,7 @@ CLI 也保留：
 ./summarize 'https://v.douyin.com/...'
 ./summarize 'https://www.xiaohongshu.com/discovery/item/...'
 ./summarize 'http://xhslink.com/o/...'
+VIDSIGHT_COOKIE_FILE=/path/to/cookies.txt ./summarize 'https://zhuanlan.zhihu.com/p/...'
 ./summarize 'https://www.youtube.com/watch?v=...'
 ./summarize --transcript-file transcript.txt
 ```
@@ -92,6 +93,7 @@ LLM 配置说明：
 - 支持 B 站 `BV...` / `av...` 视频链接。
 - 支持抖音分享链接，抖音会通过本地 Whisper 转写。
 - 支持小红书公开图文笔记正文和图片链接提取，包括 `xhslink.com` 短链。
+- 支持知乎 (Zhihu) 回答和专栏文章提取；知乎反爬较强，部分网络环境可能需要登录态。
 - 小红书视频笔记在拿到视频地址时可转写。
 - 支持 `yt-dlp` 可解析的公开视频链接作为通用 fallback，例如 YouTube 等。
 - 支持链接里的 `?p=2` 分 P 参数。
@@ -113,14 +115,14 @@ LLM 配置说明：
 - B 站部分视频可能需要登录态或 cookies，当前没有内置登录支持。
 - CLI 当前使用本地抽取式摘要；网页端填入 OpenAI 兼容 API Key 后可使用 LLM 总结。
 - 抖音页面结构和播放地址可能变化，解析失败时需要更新提取逻辑。
+- 知乎对 IP 和网络环境非常敏感，若遇到 403 错误通常是因为触发了高级反爬验证；可用 `VIDSIGHT_COOKIE_FILE` 指向 Netscape 格式 cookie 文件。
 - Whisper 转写速度取决于本机性能；`tiny` 更快但准确率低，`small` 较稳但更慢。
 
 ## 路线图 (Roadmap)
 
 计划在未来加入以下功能：
 
-- **多平台支持增强**：集成类似 `video_spider` 的多平台解析能力，支持小红书、快手、微博、YouTube 等。
-- **支持知乎 (Zhihu) 平台**：解决反爬导致的 `403 Forbidden` 问题，提取问答正文。
+- **多平台支持增强**：集成类似 `video_spider` 的多平台解析能力，支持快手、微博、YouTube 等。
 - **完全离线 AI**：支持 Ollama 等本地 LLM 运行框架，实现转写与总结的全流程离线隐私保护。
 - **历史记录管理**：内置 SQLite 数据库，保存分析过的视频历史，方便随时回顾。
 - **自定义 Prompt**：允许用户在网页端配置总结的侧重点（如：提取菜谱、会议纪要模式等）。
@@ -129,4 +131,3 @@ LLM 配置说明：
   - **多语言翻译**：自动将外语视频转写并翻译为中文总结。
 - **增强导出**：支持导出为 Markdown、PDF 或 `.srt` 字幕文件。
 - **批量处理**：支持一次性输入多个 URL 进行后台排队处理。
-

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from . import bilibili, douyin, xiaohongshu, ytdlp
+from . import bilibili, douyin, xiaohongshu, ytdlp, zhihu
 from .base import ContentItem
 from summarize_video import VideoSummaryError, normalize_url
 
 
-EXTRACTORS = [douyin, bilibili, xiaohongshu, ytdlp]
+EXTRACTORS = [douyin, bilibili, xiaohongshu, zhihu, ytdlp]
 
 
 def resolve_content(url: str) -> ContentItem:

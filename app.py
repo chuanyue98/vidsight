@@ -1029,10 +1029,3 @@ def analyze(request: AnalyzeRequest) -> JSONResponse:
     except VideoSummaryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return JSONResponse(payload)
-xc))
-    return JSONResponse(payload)
- as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return JSONResponse(payload)
-xc))
-    return JSONResponse(payload)
