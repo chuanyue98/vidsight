@@ -4,6 +4,7 @@ import html as html_lib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import urllib.error
 import urllib.parse
@@ -405,6 +406,72 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
     }
 
 
+DB_PATH = "library.db"
+
+
+def init_db():
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS analyses (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                owner TEXT,
+                description TEXT,
+                pic TEXT,
+                duration INTEGER,
+                source_url TEXT,
+                embed_url TEXT,
+                source TEXT,
+                plain_text TEXT,
+                timestamped_text TEXT,
+                summary TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+
+init_db()
+
+
+def save_analysis(payload: dict[str, Any]):
+    video = payload["video"]
+    transcript = payload["transcript"]
+    summary = payload["summary"]
+    
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, description, pic, duration, source_url, embed_url, source, plain_text, timestamped_text, summary
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title=excluded.title,
+                owner=excluded.owner,
+                description=excluded.description,
+                pic=excluded.pic,
+                duration=excluded.duration,
+                source_url=excluded.source_url,
+                embed_url=excluded.embed_url,
+                source=excluded.source,
+                plain_text=excluded.plain_text,
+                timestamped_text=excluded.timestamped_text,
+                summary=excluded.summary,
+                created_at=CURRENT_TIMESTAMP
+        """, (
+            video["bvid"],
+            video["title"],
+            video["owner"],
+            video["description"],
+            video.get("pic"),
+            video.get("duration"),
+            video["source_url"],
+            video["embed_url"],
+            video["source"],
+            transcript["plain_text"],
+            transcript["timestamped_text"],
+            json.dumps(summary, ensure_ascii=False)
+        ))
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
     return FileResponse("static/index.html")
@@ -419,9 +486,125 @@ def get_config() -> dict[str, str]:
 def analyze(request: AnalyzeRequest) -> JSONResponse:
     try:
         payload = prepare_video_content(request)
+        save_analysis(payload)
     except VideoSummaryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return JSONResponse(payload)
+
+
+@app.get("/api/analyses")
+def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int = 24, offset: int = 0) -> dict[str, Any]:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        
+        # Build query
+        query = "SELECT id, title, owner, description, pic, duration, source_url, embed_url, source, summary, created_at FROM analyses"
+        conditions = []
+        params = []
+        
+        if q:
+            conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ?)")
+            like_q = f"%{q}%"
+            params.extend([like_q, like_q, like_q])
+            
+        if source:
+            if source.lower() == "bilibili":
+                conditions.append("(source_url LIKE '%bilibili.com%' OR source_url LIKE '%b23.tv%')")
+            elif source.lower() == "douyin":
+                conditions.append("source_url LIKE '%douyin.com%'")
+            elif source.lower() == "asr":
+                conditions.append("source = 'asr'")
+            else:
+                conditions.append("source = ?")
+                params.append(source)
+                
+        if date_range == "30days":
+            conditions.append("created_at >= datetime('now', '-30 days')")
+            
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+            
+        # Get total count
+        count_query = f"SELECT COUNT(*) FROM ({query})"
+        total = conn.execute(count_query, params).fetchone()[0]
+        
+        # Add ordering and pagination
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        
+        rows = conn.execute(query, params).fetchall()
+        
+        results = []
+        for r in rows:
+            summary_data = {}
+            try:
+                if r["summary"]:
+                    summary_data = json.loads(r["summary"])
+            except Exception:
+                pass
+                
+            results.append({
+                "id": r["id"],
+                "title": r["title"],
+                "owner": r["owner"],
+                "description": r["description"],
+                "pic": r["pic"],
+                "duration": r["duration"],
+                "source_url": r["source_url"],
+                "embed_url": r["embed_url"],
+                "source": r["source"],
+                "created_at": r["created_at"],
+                "keywords": summary_data.get("keywords") or [],
+            })
+            
+        return {"total": total, "items": results}
+
+
+@app.get("/api/analyses/{id}")
+def get_analysis_detail(id: str) -> dict[str, Any]:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM analyses WHERE id = ?", (id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到该分析记录")
+            
+        summary_data = {}
+        try:
+            if row["summary"]:
+                summary_data = json.loads(row["summary"])
+        except Exception:
+            pass
+            
+        return {
+            "video": {
+                "title": row["title"],
+                "bvid": row["id"],
+                "aid": None,
+                "cid": 0,
+                "owner": row["owner"],
+                "description": row["description"],
+                "pic": row["pic"],
+                "duration": row["duration"],
+                "source_url": row["source_url"],
+                "embed_url": row["embed_url"],
+                "source": row["source"],
+            },
+            "transcript": {
+                "plain_text": row["plain_text"],
+                "timestamped_text": row["timestamped_text"],
+                "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else 0,
+            },
+            "summary": summary_data,
+        }
+
+
+@app.delete("/api/analyses/{id}")
+def delete_analysis(id: str) -> dict[str, str]:
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.execute("DELETE FROM analyses WHERE id = ?", (id,))
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="未找到该分析记录")
+        return {"status": "ok", "message": "删除成功"}
 
 
 app.mount("/static", StaticFiles(directory="static"), name="static")

@@ -86,6 +86,8 @@ class VideoInfo:
     owner: str | None = None
     description: str | None = None
     embed_url: str | None = None
+    pic: str | None = None
+    duration: int | None = None
 
 
 @dataclass
@@ -229,6 +231,15 @@ def get_douyin_info(url: str) -> tuple[VideoInfo, str]:
                     # Convert to no-watermark version if possible (optional)
                     # play_url = play_url.replace("/playwm/", "/play/")
                     
+                    cover_url = None
+                    cover_data = video_data.get("cover") or video_data.get("origin_cover") or {}
+                    cover_url_list = cover_data.get("url_list") or []
+                    if cover_url_list:
+                        cover_url = cover_url_list[0]
+
+                    duration_ms = video_data.get("duration") or 0
+                    duration_sec = duration_ms // 1000 if duration_ms > 0 else None
+
                     info = VideoInfo(
                         title=html.unescape(item.get('desc') or "抖音视频"),
                         bvid=item.get('aweme_id', 'douyin'),
@@ -236,7 +247,9 @@ def get_douyin_info(url: str) -> tuple[VideoInfo, str]:
                         cid=0,
                         owner=item.get('author', {}).get('nickname'),
                         description=item.get('desc'),
-                        embed_url=play_url
+                        embed_url=play_url,
+                        pic=cover_url,
+                        duration=duration_sec
                     )
                     return info, play_url
     except Exception as e:
@@ -272,6 +285,8 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> VideoInfo:
         page_title=html.unescape(page.get("part") or "") or None,
         owner=owner,
         description=html.unescape(video.get("desc") or "") or None,
+        pic=video.get("pic"),
+        duration=page.get("duration") or video.get("duration")
     )
 
 

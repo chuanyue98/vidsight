@@ -7,3 +7,8 @@ video-summarizer-work/
 vidsight-work/
 *.tmp
 .DS_Store
+
+# Local database and cookies
+library.db
+*cookies.txt
+download/
