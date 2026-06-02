@@ -64,6 +64,16 @@ UV_CACHE_DIR=.uv-cache uv sync
 - `uv` 用来创建项目 `.venv` 并安装 Python 依赖，避免 Ubuntu 的 externally-managed-environment 问题。
 - 首次运行 Whisper 会下载模型文件，例如 `base` / `small`，这是免费模型文件，但需要网络。
 
+## 项目结构
+
+项目前端与后端逻辑已完全解耦：
+
+- `app.py`：后端服务，基于 FastAPI 构建。提供视频分析 API (`/api/analyze`)、环境配置 API (`/api/config`)，并通过 FastAPI 的 `StaticFiles` 托管前端静态资源。
+- `static/`：前端静态资源目录：
+  - `index.html`：单页 Web 应用的 HTML 结构。
+  - `style.css`：UI 样式设计（现代极简，支持响应式布局）。
+  - `app.js`：前端 JavaScript 交互逻辑（API 请求、本地存储配置预填、播放器与转写文本渲染等）。
+
 ## 网页入口
 
 启动网页：
