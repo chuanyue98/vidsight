@@ -26,23 +26,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from platforms.base import ContentInfo
 from summarize_video import (
-    MissingSubtitleError,
-    VideoInfo,
     VideoSummaryError,
-    canonical_bilibili_url,
-    get_bilibili_info,
-    get_douyin_info,
-    is_douyin_url,
-    load_bilibili_subtitles,
-    normalize_url,
-    parse_bilibili_url,
     summarize,
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
-    video_embed_url,
 )
+from platforms import resolve_content
 
 
 app = FastAPI(title="Video Summarizer")
@@ -223,7 +215,7 @@ def llm_json_summary(
 
 
 def summarize_with_llm(
-    info: VideoInfo,
+    info: ContentInfo,
     transcript_text: str,
     config: AnalyzeRequest,
 ) -> dict[str, Any]:
@@ -299,7 +291,7 @@ def summarize_with_llm(
         }
 
 
-def summarize_locally(info: VideoInfo, lines: list[Any]) -> dict[str, Any]:
+def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     local = summarize(lines, 8)
     return {
         "title": info.title,
@@ -316,17 +308,16 @@ def summarize_locally(info: VideoInfo, lines: list[Any]) -> dict[str, Any]:
 
 
 def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
-    url = normalize_url(config.url)
-    
-    if is_douyin_url(url):
-        info, play_url = get_douyin_info(url)
-        source_url = url  # Keep original URL as source_url
-        transcribe_url = play_url # Use play_url for transcription
-        
-        # Douyin doesn't have public subtitles
+    content = resolve_content(config.url)
+    info = content.info
+    lines = content.transcript
+    source = content.transcript_source
+
+    if content.requires_asr:
         if not config.allow_asr:
-            raise VideoSummaryError("抖音视频没有公开字幕，且当前关闭了本地 ASR。")
-        
+            raise VideoSummaryError("该内容没有可直接读取的字幕/文本，且当前关闭了本地 ASR。")
+
+        transcribe_url = content.media_url or content.source_url
         if config.work_dir.strip():
             work_dir = str(Path(config.work_dir).expanduser())
             Path(work_dir).mkdir(parents=True, exist_ok=True)
@@ -347,38 +338,9 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
                     language=config.asr_language,
                 )
         source = "asr"
-    else:
-        video_id, requested_page = parse_bilibili_url(url)
-        info = get_bilibili_info(video_id, requested_page)
-        source_url = canonical_bilibili_url(video_id, requested_page)
-        transcribe_url = source_url
 
-        try:
-            lines = load_bilibili_subtitles(info)
-            source = "subtitle"
-        except MissingSubtitleError:
-            if not config.allow_asr:
-                raise VideoSummaryError("该视频没有公开字幕，且当前关闭了本地 ASR。")
-            if config.work_dir.strip():
-                work_dir = str(Path(config.work_dir).expanduser())
-                Path(work_dir).mkdir(parents=True, exist_ok=True)
-                lines = transcribe_video_url(
-                    transcribe_url,
-                    work_dir=work_dir,
-                    keep_files=config.keep_files,
-                    model=config.asr_model,
-                    language=config.asr_language,
-                )
-            else:
-                with tempfile.TemporaryDirectory(prefix="video-summarizer-web-") as temp_dir:
-                    lines = transcribe_video_url(
-                        transcribe_url,
-                        work_dir=temp_dir,
-                        keep_files=config.keep_files,
-                        model=config.asr_model,
-                        language=config.asr_language,
-                    )
-            source = "asr"
+    if not lines:
+        raise VideoSummaryError("没有可用于总结的文本内容。")
 
     plain_text = transcript_lines_to_text(lines)
     timestamped_text = transcript_lines_to_timestamped_text(lines)
@@ -393,8 +355,11 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
     return {
         "video": {
             **asdict(info),
-            "source_url": source_url,
-            "embed_url": video_embed_url(info),
+            "author": info.author or info.owner,
+            "platform": content.platform,
+            "source_url": content.source_url,
+            "embed_url": content.embed_url,
+            "images": content.images or [],
             "source": source,
         },
         "transcript": {

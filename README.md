@@ -1,14 +1,16 @@
 # Vidsight
 
-一个本地运行的通用视频总结工具，既有网页界面，也保留 CLI。
+一个本地运行的多平台内容获取和总结工具，既有网页界面，也保留 CLI。
 
 网页界面支持：
 
-- 输入 B 站链接
+- 输入 B 站、抖音、小红书或 `yt-dlp` 支持的公开视频链接
 - 网页里直接播放原视频
 - 展示完整原文转写
 - 用可配置 LLM 做全文总结
 - 保存 LLM 配置到浏览器本地
+
+内部会把不同平台统一成通用内容对象，包含平台、类型、标题、作者、正文/转写、图片、媒体地址和元数据。
 
 ## 使用
 
@@ -29,6 +31,11 @@ CLI 也保留：
 ./summarize --asr-model small 'https://www.bilibili.com/video/BV...'
 ./summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./summarize --no-asr 'https://www.bilibili.com/video/BV...'
+./summarize 'https://v.douyin.com/...'
+./summarize 'https://www.xiaohongshu.com/discovery/item/...'
+./summarize 'http://xhslink.com/o/...'
+VIDSIGHT_COOKIE_FILE=/path/to/cookies.txt ./summarize 'https://zhuanlan.zhihu.com/p/...'
+./summarize 'https://www.youtube.com/watch?v=...'
 ./summarize --transcript-file transcript.txt
 ```
 
@@ -94,7 +101,11 @@ LLM 配置说明：
 ## 当前能力
 
 - 支持 B 站 `BV...` / `av...` 视频链接。
-- 支持抖音视频链接。
+- 支持抖音分享链接，抖音会通过本地 Whisper 转写。
+- 支持小红书公开图文笔记正文和图片链接提取，包括 `xhslink.com` 短链。
+- 支持知乎 (Zhihu) 回答和专栏文章提取；知乎反爬较强，部分网络环境可能需要登录态。
+- 小红书视频笔记在拿到视频地址时可转写。
+- 支持 `yt-dlp` 可解析的公开视频链接作为通用 fallback，例如 YouTube 等。
 - 支持链接里的 `?p=2` 分 P 参数。
 - 优先选择中文字幕，找不到时使用字幕列表里的第一个字幕。
 - 没有公开字幕时，可自动使用本地 Whisper 转写。
@@ -102,17 +113,27 @@ LLM 配置说明：
 - 支持已有转写文本：`--transcript-file transcript.txt`。
 - **历史记录管理**：内置 SQLite 数据库，自动保存分析过的视频历史，支持在网页端搜索和回顾。
 
+## 平台扩展
+
+平台获取逻辑集中在 `platforms/` 目录：
+
+- `platforms/resolver.py` 负责识别 URL 并分发到具体平台适配器。
+- `platforms/base.py` 定义统一的 `ContentItem` 数据结构。
+- 新平台只需要新增适配器模块，并在 `EXTRACTORS` 里注册。
+
 ## 限制
 
 - B 站部分视频可能需要登录态或 cookies，当前没有内置登录支持。
-- 当前摘要是本地抽取式摘要，不调用大模型；优点是无需 API Key，缺点是表达不如 LLM 摘要自然。
+- CLI 当前使用本地抽取式摘要；网页端填入 OpenAI 兼容 API Key 后可使用 LLM 总结。
+- 抖音页面结构和播放地址可能变化，解析失败时需要更新提取逻辑。
+- 知乎对 IP 和网络环境非常敏感，若遇到 403 错误通常是因为触发了高级反爬验证；可用 `VIDSIGHT_COOKIE_FILE` 指向 Netscape 格式 cookie 文件。
 - Whisper 转写速度取决于本机性能；`tiny` 更快但准确率低，`small` 较稳但更慢。
 
 ## 路线图 (Roadmap)
 
 计划在未来加入以下功能：
 
-- **多平台支持增强**：集成类似 `video_spider` 的多平台解析能力，支持小红书、快手、微博、YouTube 等。
+- **多平台支持增强**：集成类似 `video_spider` 的多平台解析能力，支持快手、微博、YouTube 等。
 - **完全离线 AI**：支持 Ollama 等本地 LLM 运行框架，实现转写与总结的全流程离线隐私保护。
 - **自定义 Prompt**：允许用户在网页端配置总结的侧重点（如：提取菜谱、会议纪要模式等）。
 - **进阶 AI 功能**：
