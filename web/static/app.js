@@ -556,6 +556,9 @@ function createCarousel(srcs) {
         const img = document.createElement("img");
         img.src = srcs[0];
         img.loading = "lazy";
+        // WeChat (mmbiz.qpic.cn) returns a tiny placeholder when a cross-origin
+        // referer is sent; suppress it so the real image loads.
+        img.referrerPolicy = "no-referrer";
         img.style.cssText = "max-width:100%; border-radius:8px; margin:14px 0; display:block;";
         wrap.appendChild(img);
         return wrap;
@@ -571,6 +574,7 @@ function createCarousel(srcs) {
         const img = document.createElement("img");
         img.src = src;
         img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
         img.style.cssText = "max-width:100%; max-height:70vh; display:block; object-fit:contain;";
         slide.appendChild(img);
         track.appendChild(slide);
