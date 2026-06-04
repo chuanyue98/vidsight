@@ -575,8 +575,8 @@ def transcribe_local_file(
     language: str,
 ) -> list[SubtitleLine]:
     """Transcribe a local audio/video file directly."""
-    if not file_path.exists():
-        raise VideoSummaryError(f"文件不存在: {file_path}")
+    if not file_path.is_file():
+        raise VideoSummaryError(f"文件不存在或不是有效文件: {file_path}")
     
     # transcribe_audio handles both audio and video files supported by ffmpeg/whisper
     return transcribe_audio(file_path, work_dir, model, language)

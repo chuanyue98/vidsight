@@ -162,6 +162,9 @@ function renderSteps(activeIdx, doneCount) {
 }
 
 async function readStream(res) {
+    if (!res.body) {
+        throw new Error("未收到有效的响应流");
+    }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let finalData = null;
@@ -780,10 +783,10 @@ function renderLibraryGrid(items) {
                     <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
                 </div>
                 <div class="lib-card-actions ${isBatchMode ? 'hidden' : ''}">
-                    <button class="lib-action-btn" title="导出 Markdown" onclick="event.stopPropagation(); window.open('/api/analyses/${item.id}/export/markdown', '_blank')">
+                    <button class="lib-action-btn" title="导出 Markdown" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/markdown', '_blank')">
                         <span class="material-symbols-outlined" style="font-size:16px;">description</span>
                     </button>
-                    <button class="lib-action-btn" title="导出字幕" onclick="event.stopPropagation(); window.open('/api/analyses/${item.id}/export/srt', '_blank')">
+                    <button class="lib-action-btn" title="导出字幕" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/srt', '_blank')">
                         <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
                     </button>
                 </div>

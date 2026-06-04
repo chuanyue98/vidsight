@@ -449,9 +449,10 @@ async def analyze_local(
     asr_model: str = DEFAULT_ASR_MODEL,
     asr_language: str = DEFAULT_ASR_LANGUAGE,
 ):
+    filename = file.filename or "local_file"
     # 为上传文件创建临时分析配置
     config = AnalyzeRequest(
-        url=file.filename,
+        url=filename,
         use_llm=use_llm,
         api_base=api_base,
         api_key=api_key,
@@ -464,23 +465,23 @@ async def analyze_local(
     async def event_generator():
         temp_file_path = None
         try:
-            yield f"data: {json.dumps({'step': 0, 'msg': f'正在上传文件: {file.filename}'})}\n\n"
+            yield f"data: {json.dumps({'step': 0, 'msg': f'正在上传文件: {filename}'})}\n\n"
             
-            # 使用流式写入，防止大文件占用过多内存
-            with tempfile.NamedTemporaryFile(delete=False, suffix=Path(file.filename).suffix) as tmp:
+            # 使用流式分块写入，防止大文件占用过多内存
+            with tempfile.NamedTemporaryFile(delete=False, suffix=Path(filename).suffix) as tmp:
+                while chunk := await file.read(1024 * 1024): # 1MB chunks
+                    tmp.write(chunk)
                 temp_file_path = Path(tmp.name)
-                # 使用 run_in_threadpool 运行同步的 shutil 拷贝
-                await run_in_threadpool(shutil.copyfileobj, file.file, tmp)
             
             yield f"data: {json.dumps({'step': 1, 'msg': '上传完成，启动本地 ASR 转写...'})}\n\n"
             
             # 构建唯一的本地 ID
-            file_hash = temp_file_path.stem.split('_')[-1] # NamedTemporaryFile usually has random suffix
+            file_hash = temp_file_path.stem.split('_')[-1]
             entry_id = f"local_{file_hash}"
 
             # 构建本地视频信息
             info = ContentInfo(
-                title=file.filename,
+                title=filename,
                 owner="本地上传",
                 description=f"上传时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                 pic=None,
@@ -523,7 +524,7 @@ async def analyze_local(
                     **asdict(info),
                     "id": entry_id,
                     "platform": "local",
-                    "source_url": file.filename,
+                    "source_url": filename,
                     "embed_url": "",
                     "source": "asr",
                 },
@@ -541,6 +542,7 @@ async def analyze_local(
         except Exception as e:
             yield f"data: {json.dumps({'error': f'本地解析错误: {str(e)}'})}\n\n"
         finally:
+            await file.close()
             if temp_file_path and temp_file_path.exists():
                 try:
                     temp_file_path.unlink()
