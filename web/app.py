@@ -37,6 +37,7 @@ from core import (
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
     transcribe_local_file,
+    transcribe_audio,
     download_video_and_audio,
     archive_content,
     USER_AGENT,
