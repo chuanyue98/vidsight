@@ -1,6 +1,6 @@
 import os
 import pytest
-from fastapi.testclient import TestClient
+import httpx
 from unittest.mock import patch, MagicMock
 import sqlite3
 import json
@@ -23,17 +23,25 @@ def test_db(tmp_path):
         yield str(db_file)
 
 @pytest.fixture
-def client(test_db):
-    return TestClient(app)
+def anyio_backend():
+    return "asyncio"
 
-def test_get_analyses_empty(client):
-    response = client.get("/api/analyses")
+@pytest.fixture
+async def client(test_db):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+@pytest.mark.anyio
+async def test_get_analyses_empty(client):
+    response = await client.get("/api/analyses")
     assert response.status_code == 200
     data = response.json()
     assert data["total"] == 0
     assert data["items"] == []
 
-def test_analyze_mock(client):
+@pytest.mark.anyio
+async def test_analyze_mock(client):
     # Mocking core components used in the stream
     mock_info = ContentInfo(
         title="Test Video",
@@ -65,7 +73,7 @@ def test_analyze_mock(client):
          patch("web.app.summarize_with_llm", return_value=mock_summary), \
          patch("web.app.save_analysis") as mock_save:
         
-        response = client.post("/api/analyze", json={"url": "https://www.bilibili.com/video/BV123", "api_key": "test"})
+        response = await client.post("/api/analyze", json={"url": "https://www.bilibili.com/video/BV123", "api_key": "test"})
         assert response.status_code == 200
         
         # Parse SSE stream
@@ -80,7 +88,8 @@ def test_analyze_mock(client):
         assert payload["video"]["id"] == "BV123"
         assert mock_save.called
 
-def test_get_analysis_detail(client):
+@pytest.mark.anyio
+async def test_get_analysis_detail(client):
     # Manually insert a record for testing detail view
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""
@@ -88,18 +97,19 @@ def test_get_analysis_detail(client):
             VALUES (?, ?, ?, ?, ?, ?)
         """, ("BV456", "Detail Test", "Tester", "bilibili", "Content", json.dumps({"title": "Summary"})))
     
-    response = client.get("/api/analyses/BV456")
+    response = await client.get("/api/analyses/BV456")
     assert response.status_code == 200
     assert response.json()["video"]["title"] == "Detail Test"
 
-def test_delete_analysis(client):
+@pytest.mark.anyio
+async def test_delete_analysis(client):
     # Manually insert a record
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""
             INSERT INTO analyses (id, title) VALUES (?, ?)
         """, ("BV789", "To Delete"))
     
-    assert client.get("/api/analyses/BV789").status_code == 200
-    response = client.delete("/api/analyses/BV789")
+    assert (await client.get("/api/analyses/BV789")).status_code == 200
+    response = await client.delete("/api/analyses/BV789")
     assert response.status_code == 200
-    assert client.get("/api/analyses/BV789").status_code == 404
+    assert (await client.get("/api/analyses/BV789")).status_code == 404
