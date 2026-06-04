@@ -6,10 +6,10 @@ set -e
 
 echo "🚀 Running Vidsight Test Suite..."
 
-# Ensure environment is synced
-uv sync --quiet
+# Ensure environment is synced with dev group
+uv sync --group dev --quiet
 
-# Run pytest with current directory in PYTHONPATH
-PYTHONPATH=. uv run pytest "$@"
+# Run pytest (configuration is in pyproject.toml)
+uv run pytest "$@"
 
 echo "✅ All tests passed!"
