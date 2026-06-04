@@ -150,8 +150,16 @@ def choose_page(pages: list[dict[str, Any]], requested_page: int | None) -> dict
 
 
 def normalize_url(url: str) -> str:
-    """Accept URLs copied from shells where query characters were escaped."""
+    """Accept URLs copied from shells where query characters were escaped, 
+    or raw share text containing a URL."""
     url = url.strip()
+    
+    # 尝试从复杂的分享文本中提取真正的 URL (以 http 开头，直到空格或中文结束)
+    match = re.search(r'https?://[^\s\u4e00-\u9fa5]+', url)
+    if match:
+        url = match.group(0)
+
+    # 处理从终端复制时可能带有的反斜杠转义
     url = re.sub(r"\\([?&=/#:])", r"\1", url)
     return url
 

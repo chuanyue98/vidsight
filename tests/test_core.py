@@ -17,6 +17,13 @@ from core.main import (
 def test_normalize_url():
     assert normalize_url("https://www.bilibili.com/video/BV1xK4y1A7Wz\\?p=1") == "https://www.bilibili.com/video/BV1xK4y1A7Wz?p=1"
     assert normalize_url("  https://google.com  ") == "https://google.com"
+    # Noisy share text
+    noisy = "Check this out! https://v.douyin.com/abcde/ Open Douyin to watch."
+    assert normalize_url(noisy) == "https://v.douyin.com/abcde/"
+    
+    # Real user noisy string
+    user_noisy = "0.25 > 0.25 :8pm G@i.Cu 04/03 oDU:/ 苹果新CEO凭啥是他？ https://v.douyin.com/nizGPeOsUlo/ 复制此链接"
+    assert normalize_url(user_noisy) == "https://v.douyin.com/nizGPeOsUlo/"
 
 def test_parse_bilibili_url():
     # BV ID
