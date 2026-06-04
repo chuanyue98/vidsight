@@ -564,11 +564,13 @@ def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str
         ) from exc
 
     # 使用 condition_on_previous_text=False 来减少 ASR 幻觉循环
+    # 启用 vad_filter 防止 Whisper 在无声片段产生长达数分钟的幻觉时间戳
     whisper = WhisperModel(model, device="cpu", compute_type="int8")
     segments, _ = whisper.transcribe(
-        str(audio_path), 
+        str(audio_path),
         language=normalize_asr_language(language),
-        condition_on_previous_text=False
+        condition_on_previous_text=False,
+        vad_filter=True,
     )
     
     lines = []
