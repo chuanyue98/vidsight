@@ -10,6 +10,7 @@ let readingParagraphs = []; // Cached references for performance
 let autoScrollEnabled = true;
 let isBatchMode = false;
 let selectedIds = new Set();
+let currentVideoId = null;
 
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr", "allow_archive"];
@@ -417,6 +418,8 @@ function renderWorkbench(data, procTime = "0.0") {
       notify("数据加载异常", "error");
       return;
   }
+  
+  currentVideoId = video.bvid || video.id;
 
   // Handle local archive if present
   let embedUrl = video.embed_url || "about:blank";
@@ -813,6 +816,14 @@ window.addEventListener("load", () => {
   if ($("btn-wb-copy")) $("btn-wb-copy").onclick = () => {
       const overview = $("wb-overview").textContent;
       copyToClipboard(overview);
+  };
+  
+  if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = () => {
+      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/markdown`, '_blank');
+  };
+  
+  if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = () => {
+      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/srt`, '_blank');
   };
 
   // Settings Modal
