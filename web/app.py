@@ -74,6 +74,10 @@ class AnalyzeRequest(BaseModel):
     custom_prompt: str = ""
 
 
+class DeleteRequest(BaseModel):
+    ids: list[str]
+
+
 def normalize_api_base(api_base: str) -> str:
     value = api_base.strip().rstrip("/")
     if not value:
@@ -440,23 +444,33 @@ def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int
         params = []
 
         if q:
-            conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ?)")
+            # 扩展搜索范围：标题、作者、描述、摘要、正文
+            conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ? OR summary LIKE ? OR plain_text LIKE ?)")
             like_q = f"%{q}%"
-            params.extend([like_q, like_q, like_q])
+            params.extend([like_q, like_q, like_q, like_q, like_q])
 
         if source:
             if source.lower() == "bilibili":
                 conditions.append("(source_url LIKE '%bilibili.com%' OR source_url LIKE '%b23.tv%')")
             elif source.lower() == "douyin":
                 conditions.append("source_url LIKE '%douyin.com%'")
+            elif source.lower() == "xiaohongshu":
+                conditions.append("source_url LIKE '%xiaohongshu.com%'")
             elif source.lower() == "asr":
                 conditions.append("source = 'asr'")
             else:
                 conditions.append("source = ?")
                 params.append(source)
 
-        if date_range == "30days":
-            conditions.append("created_at >= datetime('now', '-30 days')")
+        if date_range:
+            if date_range == "today":
+                conditions.append("created_at >= date('now')")
+            elif date_range == "3days":
+                conditions.append("created_at >= date('now', '-3 days')")
+            elif date_range == "7days":
+                conditions.append("created_at >= date('now', '-7 days')")
+            elif date_range == "30days":
+                conditions.append("created_at >= date('now', '-30 days')")
 
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
@@ -495,6 +509,31 @@ def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int
             })
 
         return {"total": total, "items": results}
+
+
+@app.delete("/api/analyses")
+def delete_analyses(request: DeleteRequest) -> dict[str, Any]:
+    if not request.ids:
+        return {"status": "ok", "deleted": 0}
+    
+    total_deleted = 0
+    # SQLite has a limit on parameters (usually 999), chunk to be safe
+    chunk_size = 500
+    with sqlite3.connect(DB_PATH) as conn:
+        for i in range(0, len(request.ids), chunk_size):
+            chunk = request.ids[i : i + chunk_size]
+            placeholders = ",".join(["?"] * len(chunk))
+            cursor = conn.execute(f"DELETE FROM analyses WHERE id IN ({placeholders})", chunk)
+            total_deleted += cursor.rowcount
+            
+    return {"status": "ok", "deleted": total_deleted}
+
+
+@app.delete("/api/analyses/all/clear")
+def clear_all_analyses() -> dict[str, str]:
+    with sqlite3.connect(DB_PATH) as conn:
+        cursor = conn.execute("DELETE FROM analyses")
+        return {"status": "ok", "deleted": cursor.rowcount}
 
 
 @app.get("/api/analyses/{id}")
