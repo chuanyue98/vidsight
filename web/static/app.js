@@ -13,7 +13,7 @@ let selectedIds = new Set();
 let currentVideoId = null;
 
 // --- Config Keys ---
-const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr", "allow_archive"];
+const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive"];
 
 // --- Formatting & Helpers ---
 const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -253,6 +253,7 @@ async function startParse() {
     temperature: parseFloat(localStorage.getItem("temperature") || "0.2"),
     asr_model: localStorage.getItem("asr_model") || "base",
     asr_language: localStorage.getItem("asr_language") || "Chinese",
+    zhihu_cookies: localStorage.getItem("zhihu_cookies") || "",
     use_llm: localStorage.getItem("use_llm") !== "false",
     allow_asr: localStorage.getItem("allow_asr") !== "false",
     allow_archive: localStorage.getItem("allow_archive") === "true",

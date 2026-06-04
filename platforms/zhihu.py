@@ -59,8 +59,8 @@ def match(url: str) -> bool:
     )
 
 
-def extract(url: str) -> ContentItem:
-    html_content, final_url = fetch_page(url)
+def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
+    html_content, final_url = fetch_page(url, raw_cookies)
     state = extract_initial_state(html_content)
     entities = state.get("entities") or {}
 
@@ -73,7 +73,7 @@ def extract(url: str) -> ContentItem:
     raise VideoSummaryError("未能从知乎页面中提取到有效内容。目前仅支持回答（Answer）和专栏文章（Article）。")
 
 
-def fetch_page(url: str) -> tuple[str, str]:
+def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
@@ -83,9 +83,25 @@ def fetch_page(url: str) -> tuple[str, str]:
         "Upgrade-Insecure-Requests": "1",
     }
     
-    cj = load_cookie_jar()
+    # Inject cookies directly into headers if provided.
+    # Accepts either a Netscape cookie file or a "name=value; name2=value2" string.
+    if raw_cookies:
+        cookie_str = parse_cookie_header(raw_cookies)
+        if cookie_str:
+            headers["Cookie"] = cookie_str
+
+    # Also load from env-configured cookie file if set
+    cookie_file = os.environ.get(COOKIE_FILE_ENV, "").strip()
+    cj = http.cookiejar.CookieJar()
+    if cookie_file and os.path.exists(cookie_file):
+        try:
+            cj = http.cookiejar.MozillaCookieJar()
+            cj.load(cookie_file, ignore_discard=True, ignore_expires=True)
+        except Exception:
+            pass
+
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-    
+
     # Step 1: Get d_c0 from /udid
     try:
         udid_req = urllib.request.Request("https://www.zhihu.com/udid", headers=headers, method="POST")
@@ -109,21 +125,6 @@ def fetch_page(url: str) -> tuple[str, str]:
         raise VideoSummaryError(f"抓取知乎页面失败: {exc.reason}") from exc
     except Exception as exc:
         raise VideoSummaryError(f"抓取知乎页面失败: {exc}") from exc
-
-
-def load_cookie_jar() -> http.cookiejar.CookieJar:
-    cookie_file = os.environ.get(COOKIE_FILE_ENV, "").strip()
-    if not cookie_file:
-        return http.cookiejar.CookieJar()
-
-    cj = http.cookiejar.MozillaCookieJar()
-    try:
-        cj.load(cookie_file, ignore_discard=True, ignore_expires=True)
-    except OSError as exc:
-        raise VideoSummaryError(f"读取 cookie 文件失败: {cookie_file}") from exc
-    except http.cookiejar.LoadError as exc:
-        raise VideoSummaryError(f"cookie 文件格式无效: {cookie_file}") from exc
-    return cj
 
 
 def decode_response_body(data: bytes, encoding: str | None) -> bytes:
@@ -239,6 +240,32 @@ def html_to_text(content_html: str) -> str:
     parser = TextHTMLParser()
     parser.feed(content_html)
     return parser.text()
+
+
+def parse_cookie_header(raw_cookies: str) -> str:
+    """Build a "name=value; ..." Cookie header from a Netscape cookie file or
+    an already-flat cookie string."""
+    pairs: dict[str, str] = {}
+    for line in raw_cookies.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t") if "\t" in line else line.split()
+        if len(parts) >= 7:
+            # Netscape format: domain, flag, path, secure, expires, name, value
+            name, value = parts[5], parts[6]
+            if name not in ("TRUE", "FALSE"):
+                pairs[name] = value
+            continue
+        # Fall back to flat "name=value; name2=value2" form on this line
+        for chunk in line.split(";"):
+            chunk = chunk.strip()
+            if "=" in chunk:
+                name, _, value = chunk.partition("=")
+                name = name.strip()
+                if name:
+                    pairs[name] = value.strip()
+    return "; ".join(f"{name}={value}" for name, value in pairs.items())
 
 
 def parse_answer_id(url: str) -> str | None:

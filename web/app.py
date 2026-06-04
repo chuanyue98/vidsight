@@ -78,6 +78,7 @@ class AnalyzeRequest(BaseModel):
     allow_asr: bool = True
     allow_archive: bool = False
     custom_prompt: str = ""
+    zhihu_cookies: str = ""
 
 
 class DeleteRequest(BaseModel):
@@ -262,7 +263,7 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
         try:
             # Step 1: Resolve info
             yield f"data: {json.dumps({'step': 0, 'msg': '正在拉取视频信息...'})}\n\n"
-            content = await run_in_threadpool(resolve_content, config.url)
+            content = await run_in_threadpool(resolve_content, config.url, config.zhihu_cookies)
             info = content.info
             entry_id = info.bvid or info.external_id or "local"
             yield f"data: {json.dumps({'step': 1, 'msg': f'解析成功: {info.title}', 'video': asdict(info)})}\n\n"
