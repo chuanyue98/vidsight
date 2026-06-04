@@ -95,23 +95,30 @@ async function loadLibrary() {
         });
     }
 
+    const countLabel = $("recent-count-label");
+    if (countLabel) countLabel.textContent = `共 ${libraryTotal} 条`;
+
     const grid = $("recent-grid");
     if (grid) {
         grid.innerHTML = "";
-        libraryItems.slice(0, 3).forEach(item => {
-            const btn = document.createElement("button");
-            btn.className = "vs-recent-card";
-            btn.innerHTML = `
-              <div class="thumb">
-                ${item.pic ? `<img src="${item.pic}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${item.source.charAt(0).toUpperCase()}</div>`}
-                <span class="pill">${formatDuration(item.duration)}</span>
-              </div>
-              <div class="rt">${escapeHtml(item.title)}</div>
-              <div class="rm">${new Date(item.created_at).toLocaleDateString()} · 已总结</div>
-            `;
-            btn.addEventListener("click", () => viewDetail(item.id));
-            grid.appendChild(btn);
-        });
+        if (libraryItems.length === 0) {
+            grid.innerHTML = '<div style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;">暂无历史记录</div>';
+        } else {
+            libraryItems.slice(0, 3).forEach(item => {
+                const btn = document.createElement("button");
+                btn.className = "vs-recent-card";
+                btn.innerHTML = `
+                  <div class="thumb">
+                    ${item.pic ? `<img src="${item.pic}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${item.source ? item.source.charAt(0).toUpperCase() : "V"}</div>`}
+                    <span class="pill">${formatDuration(item.duration)}</span>
+                  </div>
+                  <div class="rt">${escapeHtml(item.title)}</div>
+                  <div class="rm">${formatDate(item.created_at)} · 已总结</div>
+                `;
+                btn.addEventListener("click", () => viewDetail(item.id));
+                grid.appendChild(btn);
+            });
+        }
     }
   } catch (e) { console.error("Library sync failed", e); }
 }
@@ -152,6 +159,67 @@ function renderSteps(activeIdx, doneCount) {
       </div>
     `;
   }).join("");
+}
+
+async function readStream(res) {
+    if (!res.body) {
+        throw new Error("未收到有效的响应流");
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let finalData = null;
+    let buffer = "";
+    const pb = $("proc-progress-bar");
+
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop(); // Keep the last (potentially partial) line in the buffer
+            
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || !trimmed.startsWith("data: ")) continue;
+                
+                let data;
+                try {
+                    data = JSON.parse(trimmed.slice(6));
+                } catch(e) {
+                    console.warn("[Stream] Failed to parse JSON line:", trimmed);
+                    continue;
+                }
+                
+                if (data.error) throw new Error(data.error);
+                
+                if (data.msg) {
+                    addLog('ar', `→ ${escapeHtml(data.msg)}`);
+                }
+                
+                if (typeof data.step === 'number') {
+                    renderSteps(data.step, data.step);
+                    if (pb) pb.style.width = `${(data.step + 1) * 20}%`;
+                    const stepCount = $("proc-steps-done");
+                    if (stepCount) stepCount.textContent = data.step;
+                }
+
+                if (data.video) {
+                    if ($("proc-title")) $("proc-title").textContent = data.video.title;
+                    if ($("proc-platform-label")) $("proc-platform-label").textContent = data.video.platform || "VIDEO";
+                    if ($("proc-duration-label")) $("proc-duration-label").textContent = formatDuration(data.video.duration);
+                }
+
+                if (data.done) {
+                    finalData = data.payload;
+                }
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    return finalData;
 }
 
 async function startParse() {
@@ -208,60 +276,7 @@ async function startParse() {
         throw new Error(errMsg);
     }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let finalData = null;
-    let buffer = "";
-
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop(); // Keep the last (potentially partial) line in the buffer
-            
-            for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed || !trimmed.startsWith("data: ")) continue;
-                
-                let data;
-                try {
-                    data = JSON.parse(trimmed.slice(6));
-                } catch(e) {
-                    console.warn("[Stream] Failed to parse JSON line:", trimmed);
-                    continue;
-                }
-                
-                if (data.error) throw new Error(data.error);
-                
-                if (data.msg) {
-                    addLog('ar', `→ ${escapeHtml(data.msg)}`);
-                }
-                
-                if (typeof data.step === 'number') {
-                    renderSteps(data.step, data.step);
-                    if (pb) pb.style.width = `${(data.step + 1) * 20}%`;
-                    const stepCount = $("proc-steps-done");
-                    if (stepCount) stepCount.textContent = data.step;
-                }
-
-                if (data.video) {
-                    if ($("proc-title")) $("proc-title").textContent = data.video.title;
-                    if ($("proc-platform-label")) $("proc-platform-label").textContent = data.video.platform || "VIDEO";
-                    if ($("proc-duration-label")) $("proc-duration-label").textContent = formatDuration(data.video.duration);
-                }
-
-                if (data.done) {
-                    finalData = data.payload;
-                }
-            }
-        }
-    } finally {
-        reader.releaseLock();
-    }
-    
+    const finalData = await readStream(res);
     if (!finalData) throw new Error("未收到有效解析结果");
 
     const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
@@ -291,6 +306,85 @@ async function startParse() {
         doneBtn.onclick = () => showScreen('home');
     }
   }
+}
+
+async function handleFileUpload(file) {
+    if (!file) return;
+    
+    showScreen('processing');
+    const logBox = $("proc-log");
+    if (logBox) logBox.innerHTML = "";
+    addLog('pl', `$ vidsight upload ${file.name}`);
+    
+    procStartTime = Date.now();
+    if (procInterval) clearInterval(procInterval);
+    procInterval = setInterval(() => {
+        const elapsed = ((Date.now() - procStartTime) / 1000).toFixed(1);
+        const el = $("proc-elapsed");
+        if (el) el.textContent = elapsed;
+    }, 100);
+
+    renderSteps(0, 0);
+    const pb = $("proc-progress-bar");
+    if (pb) pb.style.width = "5%";
+
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("api_base", localStorage.getItem("api_base") || "https://api.deepseek.com/v1");
+    formData.append("api_key", localStorage.getItem("api_key") || "");
+    formData.append("model", localStorage.getItem("model") || "deepseek-chat");
+    formData.append("temperature", localStorage.getItem("temperature") || "0.2");
+    formData.append("asr_model", localStorage.getItem("asr_model") || "base");
+    formData.append("asr_language", localStorage.getItem("asr_language") || "Chinese");
+    formData.append("use_llm", localStorage.getItem("use_llm") !== "false");
+
+    try {
+        addLog('ar', '→ uploading and starting analysis...');
+        const res = await fetch("/api/analyze/local", {
+            method: "POST",
+            body: formData,
+        });
+
+        if (!res.ok) {
+            let errMsg = "Upload Error";
+            try {
+                const err = await res.json();
+                errMsg = err.detail || errMsg;
+            } catch(e) {
+                errMsg = await res.text() || errMsg;
+            }
+            throw new Error(errMsg);
+        }
+
+        const finalData = await readStream(res);
+        if (!finalData) throw new Error("未收到有效解析结果");
+
+        const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
+        clearInterval(procInterval);
+        
+        addLog('ok', `✓ upload analysis complete in ${finalDuration}s`);
+        renderSteps(-1, 5);
+        if (pb) pb.style.width = "100%";
+        
+        const doneBtn = $("proc-done-btn");
+        if (doneBtn) {
+            doneBtn.disabled = false; doneBtn.style.opacity = "1";
+            const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "查看结果";
+            const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
+            doneBtn.onclick = () => { renderWorkbench(finalData, finalDuration); showScreen('workbench'); };
+        }
+    } catch (e) {
+        clearInterval(procInterval);
+        addLog('err', `Error: ${e.message}`);
+        notify("解析失败: " + e.message, "error");
+        const doneBtn = $("proc-done-btn");
+        if (doneBtn) {
+            doneBtn.disabled = false; doneBtn.style.opacity = "1";
+            const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "返回首页";
+            const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
+            doneBtn.onclick = () => showScreen('home');
+        }
+    }
 }
 
 // --- Video Player Controls ---
@@ -688,6 +782,14 @@ function renderLibraryGrid(items) {
                 <div class="lib-checkbox-wrapper ${isBatchMode ? '' : 'hidden'}" style="position:absolute; top:8px; left:8px; z-index:10;">
                     <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
                 </div>
+                <div class="lib-card-actions ${isBatchMode ? 'hidden' : ''}">
+                    <button class="lib-action-btn" title="导出 Markdown" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/markdown', '_blank')">
+                        <span class="material-symbols-outlined" style="font-size:16px;">description</span>
+                    </button>
+                    <button class="lib-action-btn" title="导出字幕" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/srt', '_blank')">
+                        <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
+                    </button>
+                </div>
             </div>
             <div class="rt">${escapeHtml(item.title)}</div>
             <div class="rm">${escapeHtml(formatDate(item.created_at))} · @${ownerLabel}</div>
@@ -870,6 +972,29 @@ window.addEventListener("load", () => {
   const chkAutoScroll = $("chk-auto-scroll");
   if (chkAutoScroll) {
       chkAutoScroll.onchange = () => { autoScrollEnabled = chkAutoScroll.checked; };
+  }
+
+  // Drag & Drop / Upload
+  const dropZone = $("home-drop-zone");
+  const fileInput = $("local-file-input");
+  
+  if (dropZone && fileInput) {
+      dropZone.onclick = () => fileInput.click();
+      
+      dropZone.ondragover = (e) => {
+          e.preventDefault();
+          dropZone.classList.add("hover");
+      };
+      dropZone.ondragleave = () => dropZone.classList.remove("hover");
+      dropZone.ondrop = (e) => {
+          e.preventDefault();
+          dropZone.classList.remove("hover");
+          if (e.dataTransfer.files.length) handleFileUpload(e.dataTransfer.files[0]);
+      };
+      
+      fileInput.onchange = () => {
+          if (fileInput.files.length) handleFileUpload(fileInput.files[0]);
+      };
   }
 
   showScreen('home');
