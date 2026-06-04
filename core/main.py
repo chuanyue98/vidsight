@@ -26,10 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-)
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 PROJECT_DIR = Path(__file__).resolve().parent
 
 STOPWORDS = {
@@ -399,6 +396,8 @@ def download_audio(url: str, work_dir: Path) -> Path:
     ]
     if "bilibili.com" in url or "b23.tv" in url:
         command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+    elif "douyin.com" in url:
+        command.extend(["--add-header", "Referer:https://www.douyin.com/"])
 
     command.extend([
         "-f",
@@ -428,7 +427,7 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
     command = [
         *yt_dlp_command(),
         "--no-playlist",
-        "-f", "mp4/best",
+        "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
         "--user-agent", USER_AGENT,
         "-o", video_template,
         url,
@@ -438,6 +437,8 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
         command.append("--write-subs")
         command.append("--sub-langs")
         command.append("danmaku")
+    elif "douyin.com" in url:
+        command.extend(["--add-header", "Referer:https://www.douyin.com/"])
 
     run_command(command, "下载视频失败")
 
@@ -491,7 +492,7 @@ def archive_content(
                 command = [
                     *yt_dlp_command(),
                     "--no-playlist",
-                    "-f", "mp4",
+                    "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
                     "--user-agent", USER_AGENT,
                     "-o", str(video_out),
                 ]
@@ -501,6 +502,8 @@ def archive_content(
                     command.append("--write-subs")
                     command.append("--sub-langs")
                     command.append("danmaku")
+                elif "douyin.com" in url:
+                    command.extend(["--add-header", "Referer:https://www.douyin.com/"])
 
                 command.append(url)
                 run_command(command, "归档视频失败")
