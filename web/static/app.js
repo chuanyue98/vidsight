@@ -272,7 +272,7 @@ function switchWorkbenchTab(tabId) {
 }
 
 function renderReadingMode(transcript) {
-    const container = $("wb-reading-col");
+    const container = $("wb-reading-content");
     if (!container) return;
     
     container.innerHTML = "";
@@ -423,11 +423,16 @@ function renderSummaryView(summary, video, procTime, transcript) {
 
 // --- Player Sync ---
 window.addEventListener("message", (event) => {
-    // Handle YouTube progress updates if needed
     try {
         const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        
+        // Handle YouTube progress updates
         if (data.event === 'infoDelivery' && data.info && data.info.currentTime) {
             updateProgress(data.info.currentTime);
+        }
+        // Handle Bilibili progress updates
+        else if (data.type === 'timeupdate' && typeof data.data === 'number') {
+            updateProgress(data.data);
         }
     } catch(e) {}
 });
@@ -435,7 +440,6 @@ window.addEventListener("message", (event) => {
 function updateProgress(currentTime) {
     if (readingParagraphs.length === 0) return;
 
-    // Highlight active paragraph in Reading Mode
     let activeParaObj = null;
     for (let i = 0; i < readingParagraphs.length; i++) {
         if (currentTime >= readingParagraphs[i].start) {
@@ -548,6 +552,11 @@ window.addEventListener("load", () => {
     urlInput.onfocus = () => $("home-url-box").classList.add("focus");
     urlInput.onblur = () => $("home-url-box").classList.remove("focus");
     urlInput.onkeydown = (e) => { if(e.key === 'Enter') startParse(); };
+  }
+
+  const chkAutoScroll = $("chk-auto-scroll");
+  if (chkAutoScroll) {
+      chkAutoScroll.onchange = () => { autoScrollEnabled = chkAutoScroll.checked; };
   }
 
   showScreen('home');
