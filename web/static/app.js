@@ -18,6 +18,23 @@ const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model",
 // Content types that are text documents (no timeline) rather than timed media.
 const DOCUMENT_TYPES = ["article", "answer", "note", "post"];
 const isDocument = (video) => !!video && DOCUMENT_TYPES.includes(video.content_type);
+const PLATFORM_LABELS = {
+    bilibili: "B站",
+    douyin: "抖音",
+    xiaohongshu: "小红书",
+    twitter: "X",
+    zhihu: "知乎",
+    weixin: "微信",
+    local: "本地",
+    asr: "本地",
+};
+const CONTENT_TYPE_LABELS = {
+    article: "文章",
+    answer: "回答",
+    note: "笔记",
+    post: "动态",
+    video: "视频",
+};
 
 // --- Formatting & Helpers ---
 const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -42,6 +59,12 @@ const formatDate = (d) => {
     if (isNaN(dt.getTime())) return d;
     return dt.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
+
+const platformLabel = (item) => PLATFORM_LABELS[item?.platform] || PLATFORM_LABELS[item?.source] || item?.platform || item?.source || "未知";
+const contentTypeLabel = (item) => CONTENT_TYPE_LABELS[item?.content_type] || "视频";
+const isDocumentItem = (item) => !!item && DOCUMENT_TYPES.includes(item.content_type);
+const firstImage = (item) => item?.pic || (Array.isArray(item?.images) && item.images.length > 0 ? item.images[0] : "");
+const displayTitle = (item) => item?.title || item?.description || "未命名记录";
 
 // --- UI Feedback ---
 function notify(msg, type = "info") {
@@ -84,14 +107,14 @@ async function loadLibrary() {
         libraryItems.slice(0, 15).forEach(item => {
             const div = document.createElement("div");
             div.className = "vs-history-item";
-            const plat = item.source === "bilibili" ? "B" : (item.source === "douyin" ? "D" : "V");
+            const plat = platformLabel(item).slice(0, 2);
             div.innerHTML = `
               <div class="thumb">
                 <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">${plat}</div>
-                ${item.duration ? `<span class="pill">${formatDuration(item.duration)}</span>` : ""}
+                ${!isDocumentItem(item) && item.duration ? `<span class="pill">${formatDuration(item.duration)}</span>` : ""}
               </div>
               <div style="flex:1; min-width:0;">
-                <div class="ti">${escapeHtml(item.title)}</div>
+                <div class="ti">${escapeHtml(displayTitle(item))}</div>
                 <div class="meta">${new Date(item.created_at).toLocaleDateString('zh-CN', {month:'numeric', day:'numeric'})}</div>
               </div>
             `;
@@ -112,13 +135,14 @@ async function loadLibrary() {
             libraryItems.slice(0, 3).forEach(item => {
                 const btn = document.createElement("button");
                 btn.className = "vs-recent-card";
+                const imageUrl = firstImage(item);
                 btn.innerHTML = `
                   <div class="thumb">
-                    ${item.pic ? `<img src="${item.pic}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${item.source ? item.source.charAt(0).toUpperCase() : "V"}</div>`}
-                    <span class="pill">${formatDuration(item.duration)}</span>
+                    ${imageUrl ? `<img src="${escapeHtml(imageUrl)}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${escapeHtml(platformLabel(item))}</div>`}
+                    <span class="pill">${escapeHtml(isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration))}</span>
                   </div>
-                  <div class="rt">${escapeHtml(item.title)}</div>
-                  <div class="rm">${formatDate(item.created_at)} · 已总结</div>
+                  <div class="rt">${escapeHtml(displayTitle(item))}</div>
+                  <div class="rm">${formatDate(item.created_at)} · ${escapeHtml(platformLabel(item))}</div>
                 `;
                 btn.addEventListener("click", () => viewDetail(item.id));
                 grid.appendChild(btn);
@@ -954,14 +978,16 @@ function renderLibraryGrid(items) {
         card.style.position = "relative";
 
         const isSelected = selectedIds.has(item.id);
-        const picUrl = item.pic ? escapeHtml(item.pic) : null;
-        const sourceLabel = escapeHtml(item.source ? item.source.charAt(0).toUpperCase() : "?");
-        const ownerLabel = escapeHtml(item.owner || item.source || "Unknown");
+        const imageUrl = firstImage(item);
+        const picUrl = imageUrl ? escapeHtml(imageUrl) : null;
+        const sourceLabel = escapeHtml(platformLabel(item));
+        const ownerLabel = escapeHtml(item.owner || platformLabel(item));
+        const pillLabel = isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration);
 
         card.innerHTML = `
             <div class="thumb">
                 ${picUrl ? `<img src="${picUrl}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${sourceLabel}</div>`}
-                <span class="pill">${formatDuration(item.duration)}</span>
+                <span class="pill">${escapeHtml(pillLabel)}</span>
                 <div class="lib-checkbox-wrapper ${isBatchMode ? '' : 'hidden'}" style="position:absolute; top:8px; left:8px; z-index:10;">
                     <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
                 </div>
@@ -974,8 +1000,8 @@ function renderLibraryGrid(items) {
                     </button>
                 </div>
             </div>
-            <div class="rt">${escapeHtml(item.title)}</div>
-            <div class="rm">${escapeHtml(formatDate(item.created_at))} · @${ownerLabel}</div>
+            <div class="rt">${escapeHtml(displayTitle(item))}</div>
+            <div class="rm">${escapeHtml(formatDate(item.created_at))} · ${sourceLabel} · @${ownerLabel}</div>
         `;
 
         card.onclick = (e) => {

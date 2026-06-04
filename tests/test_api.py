@@ -101,6 +101,58 @@ async def test_get_analysis_detail(client):
     assert response.status_code == 200
     assert response.json()["video"]["title"] == "Detail Test"
 
+
+@pytest.mark.anyio
+async def test_library_items_include_display_metadata(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, source_url, source, platform, media_url,
+                images_json, content_type, plain_text, summary
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "tw-article",
+            "Article Test",
+            "Author",
+            "https://x.com/a/status/1",
+            "text",
+            "twitter",
+            "https://x.com/a/status/1",
+            json.dumps(["https://example.com/image.jpg"]),
+            "article",
+            "Content",
+            json.dumps({"keywords": ["x"]}),
+        ))
+
+    response = await client.get("/api/analyses")
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["platform"] == "twitter"
+    assert item["content_type"] == "article"
+    assert item["images"] == ["https://example.com/image.jpg"]
+    assert item["keywords"] == ["x"]
+
+
+@pytest.mark.anyio
+async def test_detail_infers_platform_for_legacy_record(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, source_url, source, plain_text, summary)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            "legacy-x",
+            "Legacy X",
+            "https://x.com/a/status/1",
+            "text",
+            "Content",
+            json.dumps({"title": "Summary"}),
+        ))
+
+    response = await client.get("/api/analyses/legacy-x")
+    assert response.status_code == 200
+    assert response.json()["video"]["platform"] == "twitter"
+
 @pytest.mark.anyio
 async def test_delete_analysis(client):
     # Manually insert a record

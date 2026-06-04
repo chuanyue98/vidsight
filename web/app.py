@@ -529,6 +529,9 @@ def init_db():
                 source_url TEXT,
                 embed_url TEXT,
                 source TEXT,
+                platform TEXT,
+                media_url TEXT,
+                images_json TEXT,
                 plain_text TEXT,
                 timestamped_text TEXT,
                 lines_json TEXT,
@@ -540,7 +543,7 @@ def init_db():
             )
         """)
         # 尝试添加新列（如果已存在则忽略）
-        for column in ("archive_json TEXT", "blocks_json TEXT", "content_type TEXT"):
+        for column in ("archive_json TEXT", "blocks_json TEXT", "content_type TEXT", "platform TEXT", "media_url TEXT", "images_json TEXT"):
             try:
                 conn.execute(f"ALTER TABLE analyses ADD COLUMN {column}")
             except sqlite3.OperationalError:
@@ -548,6 +551,25 @@ def init_db():
 
 
 init_db()
+
+
+def infer_platform(source_url: str | None, stored_source: str | None = None) -> str:
+    url = (source_url or "").lower()
+    if "bilibili.com" in url or "b23.tv" in url:
+        return "bilibili"
+    if "douyin.com" in url:
+        return "douyin"
+    if "xiaohongshu.com" in url or "xhslink.com" in url:
+        return "xiaohongshu"
+    if "twitter.com" in url or "x.com" in url:
+        return "twitter"
+    if "zhihu.com" in url:
+        return "zhihu"
+    if "weixin.qq.com" in url:
+        return "weixin"
+    if stored_source == "asr":
+        return "local"
+    return stored_source or "unknown"
 
 
 def save_analysis(payload: dict[str, Any]):
@@ -560,8 +582,9 @@ def save_analysis(payload: dict[str, Any]):
         conn.execute("""
             INSERT INTO analyses (
                 id, title, owner, description, pic, duration, source_url, embed_url, source,
-                plain_text, timestamped_text, lines_json, summary, archive_json, blocks_json, content_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                platform, media_url, images_json, plain_text, timestamped_text, lines_json,
+                summary, archive_json, blocks_json, content_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -571,6 +594,9 @@ def save_analysis(payload: dict[str, Any]):
                 source_url=excluded.source_url,
                 embed_url=excluded.embed_url,
                 source=excluded.source,
+                platform=excluded.platform,
+                media_url=excluded.media_url,
+                images_json=excluded.images_json,
                 plain_text=excluded.plain_text,
                 timestamped_text=excluded.timestamped_text,
                 lines_json=excluded.lines_json,
@@ -589,6 +615,9 @@ def save_analysis(payload: dict[str, Any]):
             video["source_url"],
             video["embed_url"],
             video["source"],
+            video.get("platform"),
+            video.get("media_url"),
+            json.dumps(video.get("images") or [], ensure_ascii=False),
             transcript["plain_text"],
             transcript["timestamped_text"],
             json.dumps(transcript["lines"], ensure_ascii=False),
@@ -781,7 +810,11 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", limi
         conn.row_factory = sqlite3.Row
 
         # Build query
-        query = "SELECT id, title, owner, description, pic, duration, source_url, embed_url, source, summary, created_at FROM analyses"
+        query = """
+            SELECT id, title, owner, description, pic, duration, source_url, embed_url,
+                   source, platform, media_url, images_json, summary, content_type, created_at
+            FROM analyses
+        """
         conditions = []
         params = []
 
@@ -793,15 +826,22 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", limi
 
         if source:
             if source.lower() == "bilibili":
-                conditions.append("(source_url LIKE '%bilibili.com%' OR source_url LIKE '%b23.tv%')")
+                conditions.append("(platform = 'bilibili' OR source_url LIKE '%bilibili.com%' OR source_url LIKE '%b23.tv%')")
             elif source.lower() == "douyin":
-                conditions.append("source_url LIKE '%douyin.com%'")
+                conditions.append("(platform = 'douyin' OR source_url LIKE '%douyin.com%')")
             elif source.lower() == "xiaohongshu":
-                conditions.append("source_url LIKE '%xiaohongshu.com%'")
+                conditions.append("(platform = 'xiaohongshu' OR source_url LIKE '%xiaohongshu.com%' OR source_url LIKE '%xhslink.com%')")
+            elif source.lower() == "twitter":
+                conditions.append("(platform = 'twitter' OR source_url LIKE '%twitter.com%' OR source_url LIKE '%x.com%')")
+            elif source.lower() == "zhihu":
+                conditions.append("(platform = 'zhihu' OR source_url LIKE '%zhihu.com%')")
+            elif source.lower() == "weixin":
+                conditions.append("(platform = 'weixin' OR source_url LIKE '%weixin.qq.com%')")
             elif source.lower() == "asr":
                 conditions.append("source = 'asr'")
             else:
-                conditions.append("source = ?")
+                conditions.append("(platform = ? OR source = ?)")
+                params.append(source)
                 params.append(source)
 
         if date_range:
@@ -835,6 +875,13 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", limi
                     summary_data = json.loads(r["summary"])
             except Exception:
                 pass
+            images_data = []
+            try:
+                if r["images_json"]:
+                    images_data = json.loads(r["images_json"])
+            except Exception:
+                pass
+            platform = r["platform"] or infer_platform(r["source_url"], r["source"])
 
             results.append({
                 "id": r["id"],
@@ -846,6 +893,10 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", limi
                 "source_url": r["source_url"],
                 "embed_url": r["embed_url"],
                 "source": r["source"],
+                "platform": platform,
+                "media_url": r["media_url"],
+                "images": images_data,
+                "content_type": r["content_type"] or "video",
                 "created_at": r["created_at"],
                 "keywords": summary_data.get("keywords") or [],
             })
@@ -933,10 +984,19 @@ def load_analysis_detail(id: str) -> dict[str, Any]:
         except Exception:
             pass
 
-        images_data = [b["src"] for b in blocks_data if b.get("type") == "image"]
+        images_data = []
+        try:
+            if row["images_json"]:
+                images_data = json.loads(row["images_json"])
+        except Exception:
+            pass
+        block_images = [b["src"] for b in blocks_data if b.get("type") == "image" and b.get("src")]
+        images_data = list(dict.fromkeys([*(images_data or []), *block_images]))
+        platform = row["platform"] or infer_platform(row["source_url"], row["source"])
 
         return {
             "video": {
+                "id": row["id"],
                 "title": row["title"],
                 "bvid": row["id"],
                 "aid": None,
@@ -948,6 +1008,8 @@ def load_analysis_detail(id: str) -> dict[str, Any]:
                 "source_url": row["source_url"],
                 "embed_url": row["embed_url"],
                 "source": row["source"],
+                "platform": platform,
+                "media_url": row["media_url"],
                 "content_type": row["content_type"],
                 "images": images_data,
             },
