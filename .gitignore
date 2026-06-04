@@ -16,3 +16,7 @@ vidsight-work/
 library.db
 *cookies.txt
 download/
+
+# Media Archives and Caches
+web/static/archives/
+.cache/

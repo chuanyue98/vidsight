@@ -957,7 +957,13 @@ window.addEventListener("load", () => {
   CONFIG_KEYS.forEach(k => {
     const el = $(k);
     if (el) {
-        if (el.type === 'checkbox') el.checked = localStorage.getItem(k) !== 'false';
+        if (el.type === 'checkbox') {
+            if (k === 'allow_archive') {
+                el.checked = localStorage.getItem(k) === 'true';
+            } else {
+                el.checked = localStorage.getItem(k) !== 'false';
+            }
+        }
         else el.value = localStorage.getItem(k) || el.value;
     }
   });
