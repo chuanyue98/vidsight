@@ -13,7 +13,11 @@ let selectedIds = new Set();
 let currentVideoId = null;
 
 // --- Config Keys ---
-const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr", "allow_archive"];
+const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive"];
+
+// Content types that are text documents (no timeline) rather than timed media.
+const DOCUMENT_TYPES = ["article", "answer", "note", "post"];
+const isDocument = (video) => !!video && DOCUMENT_TYPES.includes(video.content_type);
 
 // --- Formatting & Helpers ---
 const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -253,6 +257,7 @@ async function startParse() {
     temperature: parseFloat(localStorage.getItem("temperature") || "0.2"),
     asr_model: localStorage.getItem("asr_model") || "base",
     asr_language: localStorage.getItem("asr_language") || "Chinese",
+    zhihu_cookies: localStorage.getItem("zhihu_cookies") || "",
     use_llm: localStorage.getItem("use_llm") !== "false",
     allow_asr: localStorage.getItem("allow_asr") !== "false",
     allow_archive: localStorage.getItem("allow_archive") === "true",
@@ -516,12 +521,23 @@ function renderWorkbench(data, procTime = "0.0") {
   
   currentVideoId = video.bvid || video.id;
 
+  // Documents (articles/notes) have no player or timeline — hide media chrome.
+  const docMode = isDocument(video);
+  const playerWrap = $("wb-player-wrap");
+  if (playerWrap) playerWrap.style.display = docMode ? "none" : "block";
+  if ($("wb-duration-wrap")) $("wb-duration-wrap").style.display = docMode ? "none" : "inline";
+  if ($("wb-stat-duration-wrap")) $("wb-stat-duration-wrap").style.display = docMode ? "none" : "";
+  if ($("wb-chap-label")) $("wb-chap-label").textContent = docMode ? "目录" : "章节";
+
   // Handle local archive if present
   let embedUrl = video.embed_url || "about:blank";
   const player = $("wb-player");
   const localPlayerContainer = $("wb-local-player-container") || createLocalPlayerContainer();
 
-  if (archive && archive.files && archive.files.some(f => f.type === "video")) {
+  if (docMode) {
+      player.src = "about:blank";
+      if (localPlayerContainer) localPlayerContainer.style.display = "none";
+  } else if (archive && archive.files && archive.files.some(f => f.type === "video")) {
       const videoFile = archive.files.find(f => f.type === "video");
       console.log("[Archive] Loading local video:", videoFile.path);
       player.style.display = "none";
@@ -618,21 +634,28 @@ function renderSummaryView(summary, video, procTime, transcript) {
   if (chapList) {
     chapList.innerHTML = "";
     const chapters = summary.chapter_outline || [];
+    const docMode = isDocument(video);
     if (chapters.length === 0) {
-        chapList.innerHTML = '<div style="padding:10px; color:var(--fg-subtle); font-style:italic;">无章节信息</div>';
+        chapList.innerHTML = `<div style="padding:10px; color:var(--fg-subtle); font-style:italic;">${docMode ? '无目录信息' : '无章节信息'}</div>`;
     } else {
-        chapters.forEach(c => {
+        chapters.forEach((c, i) => {
             const div = document.createElement("div");
             div.className = "vs-chap";
+            // Documents anchor by section number; timed media anchor by timestamp (clickable seek).
+            const anchor = docMode ? String(i + 1).padStart(2, '0') : (c.timestamp || '00:00');
             div.innerHTML = `
-                <span class="t">${c.timestamp || '00:00'}</span>
+                <span class="t">${anchor}</span>
                 <div>
-                    <div class="ti">${escapeHtml(c.title || "章节")}</div>
+                    <div class="ti">${escapeHtml(c.title || (docMode ? "小节" : "章节"))}</div>
                     <div class="desc">${escapeHtml(c.summary || "")}</div>
                 </div>
-                <span class="dur">+</span>
+                <span class="dur">${docMode ? '' : '+'}</span>
             `;
-            div.addEventListener("click", () => seekTo(parseTimestamp(c.timestamp)));
+            if (!docMode) {
+                div.addEventListener("click", () => seekTo(parseTimestamp(c.timestamp)));
+            } else {
+                div.style.cursor = "default";
+            }
             chapList.appendChild(div);
         });
     }
