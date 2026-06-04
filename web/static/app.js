@@ -178,15 +178,60 @@ async function startParse() {
   };
 
   try {
-    addLog('ar', '→ resolving source...');
+    addLog('ar', '→ opening analysis stream...');
     const res = await fetch("/api/analyze", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "API Error");
+
+    if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.detail || "API Error");
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let finalData = null;
+
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        
+        const chunk = decoder.decode(value);
+        const lines = chunk.split("\n");
+        
+        for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const data = JSON.parse(line.slice(6));
+            
+            if (data.error) throw new Error(data.error);
+            
+            if (data.msg) {
+                addLog('ar', `→ ${data.msg}`);
+            }
+            
+            if (typeof data.step === 'number') {
+                renderSteps(data.step, data.step);
+                if (pb) pb.style.width = `${(data.step + 1) * 20}%`;
+                const stepCount = $("proc-steps-done");
+                if (stepCount) stepCount.textContent = data.step;
+            }
+
+            if (data.video) {
+                if ($("proc-title")) $("proc-title").textContent = data.video.title;
+                if ($("proc-platform-label")) $("proc-platform-label").textContent = data.video.platform || "VIDEO";
+                if ($("proc-duration-label")) $("proc-duration-label").textContent = formatDuration(data.video.duration);
+            }
+
+            if (data.done) {
+                finalData = data.payload;
+            }
+        }
+    }
     
+    if (!finalData) throw new Error("未收到有效解析结果");
+
     const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
     clearInterval(procInterval);
     
@@ -199,13 +244,20 @@ async function startParse() {
         doneBtn.disabled = false; doneBtn.style.opacity = "1";
         const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "查看结果";
         const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
-        doneBtn.onclick = () => { renderWorkbench(data, finalDuration); showScreen('workbench'); };
+        doneBtn.onclick = () => { renderWorkbench(finalData, finalDuration); showScreen('workbench'); };
     }
   } catch (e) {
     clearInterval(procInterval);
     addLog('err', `Error: ${e.message}`);
     notify("解析失败: " + e.message, "error");
-    showScreen('home');
+    // 不自动返回 home，让用户看清楚错误日志
+    const doneBtn = $("proc-done-btn");
+    if (doneBtn) {
+        doneBtn.disabled = false; doneBtn.style.opacity = "1";
+        const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "返回首页";
+        const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
+        doneBtn.onclick = () => showScreen('home');
+    }
   }
 }
 

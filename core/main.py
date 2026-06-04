@@ -490,7 +490,7 @@ def yt_dlp_command() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
-def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str) -> str:
+def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str) -> list[SubtitleLine]:
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -498,13 +498,27 @@ def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str
             "缺少 Python 包 `faster-whisper`。\n安装参考:\n  ./install_local_deps.sh\n或手动执行: uv sync"
         ) from exc
 
+    # 使用 condition_on_previous_text=False 来减少 ASR 幻觉循环
     whisper = WhisperModel(model, device="cpu", compute_type="int8")
-    segments, _ = whisper.transcribe(str(audio_path), language=normalize_asr_language(language))
-    transcript_parts = [segment.text.strip() for segment in segments if segment.text.strip()]
+    segments, _ = whisper.transcribe(
+        str(audio_path), 
+        language=normalize_asr_language(language),
+        condition_on_previous_text=False
+    )
+    
+    lines = []
+    transcript_parts = []
+    for segment in segments:
+        text = segment.text.strip()
+        if not text:
+            continue
+        lines.append(SubtitleLine(start=segment.start, end=segment.end, text=text))
+        transcript_parts.append(text)
+        
     transcript = "\n".join(transcript_parts).strip()
     transcript_path = work_dir / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
-    return transcript
+    return lines
 
 
 def normalize_asr_language(language: str) -> str | None:
@@ -547,7 +561,7 @@ def transcribe_video_url(
 
     if not transcript:
         raise VideoSummaryError("转写结果为空。")
-    return [SubtitleLine(start=0, end=0, text=transcript)]
+    return transcript
 
 
 def split_sentences(text: str) -> list[str]:

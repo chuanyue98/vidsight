@@ -21,8 +21,8 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -491,14 +491,84 @@ def get_config() -> dict[str, str]:
     return {"env_api_key": os.getenv("DeepSeek-API_KEY", "")}
 
 
+async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
+    async def event_generator():
+        try:
+            # Step 1: Resolve info
+            yield f"data: {json.dumps({'step': 0, 'msg': '正在拉取视频信息...'})}\n\n"
+            content = resolve_content(config.url)
+            info = content.info
+            entry_id = info.bvid or info.external_id or "local"
+            yield f"data: {json.dumps({'step': 1, 'msg': f'解析成功: {info.title}', 'video': asdict(info)})}\n\n"
+
+            # Step 2: Subtitles/ASR
+            lines = content.transcript
+            source = content.transcript_source
+            if content.requires_asr:
+                if not config.allow_asr:
+                    raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
+                yield f"data: {json.dumps({'step': 1, 'msg': '未找到字幕，启动本地 ASR 转写...'})}\n\n"
+                transcribe_url = content.media_url or content.source_url
+                with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                    lines = transcribe_video_url(
+                        transcribe_url,
+                        work_dir=temp_dir,
+                        keep_files=config.keep_files,
+                        model=config.asr_model,
+                        language=config.asr_language,
+                    )
+                source = "asr"
+            yield f"data: {json.dumps({'step': 2, 'msg': f'获取到 {len(lines)} 条文本内容'})}\n\n"
+
+            # Step 3: Summarize
+            yield f"data: {json.dumps({'step': 3, 'msg': '正在生成结构化总结...'})}\n\n"
+            plain_text = transcript_lines_to_text(lines)
+            timestamped_text = transcript_lines_to_timestamped_text(lines)
+            
+            if config.use_llm and config.api_key.strip():
+                summary = summarize_with_llm(info, plain_text, config)
+                mode = "llm"
+            else:
+                summary = summarize_locally(info, lines)
+                mode = "local"
+            yield f"data: {json.dumps({'step': 4, 'msg': '摘要生成完成'})}\n\n"
+
+            # Final Payload
+            payload = {
+                "video": {
+                    **asdict(info),
+                    "id": entry_id,
+                    "author": info.author or info.owner,
+                    "platform": content.platform,
+                    "source_url": content.source_url,
+                    "embed_url": content.embed_url,
+                    "images": content.images or [],
+                    "source": source,
+                },
+                "transcript": {
+                    "plain_text": plain_text,
+                    "timestamped_text": timestamped_text,
+                    "line_count": len(lines),
+                    "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
+                },
+                "summary": {**summary, "mode": mode},
+            }
+            save_analysis(payload)
+            
+            if config.allow_archive:
+                background_tasks.add_task(archive_task, config.url, content.platform, entry_id, content.images, entry_id)
+
+            yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
+
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
 @app.post("/api/analyze")
-def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks) -> JSONResponse:
-    try:
-        payload = prepare_video_content(request, background_tasks)
-        save_analysis(payload)
-    except VideoSummaryError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    return JSONResponse(payload)
+async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
+    return await prepare_video_content_stream(request, background_tasks)
 
 
 @app.get("/api/analyses")
