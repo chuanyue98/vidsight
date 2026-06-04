@@ -410,6 +410,72 @@ def download_audio(url: str, work_dir: Path) -> Path:
     return max(candidates, key=lambda path: path.stat().st_size)
 
 
+def archive_content(url: str, platform: str, external_id: str, images: list[str] | None = None) -> dict[str, Any]:
+    """Archive original content (video, danmaku, images) to web/static/archives/."""
+    # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
+    if not safe_id:
+        safe_id = "unknown"
+        
+    archive_dir = Path("web/static/archives") / safe_id
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    results = {"files": [], "platform": platform}
+
+    # 1. 下载视频 (Bilibili/Douyin/etc via yt-dlp)
+    if platform in ("bilibili", "douyin", "ytdlp"):
+        video_out = archive_dir / "video.mp4"
+        if not video_out.exists():
+            command = [
+                *yt_dlp_command(),
+                "--no-playlist",
+                "-f", "mp4",
+                "--user-agent", USER_AGENT,
+                "-o", str(video_out),
+            ]
+            if "bilibili.com" in url or "b23.tv" in url:
+                command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+                # 尝试下载弹幕 (xml)
+                command.append("--write-subs")
+                command.append("--sub-langs")
+                command.append("danmaku")
+            
+            command.append(url)
+            try:
+                run_command(command, "归档视频失败")
+                results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
+                # 检查弹幕
+                danmaku_file = archive_dir / "video.zh-Hans.danmaku.xml"
+                if not danmaku_file.exists():
+                     danmaku_file = archive_dir / "video.danmaku.xml"
+                if danmaku_file.exists():
+                    results["files"].append({"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_file.name}"})
+            except Exception as e:
+                print(f"Archiving video failed: {e}", file=sys.stderr)
+        else:
+            results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
+
+    # 2. 下载图片 (小红书/知乎 etc)
+    if images:
+        results["images"] = []
+        for i, img_url in enumerate(images):
+            img_ext = Path(urllib.parse.urlparse(img_url).path).suffix or ".jpg"
+            img_name = f"image_{i}{img_ext}"
+            img_path = archive_dir / img_name
+            if not img_path.exists():
+                try:
+                    headers = {"User-Agent": USER_AGENT, "Referer": url}
+                    req = urllib.request.Request(img_url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        img_path.write_bytes(resp.read())
+                    results["images"].append(f"/static/archives/{safe_id}/{img_name}")
+                except Exception as e:
+                    print(f"Archiving image {img_url} failed: {e}", file=sys.stderr)
+            else:
+                results["images"].append(f"/static/archives/{safe_id}/{img_name}")
+
+    return results
+
+
 def yt_dlp_command() -> list[str]:
     try:
         import yt_dlp  # noqa: F401

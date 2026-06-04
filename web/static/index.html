@@ -287,6 +287,37 @@
                         <input id="temperature" type="number" step="0.1" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="0.2" />
                     </div>
                 </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                    <div>
+                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">ASR 模型 (Whisper)</label>
+                        <select id="asr_model" class="vs-url" style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);">
+                            <option value="tiny">tiny</option>
+                            <option value="base" selected>base</option>
+                            <option value="small">small</option>
+                            <option value="medium">medium</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">ASR 语言</label>
+                        <input id="asr_language" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="Chinese" />
+                    </div>
+                </div>
+
+                <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 4px;">
+                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                        <input type="checkbox" id="use_llm" checked style="accent-color: var(--accent);" />
+                        <span style="font-size: 13px; color: var(--fg);">启用 LLM 智能总结</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                        <input type="checkbox" id="allow_asr" checked style="accent-color: var(--accent);" />
+                        <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
+                    </label>
+                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                        <input type="checkbox" id="allow_archive" style="accent-color: var(--accent);" />
+                        <span style="font-size: 13px; color: var(--fg); font-weight: 600; color: var(--accent);">开启原始数据归档 (视频/图片/弹幕)</span>
+                    </label>
+                </div>
+
                 <div style="border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px;">
                     <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save">
                         保存配置
