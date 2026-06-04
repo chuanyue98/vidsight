@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import shutil
 import tempfile
 import urllib.error
 import urllib.parse
@@ -444,10 +445,10 @@ def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int
         params = []
 
         if q:
-            # 扩展搜索范围：标题、作者、描述、摘要、正文
-            conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ? OR summary LIKE ? OR plain_text LIKE ?)")
+            # 扩展搜索范围：标题、作者、描述、正文 (避免搜索包含 JSON 键的 summary 列以防误匹配)
+            conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ? OR plain_text LIKE ?)")
             like_q = f"%{q}%"
-            params.extend([like_q, like_q, like_q, like_q, like_q])
+            params.extend([like_q, like_q, like_q, like_q])
 
         if source:
             if source.lower() == "bilibili":
@@ -517,12 +518,23 @@ def delete_analyses(request: DeleteRequest) -> dict[str, Any]:
         return {"status": "ok", "deleted": 0}
     
     total_deleted = 0
-    # SQLite has a limit on parameters (usually 999), chunk to be safe
     chunk_size = 500
     with sqlite3.connect(DB_PATH) as conn:
         for i in range(0, len(request.ids), chunk_size):
             chunk = request.ids[i : i + chunk_size]
             placeholders = ",".join(["?"] * len(chunk))
+            
+            # 删除物理文件
+            for entry_id in chunk:
+                # 安全清理 ID
+                safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+                path = ARCHIVE_DIR / safe_id
+                if path.exists() and path.is_dir():
+                    try:
+                        shutil.rmtree(path)
+                    except Exception as e:
+                        print(f"Failed to delete archive {path}: {e}")
+
             cursor = conn.execute(f"DELETE FROM analyses WHERE id IN ({placeholders})", chunk)
             total_deleted += cursor.rowcount
             
@@ -530,7 +542,16 @@ def delete_analyses(request: DeleteRequest) -> dict[str, Any]:
 
 
 @app.delete("/api/analyses/all/clear")
-def clear_all_analyses() -> dict[str, str]:
+def clear_all_analyses() -> dict[str, Any]:
+    # 删除所有归档文件
+    if ARCHIVE_DIR.exists():
+        for item in ARCHIVE_DIR.iterdir():
+            if item.is_dir():
+                try:
+                    shutil.rmtree(item)
+                except Exception as e:
+                    print(f"Failed to clear archive {item}: {e}")
+
     with sqlite3.connect(DB_PATH) as conn:
         cursor = conn.execute("DELETE FROM analyses")
         return {"status": "ok", "deleted": cursor.rowcount}

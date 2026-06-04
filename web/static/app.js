@@ -428,7 +428,9 @@ function renderWorkbench(data, procTime = "0.0") {
       console.log("[Archive] Loading local video:", videoFile.path);
       player.style.display = "none";
       localPlayerContainer.style.display = "block";
-      localPlayerContainer.innerHTML = `<video id="local-video" controls src="${videoFile.path}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
+      // Use escapeHtml for the path just in case
+      const safePath = escapeHtml(videoFile.path);
+      localPlayerContainer.innerHTML = `<video id="local-video" controls src="${safePath}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
       const lv = $("local-video");
       lv.ontimeupdate = () => updateProgress(lv.currentTime);
   } else {
@@ -479,7 +481,7 @@ function createLocalPlayerContainer() {
 function renderImages(images) {
     const container = $("wb-images-container") || createImagesContainer();
     container.style.display = "flex";
-    container.innerHTML = images.map(src => `<img src="${src}" class="vs-archive-img" />`).join("");
+    container.innerHTML = images.map(src => `<img src="${escapeHtml(src)}" class="vs-archive-img" />`).join("");
 }
 
 function createImagesContainer() {
@@ -559,8 +561,11 @@ function renderSummaryView(summary, video, procTime, transcript) {
 
   const thoughtList = $("wb-thoughts-list");
   if (thoughtList) {
-    const thoughts = summary.thoughts || [{q: "这个视频的核心观点是什么？", a: "视频主要探讨了..."}];
-    thoughtList.innerHTML = thoughts.map(t => `<div class="vs-qa"><div class="q">${escapeHtml(t.q)}</div><div class="a">${escapeHtml(t.a)}</div></div>`).join("");
+    const thoughts = summary.action_items || summary.thoughts || [];
+    thoughtList.innerHTML = thoughts.map(t => {
+        if (typeof t === 'string') return `<div class="vs-hl" style="background:var(--ink-2); border-color:var(--line);"><span class="n" style="background:var(--accent-lo); color:white;">●</span><span class="txt">${escapeHtml(t)}</span></div>`;
+        return `<div class="vs-qa"><div class="q">${escapeHtml(t.q || "")}</div><div class="a">${escapeHtml(t.a || "")}</div></div>`;
+    }).join("");
   }
 }
 
@@ -640,10 +645,12 @@ async function loadLibraryFull() {
 
     try {
         const res = await fetch(`/api/analyses?${params.toString()}`);
+        if (!res.ok) throw new Error("加载失败");
         const data = await res.json();
         renderLibraryGrid(data.items);
     } catch(e) {
         console.error("Load library full failed:", e);
+        notify("无法加载内容库", "error");
     }
 }
 
@@ -660,23 +667,27 @@ function renderLibraryGrid(items) {
     empty.classList.add("hidden");
 
     items.forEach(item => {
+        if (!item) return;
         const card = document.createElement("div");
         card.className = "vs-recent-card";
         card.style.cursor = "pointer";
         card.style.position = "relative";
 
         const isSelected = selectedIds.has(item.id);
+        const picUrl = item.pic ? escapeHtml(item.pic) : null;
+        const sourceLabel = escapeHtml(item.source ? item.source.charAt(0).toUpperCase() : "?");
+        const ownerLabel = escapeHtml(item.owner || item.source || "Unknown");
 
         card.innerHTML = `
             <div class="thumb">
-                ${item.pic ? `<img src="${item.pic}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${item.source.charAt(0).toUpperCase()}</div>`}
+                ${picUrl ? `<img src="${picUrl}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${sourceLabel}</div>`}
                 <span class="pill">${formatDuration(item.duration)}</span>
                 <div class="lib-checkbox-wrapper ${isBatchMode ? '' : 'hidden'}" style="position:absolute; top:8px; left:8px; z-index:10;">
-                    <input type="checkbox" class="lib-item-check" data-id="${item.id}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
+                    <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
                 </div>
             </div>
             <div class="rt">${escapeHtml(item.title)}</div>
-            <div class="rm">${formatDate(item.created_at)} · @${item.owner || item.source}</div>
+            <div class="rm">${escapeHtml(formatDate(item.created_at))} · @${ownerLabel}</div>
         `;
 
         card.onclick = (e) => {
@@ -731,21 +742,22 @@ function toggleBatchMode() {
 async function deleteSelected() {
     if (selectedIds.size === 0) return;
     if (!confirm(`确定要删除选中的 ${selectedIds.size} 项吗？此操作不可撤销。`)) return;
-
+    
     try {
         const res = await fetch("/api/analyses", {
             method: "DELETE",
             headers: {"Content-Type": "application/json"},
             body: JSON.stringify({ids: Array.from(selectedIds)})
         });
-        if (res.ok) {
-            notify("删除成功");
-            selectedIds.clear();
-            updateSelectedCount();
-            loadLibraryFull();
-            loadLibrary(); // Update sidebar too
-        }
+        if (!res.ok) throw new Error(await res.text() || "删除失败");
+        
+        notify("删除成功");
+        selectedIds.clear();
+        updateSelectedCount();
+        loadLibraryFull();
+        loadLibrary(); // Update sidebar too
     } catch(e) {
+        console.error("Delete selected failed:", e);
         notify("删除失败: " + e.message, "error");
     }
 }
@@ -754,12 +766,13 @@ async function clearAll() {
     if (!confirm("确定要清空所有记录吗？此操作将永久删除所有分析结果！")) return;
     try {
         const res = await fetch("/api/analyses/all/clear", { method: "DELETE" });
-        if (res.ok) {
-            notify("记录已清空");
-            loadLibraryFull();
-            loadLibrary();
-        }
+        if (!res.ok) throw new Error(await res.text() || "清空失败");
+        
+        notify("记录已清空");
+        loadLibraryFull();
+        loadLibrary();
     } catch(e) {
+        console.error("Clear all failed:", e);
         notify("操作失败: " + e.message, "error");
     }
 }
