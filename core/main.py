@@ -398,6 +398,8 @@ def download_audio(url: str, work_dir: Path) -> Path:
         command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
     elif "douyin.com" in url:
         command.extend(["--add-header", "Referer:https://www.douyin.com/"])
+    elif "x.com" in url or "twitter.com" in url:
+        command.extend(["--add-header", "Referer:https://x.com/"])
 
     command.extend([
         "-f",
@@ -439,6 +441,8 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
         command.append("danmaku")
     elif "douyin.com" in url:
         command.extend(["--add-header", "Referer:https://www.douyin.com/"])
+    elif "x.com" in url or "twitter.com" in url:
+        command.extend(["--add-header", "Referer:https://x.com/"])
 
     run_command(command, "下载视频失败")
 
@@ -479,7 +483,10 @@ def archive_content(
     results = {"files": [], "platform": platform}
 
     # 1. 下载视频 (Bilibili/Douyin/etc via yt-dlp)
-    if platform in ("bilibili", "douyin", "ytdlp"):
+    should_archive_video = platform in ("bilibili", "douyin", "ytdlp") or (
+        platform == "twitter" and existing_video and existing_video.exists()
+    )
+    if should_archive_video:
         video_out = archive_dir / "video.mp4"
         if not video_out.exists():
             if existing_video and existing_video.exists():
@@ -504,6 +511,8 @@ def archive_content(
                     command.append("danmaku")
                 elif "douyin.com" in url:
                     command.extend(["--add-header", "Referer:https://www.douyin.com/"])
+                elif "x.com" in url or "twitter.com" in url:
+                    command.extend(["--add-header", "Referer:https://x.com/"])
 
                 command.append(url)
                 run_command(command, "归档视频失败")

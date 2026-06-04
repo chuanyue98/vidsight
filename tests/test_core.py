@@ -1,5 +1,7 @@
 import pytest
+import importlib
 from core.main import (
+    archive_content,
     normalize_url,
     parse_bilibili_url,
     is_douyin_url,
@@ -105,3 +107,34 @@ def test_summarize_local():
     assert "keywords" in result
     assert len(result["bullets"]) <= 3
     assert result["chars"] > 0
+
+def test_archive_twitter_article_skips_video_download(tmp_path, monkeypatch):
+    core_main = importlib.import_module("core.main")
+
+    def fail_run_command(*args, **kwargs):
+        raise AssertionError("Twitter article archive should not download video")
+
+    class FakeResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b"image"
+
+    monkeypatch.setattr(core_main, "run_command", fail_run_command)
+    monkeypatch.setattr(core_main.urllib.request, "urlopen", lambda *args, **kwargs: FakeResponse())
+
+    result = archive_content(
+        "https://x.com/user/status/12345",
+        "twitter",
+        "12345",
+        images=["https://pbs.twimg.com/media/photo.jpg"],
+        archive_base_dir=tmp_path,
+    )
+
+    assert result["images"] == ["/static/archives/12345/image_0.jpg"]

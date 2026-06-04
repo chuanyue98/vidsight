@@ -24,6 +24,8 @@ def extract(url: str) -> ContentItem:
     ]
     if "bilibili.com" in url or "b23.tv" in url:
         command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+    elif "x.com" in url or "twitter.com" in url:
+        command.extend(["--add-header", "Referer:https://x.com/"])
     
     command.append(url)
     try:

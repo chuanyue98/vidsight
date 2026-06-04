@@ -1,0 +1,482 @@
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from . import ytdlp
+from .base import ContentInfo, ContentItem
+from core import SubtitleLine, VideoSummaryError, clean_text
+
+
+TWITTER_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"}
+
+
+def match(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme in {"http", "https"} and parsed.netloc.lower() in TWITTER_HOSTS and parse_status_id(url) is not None
+
+
+def extract(url: str) -> ContentItem:
+    status_id = parse_status_id(url)
+    if not status_id:
+        raise VideoSummaryError("未能从 X/Twitter 链接中识别 status ID。")
+
+    try:
+        item = ytdlp.extract(url)
+        item.platform = "twitter"
+        item.info.content_type = "video"
+        item.info.external_id = status_id
+        if not item.info.embed_url:
+            item.info.embed_url = canonical_url(status_id)
+        return item
+    except VideoSummaryError as ytdlp_error:
+        try:
+            return extract_from_public_metadata(url, status_id, article_url=article_url_from_error(ytdlp_error))
+        except VideoSummaryError as metadata_error:
+            raise VideoSummaryError(
+                "无法解析该 X/Twitter 链接。视频推文通常需要当前网络可访问 X，"
+                f"或由 yt-dlp 支持的登录态；yt-dlp 错误: {ytdlp_error}; 元数据错误: {metadata_error}"
+            ) from metadata_error
+
+
+def extract_from_public_metadata(url: str, status_id: str, article_url: str | None = None) -> ContentItem:
+    data = try_fetch_tweet_result(status_id)
+    article_url = article_url or article_url_from_data(data)
+    fxtwitter_item = None
+    if not data or article_url:
+        fxtwitter_item = content_item_from_fxtwitter(fetch_fxtwitter_result(url), status_id)
+        if fxtwitter_item and (not data or fxtwitter_item.info.content_type == "article"):
+            return fxtwitter_item
+
+    article_meta = fetch_article_metadata(article_url) if article_url else {}
+    text = clean_text(tweet_text(data) or article_meta.get("description") or article_meta.get("title") or "")
+    if article_url and not text:
+        text = f"该 X Article 无法从公开元数据中提取正文，请打开原文查看：{article_url}"
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    author = user.get("name") or user.get("screen_name")
+    screen_name = user.get("screen_name")
+    source_url = canonical_url(status_id, screen_name)
+
+    media_details = data.get("mediaDetails") if isinstance(data.get("mediaDetails"), list) else []
+    images = [
+        media.get("media_url_https") or media.get("media_url")
+        for media in media_details
+        if media.get("type") == "photo" and (media.get("media_url_https") or media.get("media_url"))
+    ]
+    video_url = best_video_url(media_details)
+
+    title = clean_text(article_meta.get("title") or text[:80] or f"X/Twitter status {status_id}")
+    info = ContentInfo(
+        title=title,
+        content_type="video" if video_url else ("article" if article_url else "post"),
+        external_id=status_id,
+        author=author,
+        owner=author,
+        description=text or None,
+        pic=images[0] if images else None,
+        embed_url=source_url,
+        metadata={"screen_name": screen_name, "tweet_id": status_id, "article_url": article_url},
+    )
+
+    if video_url:
+        return ContentItem(
+            platform="twitter",
+            info=info,
+            source_url=source_url,
+            media_url=video_url,
+            embed_url=source_url,
+            images=images or None,
+            transcript=None,
+            transcript_source=None,
+            requires_asr=True,
+        )
+
+    if not text and not images and fxtwitter_item:
+        return fxtwitter_item
+
+    if not text and not images:
+        raise VideoSummaryError("公开元数据中没有可总结的文字或媒体。")
+
+    blocks: list[dict[str, str]] = []
+    if text:
+        blocks.append({"type": "text", "text": text})
+    blocks.extend({"type": "image", "src": image} for image in images)
+
+    return ContentItem(
+        platform="twitter",
+        info=info,
+        source_url=source_url,
+        media_url=source_url,
+        embed_url=source_url,
+        images=images or None,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=text)] if text else [],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def fetch_tweet_result(status_id: str) -> dict[str, Any]:
+    query = urllib.parse.urlencode({"id": status_id, "lang": "zh-cn"})
+    url = f"https://cdn.syndication.twimg.com/tweet-result?{query}"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "application/json,text/plain,*/*",
+            "Referer": "https://platform.twitter.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise VideoSummaryError("X/Twitter 公开元数据不是有效 JSON。") from exc
+
+
+def try_fetch_tweet_result(status_id: str) -> dict[str, Any]:
+    try:
+        return fetch_tweet_result(status_id)
+    except VideoSummaryError:
+        return {}
+
+
+def fetch_fxtwitter_result(url: str) -> dict[str, Any]:
+    parsed = urllib.parse.urlparse(url)
+    api_url = f"https://api.fxtwitter.com{parsed.path}"
+    request = urllib.request.Request(
+        api_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "application/json,text/plain,*/*",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return {}
+
+
+def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> ContentItem | None:
+    tweet = data.get("tweet") if isinstance(data.get("tweet"), dict) else {}
+    if not tweet:
+        return None
+
+    author_data = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
+    author = author_data.get("name") or author_data.get("screen_name")
+    screen_name = author_data.get("screen_name")
+    source_url = tweet.get("url") or canonical_url(status_id, screen_name)
+    article = tweet.get("article") if isinstance(tweet.get("article"), dict) else {}
+    media = tweet.get("media") if isinstance(tweet.get("media"), dict) else {}
+
+    if article:
+        return article_item_from_fxtwitter_article(article, status_id, source_url, author, screen_name)
+
+    raw_text = tweet.get("raw_text") if isinstance(tweet.get("raw_text"), dict) else {}
+    text = clean_text(tweet.get("text") or raw_text.get("text") or "")
+    images = fxtwitter_images(media)
+    if not text and not images:
+        return None
+
+    title = text[:80] or f"X/Twitter status {status_id}"
+    info = ContentInfo(
+        title=title,
+        content_type="post",
+        external_id=status_id,
+        author=author,
+        owner=author,
+        description=text or None,
+        pic=images[0] if images else None,
+        embed_url=source_url,
+        metadata={"screen_name": screen_name, "tweet_id": status_id, "source": "fxtwitter"},
+    )
+    blocks: list[dict[str, str]] = []
+    if text:
+        blocks.append({"type": "text", "text": text})
+    blocks.extend({"type": "image", "src": image} for image in images)
+    return ContentItem(
+        platform="twitter",
+        info=info,
+        source_url=source_url,
+        media_url=source_url,
+        embed_url=source_url,
+        images=images or None,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=text)] if text else [],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def article_item_from_fxtwitter_article(
+    article: dict[str, Any],
+    status_id: str,
+    source_url: str,
+    author: str | None,
+    screen_name: str | None,
+) -> ContentItem:
+    article_id = str(article.get("id") or "")
+    article_url = f"https://x.com/i/article/{article_id}" if article_id else None
+    title = clean_text(article.get("title") or f"X/Twitter Article {status_id}")
+    body_blocks = fxtwitter_article_blocks(article)
+    body_text = "\n".join(block["text"] for block in body_blocks if block.get("type") in {"heading", "text"}).strip()
+    preview = clean_text(article.get("preview_text") or "")
+    transcript_text = "\n".join(part for part in (title, body_text or preview) if part).strip()
+    images = fxtwitter_article_images(article)
+
+    blocks: list[dict[str, str]] = []
+    if images:
+        blocks.append({"type": "image", "src": images[0]})
+    if title:
+        blocks.append({"type": "heading", "text": title})
+    blocks.extend(body_blocks)
+    if not body_blocks and preview:
+        blocks.append({"type": "text", "text": preview})
+
+    info = ContentInfo(
+        title=title,
+        content_type="article",
+        external_id=status_id,
+        author=author,
+        owner=author,
+        description=(body_text or preview or None),
+        pic=images[0] if images else None,
+        embed_url=source_url,
+        metadata={
+            "screen_name": screen_name,
+            "tweet_id": status_id,
+            "article_id": article_id or None,
+            "article_url": article_url,
+            "source": "fxtwitter",
+            "sections": [{"title": block["text"], "text": ""} for block in body_blocks if block.get("type") == "heading"],
+        },
+    )
+    return ContentItem(
+        platform="twitter",
+        info=info,
+        source_url=source_url,
+        media_url=source_url,
+        embed_url=source_url,
+        images=images or None,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=transcript_text)] if transcript_text else [],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def fxtwitter_article_blocks(article: dict[str, Any]) -> list[dict[str, str]]:
+    content = article.get("content") if isinstance(article.get("content"), dict) else {}
+    raw_blocks = content.get("blocks") if isinstance(content.get("blocks"), list) else []
+    blocks: list[dict[str, str]] = []
+    for block in raw_blocks:
+        if not isinstance(block, dict):
+            continue
+        text = clean_text(block.get("text") or "")
+        if not text:
+            continue
+        block_type = "heading" if str(block.get("type") or "").startswith("header-") else "text"
+        blocks.append({"type": block_type, "text": text})
+    return blocks
+
+
+def fxtwitter_article_images(article: dict[str, Any]) -> list[str]:
+    cover = article.get("cover_media") if isinstance(article.get("cover_media"), dict) else {}
+    media_info = cover.get("media_info") if isinstance(cover.get("media_info"), dict) else {}
+    image = media_info.get("original_img_url") or media_info.get("url")
+    return [image] if image else []
+
+
+def fxtwitter_images(media: dict[str, Any]) -> list[str]:
+    photos = media.get("photos") if isinstance(media.get("photos"), list) else []
+    images = []
+    for photo in photos:
+        if isinstance(photo, dict):
+            url = photo.get("url") or photo.get("media_url_https")
+            if url:
+                images.append(url)
+    return images
+
+
+def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
+    if not article_url:
+        return {}
+    request = urllib.request.Request(
+        article_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            page = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
+    except Exception:
+        return {}
+
+    title = meta_content(page, "og:title") or meta_content(page, "twitter:title") or html_title(page)
+    description = meta_content(page, "og:description") or meta_content(page, "twitter:description")
+    return {
+        "title": clean_text(title or ""),
+        "description": clean_text(description or ""),
+    }
+
+
+def tweet_text(data: dict[str, Any]) -> str:
+    direct = data.get("text") or data.get("full_text")
+    if isinstance(direct, str) and direct.strip():
+        return direct
+
+    note_result = nested_get(data, ("note_tweet", "note_tweet_results", "result"))
+    if isinstance(note_result, dict):
+        note_text = note_result.get("text") or note_result.get("full_text")
+        if isinstance(note_text, str) and note_text.strip():
+            return note_text
+
+    card_text = card_summary(data.get("card"))
+    if card_text:
+        return card_text
+
+    article_text = article_summary(data)
+    if article_text:
+        return article_text
+
+    return ""
+
+
+def article_summary(value: Any) -> str:
+    candidates: list[str] = []
+    collect_article_strings(value, candidates)
+    return "\n".join(dict.fromkeys(clean_text(item) for item in candidates if clean_text(item)))
+
+
+def collect_article_strings(value: Any, candidates: list[str]) -> None:
+    if isinstance(value, dict):
+        typename = str(value.get("__typename") or value.get("type") or "").lower()
+        looks_like_article = "article" in typename or any(key in value for key in ("article", "article_results", "cover_media"))
+        for key in ("title", "subtitle", "description", "text", "body", "content"):
+            item = value.get(key)
+            if looks_like_article and isinstance(item, str) and item.strip():
+                candidates.append(item)
+        for item in value.values():
+            collect_article_strings(item, candidates)
+    elif isinstance(value, list):
+        for item in value:
+            collect_article_strings(item, candidates)
+
+
+def card_summary(card: Any) -> str:
+    if not isinstance(card, dict):
+        return ""
+    values = card.get("binding_values") or card.get("bindingValues") or {}
+    if isinstance(values, list):
+        values = {item.get("key"): item.get("value") for item in values if isinstance(item, dict)}
+    if not isinstance(values, dict):
+        return ""
+    parts: list[str] = []
+    for key in ("title", "description", "card_url"):
+        value = values.get(key)
+        text = binding_value_text(value)
+        if text and (key != "card_url" or "/i/article/" in text):
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def binding_value_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("string_value", "scribe_key", "url", "expanded_url"):
+            item = value.get(key)
+            if isinstance(item, str) and item.strip():
+                return item
+    return ""
+
+
+def nested_get(data: dict[str, Any], path: tuple[str, ...]) -> Any:
+    current: Any = data
+    for key in path:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
+
+
+def meta_content(page: str, name: str) -> str | None:
+    match_obj = re.search(
+        rf'<meta\s+(?:property|name)=["\']{re.escape(name)}["\']\s+content=["\']([^"\']*)',
+        page,
+        flags=re.I,
+    )
+    return clean_text(match_obj.group(1)) if match_obj else None
+
+
+def html_title(page: str) -> str | None:
+    match_obj = re.search(r"<title[^>]*>(.*?)</title>", page, flags=re.I | re.S)
+    return clean_text(match_obj.group(1)) if match_obj else None
+
+
+def article_url_from_error(error: Exception) -> str | None:
+    match_obj = re.search(r"https://(?:x|twitter)\.com/i/article/\d+", str(error))
+    return match_obj.group(0) if match_obj else None
+
+
+def article_url_from_data(value: Any) -> str | None:
+    if isinstance(value, str):
+        match_obj = re.search(r"https?://(?:x|twitter)\.com/i/article/\d+", value)
+        if match_obj:
+            return match_obj.group(0).replace("http://", "https://")
+    elif isinstance(value, dict):
+        for item in value.values():
+            found = article_url_from_data(item)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = article_url_from_data(item)
+            if found:
+                return found
+    return None
+
+
+def best_video_url(media_details: list[dict[str, Any]]) -> str | None:
+    candidates: list[tuple[int, str]] = []
+    for media in media_details:
+        video_info = media.get("video_info") if isinstance(media.get("video_info"), dict) else {}
+        variants = video_info.get("variants") if isinstance(video_info.get("variants"), list) else []
+        for variant in variants:
+            variant_url = variant.get("url")
+            content_type = variant.get("content_type")
+            if variant_url and content_type == "video/mp4":
+                candidates.append((safe_int(variant.get("bitrate")), variant_url))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def safe_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def parse_status_id(url: str) -> str | None:
+    parsed = urllib.parse.urlparse(url)
+    match_obj = re.search(r"/status(?:es)?/(\d+)", parsed.path)
+    return match_obj.group(1) if match_obj else None
+
+
+def canonical_url(status_id: str, screen_name: str | None = None) -> str:
+    user = screen_name or "i"
+    return f"https://x.com/{urllib.parse.quote(user)}/status/{status_id}"

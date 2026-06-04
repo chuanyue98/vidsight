@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import inspect
 
-from . import bilibili, douyin, weixin, xiaohongshu, ytdlp, zhihu
+from . import bilibili, douyin, twitter, weixin, xiaohongshu, ytdlp, zhihu
 from .base import ContentItem
 from core import VideoSummaryError, normalize_url
 
 
-EXTRACTORS = [douyin, bilibili, xiaohongshu, weixin, zhihu, ytdlp]
+EXTRACTORS = [douyin, bilibili, xiaohongshu, weixin, zhihu, twitter, ytdlp]
 
 
 def resolve_content(url: str, raw_cookies: str | None = None) -> ContentItem:
