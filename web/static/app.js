@@ -6,6 +6,8 @@ let libraryItems = [];
 let libraryTotal = 0;
 let procStartTime = 0;
 let procInterval = null;
+let readingParagraphs = []; // Cached references for performance
+let autoScrollEnabled = true;
 
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr"];
@@ -209,7 +211,7 @@ async function startParse() {
 // --- Video Player Controls ---
 const seekTo = (seconds) => {
     const iframe = $("wb-player");
-    if (!iframe || !iframe.src) return;
+    if (!iframe || !iframe.src || iframe.src === "about:blank") return;
     
     console.log("[Player] Seeking to:", seconds);
     
@@ -247,12 +249,25 @@ function switchWorkbenchTab(tabId) {
     const summaryCol = $("wb-summary-col");
     const readingCol = $("wb-reading-col");
     
-    if (tabId === 'summary') {
-        if (summaryCol) summaryCol.style.display = 'block';
-        if (readingCol) readingCol.style.display = 'none';
-    } else if (tabId === 'reading') {
-        if (summaryCol) summaryCol.style.display = 'none';
-        if (readingCol) readingCol.style.display = 'block';
+    // Reset visibility
+    if (summaryCol) summaryCol.style.display = 'none';
+    if (readingCol) readingCol.style.display = 'none';
+
+    switch(tabId) {
+        case 'summary':
+        case 'chapter':
+        case 'thinking':
+            if (summaryCol) summaryCol.style.display = 'block';
+            if (tabId !== 'summary') {
+                const target = tabId === 'chapter' ? 'wb-chapters-list' : 'wb-thoughts-list';
+                const el = $(target);
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            break;
+        case 'reading':
+        case 'subs':
+            if (readingCol) readingCol.style.display = 'block';
+            break;
     }
 }
 
@@ -261,6 +276,7 @@ function renderReadingMode(transcript) {
     if (!container) return;
     
     container.innerHTML = "";
+    readingParagraphs = [];
     const lines = transcript.lines || [];
     if (lines.length === 0) {
         container.innerHTML = '<div style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>';
@@ -294,6 +310,11 @@ function renderReadingMode(transcript) {
         
         div.querySelector(".time-anchor").onclick = () => seekTo(startTime);
         container.appendChild(div);
+
+        readingParagraphs.push({
+            el: div,
+            start: startTime
+        });
     });
 }
 
@@ -412,26 +433,30 @@ window.addEventListener("message", (event) => {
 });
 
 function updateProgress(currentTime) {
-    // Highlight active paragraph in Reading Mode
-    const paragraphs = document.querySelectorAll(".vs-paragraph");
-    let activePara = null;
-    
-    paragraphs.forEach(para => {
-        const anchor = para.querySelector(".time-anchor");
-        const startTime = parseFloat(anchor.getAttribute("data-time"));
-        if (currentTime >= startTime) {
-            activePara = para;
-        }
-    });
+    if (readingParagraphs.length === 0) return;
 
-    if (activePara && !activePara.classList.contains("active")) {
-        paragraphs.forEach(p => p.classList.remove("active"));
-        activePara.classList.add("active");
-        // Smooth scroll to active paragraph if tab is reading
-        const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
-        const activeTab = Array.from(tabs).find(t => t.classList.contains("active"));
-        if (activeTab && activeTab.getAttribute("data-tab") === 'reading') {
-            activePara.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // Highlight active paragraph in Reading Mode
+    let activeParaObj = null;
+    for (let i = 0; i < readingParagraphs.length; i++) {
+        if (currentTime >= readingParagraphs[i].start) {
+            activeParaObj = readingParagraphs[i];
+        } else {
+            break;
+        }
+    }
+
+    if (activeParaObj && !activeParaObj.el.classList.contains("active")) {
+        readingParagraphs.forEach(p => p.el.classList.remove("active"));
+        activeParaObj.el.classList.add("active");
+        
+        if (autoScrollEnabled) {
+            const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
+            const activeTab = Array.from(tabs).find(t => t.classList.contains("active"));
+            const currentTabId = activeTab ? activeTab.getAttribute("data-tab") : '';
+            
+            if (currentTabId === 'reading' || currentTabId === 'subs') {
+                activeParaObj.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
         }
     }
 }
