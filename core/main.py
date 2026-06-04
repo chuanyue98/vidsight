@@ -386,6 +386,8 @@ def download_audio(url: str, work_dir: Path) -> Path:
     command = [
         *yt_dlp_command(),
         "--no-playlist",
+        "--user-agent", USER_AGENT,
+        "--add-header", "Referer:https://www.bilibili.com/",
         "-f",
         "bestaudio/best",
         "-o",

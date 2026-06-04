@@ -14,11 +14,14 @@ def match(url: str) -> bool:
 
 
 def extract(url: str) -> ContentItem:
+    user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     command = [
         *yt_dlp_command(),
         "--dump-single-json",
         "--skip-download",
         "--no-playlist",
+        "--user-agent", user_agent,
+        "--add-header", "Referer:https://www.bilibili.com/",
         url,
     ]
     try:
