@@ -369,6 +369,7 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
             "plain_text": plain_text,
             "timestamped_text": timestamped_text,
             "line_count": len(lines),
+            "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
         },
         "summary": {**summary, "mode": mode},
     }
@@ -389,6 +390,7 @@ def init_db():
                 source TEXT,
                 plain_text TEXT,
                 timestamped_text TEXT,
+                lines_json TEXT,
                 summary TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -406,8 +408,8 @@ def save_analysis(payload: dict[str, Any]):
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
             INSERT INTO analyses (
-                id, title, owner, description, pic, duration, source_url, embed_url, source, plain_text, timestamped_text, summary
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, title, owner, description, pic, duration, source_url, embed_url, source, plain_text, timestamped_text, lines_json, summary
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -419,6 +421,7 @@ def save_analysis(payload: dict[str, Any]):
                 source=excluded.source,
                 plain_text=excluded.plain_text,
                 timestamped_text=excluded.timestamped_text,
+                lines_json=excluded.lines_json,
                 summary=excluded.summary,
                 created_at=CURRENT_TIMESTAMP
         """, (
@@ -433,6 +436,7 @@ def save_analysis(payload: dict[str, Any]):
             video["source"],
             transcript["plain_text"],
             transcript["timestamped_text"],
+            json.dumps(transcript["lines"], ensure_ascii=False),
             json.dumps(summary, ensure_ascii=False)
         ))
 
@@ -540,6 +544,13 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
         except Exception:
             pass
             
+        lines_data = []
+        try:
+            if row["lines_json"]:
+                lines_data = json.loads(row["lines_json"])
+        except Exception:
+            pass
+
         return {
             "video": {
                 "title": row["title"],
@@ -557,6 +568,7 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
             "transcript": {
                 "plain_text": row["plain_text"],
                 "timestamped_text": row["timestamped_text"],
+                "lines": lines_data,
                 "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else 0,
             },
             "summary": summary_data,
