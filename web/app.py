@@ -334,6 +334,12 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             plain_text = transcript_lines_to_text(lines)
             timestamped_text = transcript_lines_to_timestamped_text(lines)
             
+            # 校准时长：如果转写结果的最后一条字幕时间超过了 API 给的原始视频时长，则修正
+            if lines:
+                actual_duration = int(max([l.end for l in lines]))
+                if info.duration is None or actual_duration > info.duration:
+                    info.duration = actual_duration
+
             if config.use_llm and config.api_key.strip():
                 summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
                 mode = "llm"
