@@ -38,6 +38,7 @@ from core import (
     archive_content,
     USER_AGENT,
 )
+from core.export import to_markdown, to_srt
 from platforms import resolve_content
 
 
@@ -618,6 +619,33 @@ def delete_analysis(id: str) -> dict[str, str]:
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="未找到该分析记录")
         return {"status": "ok"}
+
+
+@app.get("/api/analyses/{id}/export/markdown")
+def export_markdown(id: str):
+    data = get_analysis_detail(id)
+    content = to_markdown(data)
+    # 提取合法的文件名
+    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', data['video']['title'][:30])
+    filename = f"{safe_title}.md"
+    return StreamingResponse(
+        iter([content.encode("utf-8")]),
+        media_type="text/markdown",
+        headers={"Content-Disposition": f"attachment; filename={urllib.parse.quote(filename)}"}
+    )
+
+
+@app.get("/api/analyses/{id}/export/srt")
+def export_srt(id: str):
+    data = get_analysis_detail(id)
+    content = to_srt(data["transcript"]["lines"])
+    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', data['video']['title'][:30])
+    filename = f"{safe_title}.srt"
+    return StreamingResponse(
+        iter([content.encode("utf-8")]),
+        media_type="text/plain",
+        headers={"Content-Disposition": f"attachment; filename={urllib.parse.quote(filename)}"}
+    )
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
