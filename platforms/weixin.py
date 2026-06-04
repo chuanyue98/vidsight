@@ -91,16 +91,24 @@ def slice_js_content(page_html: str) -> str | None:
     WeChat wraps the whole article in a single ``<div id="js_content">``; isolate
     it by counting nested ``<div>`` depth so the block parser never picks up the
     surrounding page chrome (nav, comments, recommendation cards)."""
-    open_match = re.search(r'<div[^>]*\bid="js_content"[^>]*>', page_html)
+    # Strip comments / scripts / styles first: their bodies routinely contain
+    # stray "<div" / "</div>" substrings (template literals, escaped markup) that
+    # would otherwise corrupt the depth counter. The block parser ignores these
+    # tags anyway, so dropping them here is harmless.
+    cleaned = re.sub(r"<!--.*?-->", "", page_html, flags=re.S)
+    cleaned = re.sub(r"<script\b[^>]*>.*?</script>", "", cleaned, flags=re.S)
+    cleaned = re.sub(r"<style\b[^>]*>.*?</style>", "", cleaned, flags=re.S)
+
+    open_match = re.search(r'<div[^>]*\bid="js_content"[^>]*>', cleaned)
     if not open_match:
         return None
     start = open_match.end()
     depth = 1
-    for token in re.finditer(r"<(/?)div\b", page_html[start:]):
+    for token in re.finditer(r"<(/?)div\b", cleaned[start:]):
         depth += -1 if token.group(1) else 1
         if depth == 0:
-            return page_html[start:start + token.start()]
-    return page_html[start:]
+            return cleaned[start:start + token.start()]
+    return cleaned[start:]
 
 
 def meta_content(page_html: str, prop: str) -> str | None:
@@ -118,13 +126,35 @@ def article_title(page_html: str) -> str | None:
 
 
 def account_name(page_html: str) -> str | None:
-    """Read the official-account display name from the inline ``nickname`` var."""
-    match_obj = re.search(r'var nickname\s*=\s*htmlDecode\("([^"]*)"\)', page_html)
-    if match_obj:
-        return html_module.unescape(match_obj.group(1)).strip() or None
-    return None
+    """Read the official-account display name from the inline ``nickname`` var.
+
+    Tolerate an optional ``htmlDecode(...)`` wrapper and backslash-escaped
+    characters in the JS string literal (e.g. a quote inside the name)."""
+    match_obj = re.search(
+        r'var nickname\s*=\s*(?:htmlDecode\()?"((?:[^"\\]|\\.)*)"\)?', page_html
+    )
+    if not match_obj:
+        return None
+    # Unescape the JS string literal (\" \\ \/ ...) then HTML entities.
+    raw = re.sub(r"\\(.)", r"\1", match_obj.group(1))
+    return html_module.unescape(raw).strip() or None
 
 
 def parse_article_id(url: str) -> str | None:
-    match_obj = re.search(r"/s/([A-Za-z0-9_-]+)", urllib.parse.urlparse(url).path)
-    return match_obj.group(1) if match_obj else None
+    """Build a stable id across both WeChat article URL shapes.
+
+    Short links are ``/s/<token>``; long links are
+    ``/s?__biz=...&mid=...&idx=...&sn=...``. Fall back through mid+idx (unique
+    per article) then the ``sn`` signature so long links never collapse onto a
+    shared default id."""
+    parsed = urllib.parse.urlparse(url)
+    match_obj = re.search(r"/s/([A-Za-z0-9_-]+)", parsed.path)
+    if match_obj:
+        return match_obj.group(1)
+    query = urllib.parse.parse_qs(parsed.query)
+    mid = (query.get("mid") or [None])[0]
+    idx = (query.get("idx") or [None])[0]
+    if mid and idx:
+        return f"{mid}_{idx}"
+    sn = (query.get("sn") or [None])[0]
+    return sn or None
