@@ -399,7 +399,7 @@ def download_audio(url: str, work_dir: Path) -> Path:
     ]
     if "bilibili.com" in url or "b23.tv" in url:
         command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-    
+
     command.extend([
         "-f",
         "bestaudio/best",
@@ -419,18 +419,60 @@ def download_audio(url: str, work_dir: Path) -> Path:
     return max(candidates, key=lambda path: path.stat().st_size)
 
 
-def archive_content(url: str, platform: str, external_id: str, images: list[str] | None = None, archive_base_dir: Path | None = None) -> dict[str, Any]:
+def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
+    """Download both video and audio for a URL in a single pass."""
+    url = normalize_url(url)
+    # Use different templates to avoid collisions
+    video_template = str(work_dir / "video.%(ext)s")
+
+    command = [
+        *yt_dlp_command(),
+        "--no-playlist",
+        "-f", "mp4/best",
+        "--user-agent", USER_AGENT,
+        "-o", video_template,
+        url,
+    ]
+    if "bilibili.com" in url or "b23.tv" in url:
+        command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+        command.append("--write-subs")
+        command.append("--sub-langs")
+        command.append("danmaku")
+
+    run_command(command, "下载视频失败")
+
+    video_path = work_dir / "video.mp4"
+    if not video_path.exists():
+        # Fallback to check what was actually downloaded
+        candidates = list(work_dir.glob("video.*"))
+        if candidates:
+            video_path = max(candidates, key=lambda p: p.stat().st_size)
+        else:
+            raise VideoSummaryError("未能找到下载的视频文件")
+
+    # Extract audio from video if needed or use video as audio source (Faster-Whisper supports this)
+    return video_path, video_path
+
+
+def archive_content(
+    url: str,
+    platform: str,
+    external_id: str,
+    images: list[str] | None = None,
+    archive_base_dir: Path | None = None,
+    existing_video: Path | None = None
+) -> dict[str, Any]:
     """Archive original content (video, danmaku, images)."""
     url = normalize_url(url)
     # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
     if not safe_id:
         safe_id = "unknown"
-        
+
     if archive_base_dir is None:
         # 默认使用项目根目录下的路径
         archive_base_dir = Path(__file__).resolve().parent.parent / "web" / "static" / "archives"
-        
+
     archive_dir = archive_base_dir / safe_id
     archive_dir.mkdir(parents=True, exist_ok=True)
     results = {"files": [], "platform": platform}
@@ -439,32 +481,38 @@ def archive_content(url: str, platform: str, external_id: str, images: list[str]
     if platform in ("bilibili", "douyin", "ytdlp"):
         video_out = archive_dir / "video.mp4"
         if not video_out.exists():
-            command = [
-                *yt_dlp_command(),
-                "--no-playlist",
-                "-f", "mp4",
-                "--user-agent", USER_AGENT,
-                "-o", str(video_out),
-            ]
-            if "bilibili.com" in url or "b23.tv" in url:
-                command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-                # 尝试下载弹幕 (xml)
-                command.append("--write-subs")
-                command.append("--sub-langs")
-                command.append("danmaku")
-            
-            command.append(url)
-            try:
+            if existing_video and existing_video.exists():
+                shutil.copy2(existing_video, video_out)
+                # If there are subtitles/danmaku in the existing dir, copy them too
+                existing_dir = existing_video.parent
+                for subs in existing_dir.glob("*.danmaku.xml"):
+                    shutil.copy2(subs, archive_dir / subs.name)
+            else:
+                command = [
+                    *yt_dlp_command(),
+                    "--no-playlist",
+                    "-f", "mp4",
+                    "--user-agent", USER_AGENT,
+                    "-o", str(video_out),
+                ]
+                if "bilibili.com" in url or "b23.tv" in url:
+                    command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+                    # 尝试下载弹幕 (xml)
+                    command.append("--write-subs")
+                    command.append("--sub-langs")
+                    command.append("danmaku")
+
+                command.append(url)
                 run_command(command, "归档视频失败")
+
+            if video_out.exists():
                 results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
                 # 检查弹幕
                 danmaku_file = archive_dir / "video.zh-Hans.danmaku.xml"
                 if not danmaku_file.exists():
-                     danmaku_file = archive_dir / "video.danmaku.xml"
+                        danmaku_file = archive_dir / "video.danmaku.xml"
                 if danmaku_file.exists():
                     results["files"].append({"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_file.name}"})
-            except Exception as e:
-                print(f"Archiving video failed: {e}", file=sys.stderr)
         else:
             results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
 

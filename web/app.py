@@ -37,6 +37,7 @@ from core import (
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
     transcribe_local_file,
+    download_video_and_audio,
     archive_content,
     USER_AGENT,
 )
@@ -49,6 +50,8 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
 PROJECT_ROOT = PACKAGE_DIR.parent
 ARCHIVE_DIR = STATIC_DIR / "archives"
+CACHE_DIR = PROJECT_ROOT / ".cache"
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
@@ -235,9 +238,10 @@ def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     }
 
 
-def archive_task(url: str, platform: str, external_id: str, images: list[Any] | None, entry_id: str):
+def archive_task(url: str, platform: str, external_id: str, images: list[Any] | None, entry_id: str, existing_video_path: str | None = None):
     try:
-        archive_data = archive_content(url, platform, external_id, images, archive_base_dir=ARCHIVE_DIR)
+        evp = Path(existing_video_path) if existing_video_path else None
+        archive_data = archive_content(url, platform, external_id, images, archive_base_dir=ARCHIVE_DIR, existing_video=evp)
         if archive_data:
             with sqlite3.connect(DB_PATH) as conn:
                 conn.execute(
@@ -261,6 +265,8 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             # Step 2: Subtitles/ASR
             lines = content.transcript
             source = content.transcript_source
+            cached_video_path = None
+            
             if content.requires_asr:
                 if not config.allow_asr:
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
@@ -268,29 +274,26 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                 transcribe_url = content.media_url or content.source_url
                 
                 # ASR 耗时较长，必须在线程池运行
-                def run_asr_logic():
-                    # 尊重用户配置的目录或使用临时目录
-                    if config.work_dir.strip():
-                        work_dir = Path(config.work_dir).expanduser()
-                        work_dir.mkdir(parents=True, exist_ok=True)
-                        return transcribe_video_url(
-                            transcribe_url,
-                            work_dir=str(work_dir),
-                            keep_files=config.keep_files,
-                            model=config.asr_model,
-                            language=config.asr_language,
-                        )
-                    else:
-                        with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
-                            return transcribe_video_url(
-                                transcribe_url,
-                                work_dir=temp_dir,
-                                keep_files=config.keep_files,
-                                model=config.asr_model,
-                                language=config.asr_language,
-                            )
+                async def run_asr_logic():
+                    nonlocal cached_video_path
+                    # 总是使用 CACHE_DIR 来缓存大文件，除非用户指定了 work_dir
+                    actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else CACHE_DIR / f"asr_{entry_id}"
+                    actual_work_dir.mkdir(parents=True, exist_ok=True)
+                    
+                    # 优化：如果我们也要归档，或者为了 ASR，我们直接下载最佳质量
+                    # 如果已经有下载好的，可以跳过（简单实现：每次请求还是下载，但同一次处理中 ASR 和 Archive 共用）
+                    v_path, a_path = await run_in_threadpool(download_video_and_audio, transcribe_url, actual_work_dir)
+                    cached_video_path = str(v_path)
+                    
+                    return await run_in_threadpool(
+                        transcribe_audio, 
+                        a_path, 
+                        actual_work_dir, 
+                        config.asr_model, 
+                        config.asr_language
+                    )
                 
-                lines = await run_in_threadpool(run_asr_logic)
+                lines = await run_asr_logic()
                 source = "asr"
             
             if not lines:
@@ -334,7 +337,8 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             save_analysis(payload)
             
             if config.allow_archive:
-                background_tasks.add_task(archive_task, content.source_url, content.platform, entry_id, content.images, entry_id)
+                # 传递 cached_video_path 给归档任务，避免二次下载
+                background_tasks.add_task(archive_task, content.source_url, content.platform, entry_id, content.images, entry_id, cached_video_path)
 
             yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
 
