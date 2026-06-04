@@ -478,6 +478,52 @@ def get_config() -> dict[str, str]:
     return {"env_api_key": os.getenv("DeepSeek-API_KEY", "")}
 
 
+@app.post("/api/analyses/{id}/resummarize")
+async def resummarize(
+    id: str,
+    api_key: str = "",
+    model: str = DEFAULT_MODEL,
+    temperature: float = 0.2,
+):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM analyses WHERE id = ?", (id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到该分析记录")
+            
+        lines_data = json.loads(row["lines_json"])
+        # 还原 SubtitleLine 对象
+        lines = [SubtitleLine(**l) for l in lines_data]
+        
+        info = ContentInfo(
+            title=row["title"],
+            owner=row["owner"],
+            description=row["description"],
+            pic=row["pic"],
+            duration=row["duration"],
+            external_id=row["id"]
+        )
+        
+        # 重新生成摘要和章节
+        config = AnalyzeRequest(url=row["source_url"], api_key=api_key, model=model, temperature=temperature)
+        
+        if config.api_key.strip():
+            plain_text = transcript_lines_to_text(lines)
+            summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
+            mode = "llm"
+        else:
+            summary = await run_in_threadpool(summarize_locally, info, lines)
+            mode = "local"
+            
+        # 更新数据库
+        conn.execute(
+            "UPDATE analyses SET summary = ? WHERE id = ?",
+            (json.dumps({**summary, "mode": mode}, ensure_ascii=False), id)
+        )
+        
+        return {"status": "ok", "summary": summary}
+
+
 @app.post("/api/analyze")
 async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
     return await prepare_video_content_stream(request, background_tasks)
