@@ -41,6 +41,8 @@ from platforms import resolve_content
 app = FastAPI(title="Video Summarizer")
 PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
+PROJECT_ROOT = PACKAGE_DIR.parent
+ARCHIVE_DIR = STATIC_DIR / "archives"
 DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
@@ -312,14 +314,14 @@ def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     }
 
 
-def archive_task(url: str, platform: str, external_id: str, images: list[Any] | None, bvid: str):
+def archive_task(url: str, platform: str, external_id: str, images: list[Any] | None, entry_id: str):
     try:
         archive_data = archive_content(url, platform, external_id, images)
         if archive_data:
             with sqlite3.connect(DB_PATH) as conn:
                 conn.execute(
                     "UPDATE analyses SET archive_json = ? WHERE id = ?",
-                    (json.dumps(archive_data, ensure_ascii=False), bvid)
+                    (json.dumps(archive_data, ensure_ascii=False), entry_id)
                 )
     except Exception as e:
         print(f"Background archiving failed: {e}")
@@ -330,6 +332,8 @@ def prepare_video_content(config: AnalyzeRequest, background_tasks: BackgroundTa
     info = content.info
     lines = content.transcript
     source = content.transcript_source
+    # Use a unified ID for database and archiving
+    entry_id = info.bvid or info.external_id or "local"
 
     if content.requires_asr:
         if not config.allow_asr:
@@ -371,19 +375,19 @@ def prepare_video_content(config: AnalyzeRequest, background_tasks: BackgroundTa
         mode = "local"
 
     if config.allow_archive:
-        external_id = info.bvid or info.external_id or "local"
         background_tasks.add_task(
             archive_task, 
             config.url, 
             content.platform, 
-            external_id, 
+            entry_id, 
             content.images, 
-            info.bvid or "local"
+            entry_id
         )
 
     return {
         "video": {
             **asdict(info),
+            "id": entry_id,
             "author": info.author or info.owner,
             "platform": content.platform,
             "source_url": content.source_url,
@@ -457,10 +461,10 @@ def save_analysis(payload: dict[str, Any]):
                 timestamped_text=excluded.timestamped_text,
                 lines_json=excluded.lines_json,
                 summary=excluded.summary,
-                archive_json=excluded.archive_json,
+                archive_json=COALESCE(excluded.archive_json, analyses.archive_json),
                 created_at=CURRENT_TIMESTAMP
         """, (
-            video["bvid"],
+            video.get("id") or video.get("bvid"),
             video["title"],
             video["owner"],
             video["description"],
