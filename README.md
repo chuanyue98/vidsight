@@ -54,12 +54,28 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 uv sync
 ```
 
-说明：
+說明：
 
 - `yt-dlp`：负责视频音频的可靠下载，已内置 B 站反爬绕过逻辑。
 - `ffmpeg`：音视频处理基础工具。
 - `faster-whisper`：本地开源语音识别，实现 100% 离线隐私保护。
 - `uv`：现代 Python 包管理工具，确保环境隔离。
+
+## 测试
+
+本项目包含自动化的单元测试和集成测试，确保核心逻辑的稳定性。
+
+运行所有测试：
+
+```bash
+./run_tests.sh
+```
+
+或者手动运行：
+
+```bash
+PYTHONPATH=. uv run pytest
+```
 
 ## 项目结构
 
