@@ -23,6 +23,7 @@ if os.path.exists(".env"):
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -496,7 +497,7 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
         try:
             # Step 1: Resolve info
             yield f"data: {json.dumps({'step': 0, 'msg': '正在拉取视频信息...'})}\n\n"
-            content = resolve_content(config.url)
+            content = await run_in_threadpool(resolve_content, config.url)
             info = content.info
             entry_id = info.bvid or info.external_id or "local"
             yield f"data: {json.dumps({'step': 1, 'msg': f'解析成功: {info.title}', 'video': asdict(info)})}\n\n"
@@ -509,14 +510,18 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
                 yield f"data: {json.dumps({'step': 1, 'msg': '未找到字幕，启动本地 ASR 转写...'})}\n\n"
                 transcribe_url = content.media_url or content.source_url
-                with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
-                    lines = transcribe_video_url(
-                        transcribe_url,
-                        work_dir=temp_dir,
-                        keep_files=config.keep_files,
-                        model=config.asr_model,
-                        language=config.asr_language,
-                    )
+                
+                # ASR 耗时较长，必须在线程池运行
+                async def run_asr():
+                    with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                        return transcribe_video_url(
+                            transcribe_url,
+                            work_dir=temp_dir,
+                            keep_files=config.keep_files,
+                            model=config.asr_model,
+                            language=config.asr_language,
+                        )
+                lines = await run_in_threadpool(run_asr)
                 source = "asr"
             yield f"data: {json.dumps({'step': 2, 'msg': f'获取到 {len(lines)} 条文本内容'})}\n\n"
 
@@ -526,10 +531,10 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             timestamped_text = transcript_lines_to_timestamped_text(lines)
             
             if config.use_llm and config.api_key.strip():
-                summary = summarize_with_llm(info, plain_text, config)
+                summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
                 mode = "llm"
             else:
-                summary = summarize_locally(info, lines)
+                summary = await run_in_threadpool(summarize_locally, info, lines)
                 mode = "local"
             yield f"data: {json.dumps({'step': 4, 'msg': '摘要生成完成'})}\n\n"
 
