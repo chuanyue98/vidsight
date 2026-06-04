@@ -365,9 +365,17 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             save_analysis(payload)
             
             if config.allow_archive:
-                # 传递 cached_video_path 给归档任务，避免二次下载
+                # 如果已经有了缓存的视频（比如刚给 ASR 下载过，或者是复用了本地库的），归档几乎是瞬间的
+                # 为了让前端立刻能用本地播放器，我们在这里提前构建 archive_data 并塞入 payload
+                safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+                expected_archive_data = {
+                    "platform": content.platform,
+                    "files": [{"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"}]
+                }
+                payload["archive"] = expected_archive_data
+                save_analysis(payload) # Re-save with archive to ensure it's in DB instantly
                 background_tasks.add_task(archive_task, content.source_url, content.platform, entry_id, content.images, entry_id, cached_video_path)
-
+            
             yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
 
         except VideoSummaryError as e:
