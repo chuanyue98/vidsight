@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from platforms.base import ContentInfo
 from core import (
     VideoSummaryError,
+    SubtitleLine,
     summarize,
     build_document_outline,
     transcript_lines_to_text,
@@ -140,6 +141,10 @@ def _repair_truncated_json(fragment: str) -> str:
                 stack.pop()
         out.append(ch)
     if in_string:
+        # If truncated right after a backslash, that backslash would escape the
+        # quote we add — complete it to a literal backslash first.
+        if escaped:
+            out.append("\\")
         out.append('"')
     repaired = "".join(out)
     # Drop a trailing incomplete `"key":` or stray comma before closing.

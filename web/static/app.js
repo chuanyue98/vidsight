@@ -653,6 +653,8 @@ function renderSummaryView(summary, video, procTime, transcript) {
             `;
             if (!docMode) {
                 div.addEventListener("click", () => seekTo(parseTimestamp(c.timestamp)));
+            } else {
+                div.style.cursor = "default";
             }
             chapList.appendChild(div);
         });

@@ -70,6 +70,7 @@ class SectionHTMLParser(HTMLParser):
         text = clean_text("\n".join(part.strip() for part in self.current_parts if part.strip()))
         if self.current_title or text:
             self.sections.append((self.current_title, text))
+        self.current_title = None
         self.current_parts = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -127,7 +128,10 @@ def extract_images(content_html: str) -> list[str]:
     images: list[str] = []
     seen: set[str] = set()
     for tag in re.findall(r"<img[^>]+>", content_html):
-        match_obj = re.search(r'data-original="([^"]+)"', tag) or re.search(r'src="([^"]+)"', tag)
+        match_obj = (
+            re.search(r"""data-original\s*=\s*["']([^"']+)["']""", tag)
+            or re.search(r"""src\s*=\s*["']([^"']+)["']""", tag)
+        )
         if not match_obj:
             continue
         src = match_obj.group(1).strip()
@@ -343,11 +347,12 @@ def parse_cookie_header(raw_cookies: str) -> str:
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t") if "\t" in line else line.split()
-        if len(parts) >= 7:
-            # Netscape format: domain, flag, path, secure, expires, name, value
+        # Netscape format: domain, flag, path, secure, expires, name, value.
+        # Columns 2 (include-subdomains) and 4 (secure) are always TRUE/FALSE —
+        # check them so a spaced flat cookie string isn't misread as Netscape.
+        if len(parts) >= 7 and parts[1].upper() in ("TRUE", "FALSE") and parts[3].upper() in ("TRUE", "FALSE"):
             name, value = parts[5], parts[6]
-            if name not in ("TRUE", "FALSE"):
-                pairs[name] = value
+            pairs[name] = value
             continue
         # Fall back to flat "name=value; name2=value2" form on this line
         for chunk in line.split(";"):
