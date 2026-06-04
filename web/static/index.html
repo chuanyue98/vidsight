@@ -70,9 +70,10 @@
                     <button class="vs-srcchip" data-url="https://www.xiaohongshu.com/explore/12345">小红书</button>
                 </div>
 
-                <div class="vs-drop">
+                <div class="vs-drop" id="home-drop-zone">
                     <span class="material-symbols-outlined mi-md" style="color: var(--fg-muted);">upload</span>
-                    拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3 · 最大 2GB
+                    <span id="drop-text">拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3</span>
+                    <input type="file" id="local-file-input" class="hidden" accept="video/*,audio/*" />
                 </div>
 
                 <div class="vs-recent">

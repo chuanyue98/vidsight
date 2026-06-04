@@ -568,6 +568,20 @@ def transcribe_video_url(
     return transcript
 
 
+def transcribe_local_file(
+    file_path: Path,
+    work_dir: Path,
+    model: str,
+    language: str,
+) -> list[SubtitleLine]:
+    """Transcribe a local audio/video file directly."""
+    if not file_path.exists():
+        raise VideoSummaryError(f"文件不存在: {file_path}")
+    
+    # transcribe_audio handles both audio and video files supported by ffmpeg/whisper
+    return transcribe_audio(file_path, work_dir, model, language)
+
+
 def split_sentences(text: str) -> list[str]:
     parts = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
     sentences = [clean_text(part) for part in parts if clean_text(part)]

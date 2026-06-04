@@ -22,7 +22,7 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, File, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +35,7 @@ from core import (
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
+    transcribe_local_file,
     archive_content,
     USER_AGENT,
 )
@@ -433,6 +434,116 @@ def get_config() -> dict[str, str]:
 @app.post("/api/analyze")
 async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
     return await prepare_video_content_stream(request, background_tasks)
+
+
+@app.post("/api/analyze/local")
+async def analyze_local(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    use_llm: bool = True,
+    api_base: str = DEFAULT_API_BASE,
+    api_key: str = "",
+    model: str = DEFAULT_MODEL,
+    temperature: float = 0.2,
+    asr_model: str = DEFAULT_ASR_MODEL,
+    asr_language: str = DEFAULT_ASR_LANGUAGE,
+):
+    # 为上传文件创建临时分析配置
+    config = AnalyzeRequest(
+        url=file.filename,
+        use_llm=use_llm,
+        api_base=api_base,
+        api_key=api_key,
+        model=model,
+        temperature=temperature,
+        asr_model=asr_model,
+        asr_language=asr_language,
+    )
+
+    async def event_generator():
+        temp_file_path = None
+        try:
+            yield f"data: {json.dumps({'step': 0, 'msg': f'正在上传文件: {file.filename}'})}\n\n"
+            
+            # 保存到临时文件
+            with tempfile.NamedTemporaryFile(delete=False, suffix=Path(file.filename).suffix) as tmp:
+                content = await file.read()
+                tmp.write(content)
+                temp_file_path = Path(tmp.name)
+            
+            yield f"data: {json.dumps({'step': 1, 'msg': '上传完成，启动本地 ASR 转写...'})}\n\n"
+            
+            # 构建本地视频信息
+            info = ContentInfo(
+                title=file.filename,
+                owner="本地上传",
+                description=f"本地文件: {file.filename}",
+                pic=None,
+                duration=None,
+                external_id=f"local_{temp_file_path.stem}"
+            )
+            entry_id = info.external_id
+
+            # 启动转写
+            def run_asr_logic():
+                with tempfile.TemporaryDirectory(prefix="vidsight-asr-local-") as temp_dir:
+                    return transcribe_local_file(
+                        temp_file_path,
+                        work_dir=Path(temp_dir),
+                        model=config.asr_model,
+                        language=config.asr_language,
+                    )
+            
+            lines = await run_in_threadpool(run_asr_logic)
+            yield f"data: {json.dumps({'step': 2, 'msg': f'获取到 {len(lines)} 条文本内容'})}\n\n"
+
+            # 总结
+            yield f"data: {json.dumps({'step': 3, 'msg': '正在生成结构化总结...'})}\n\n"
+            plain_text = transcript_lines_to_text(lines)
+            timestamped_text = transcript_lines_to_timestamped_text(lines)
+            
+            # 估算时长
+            duration = max([l.end for l in lines]) if lines else 0
+            info.duration = int(duration)
+            
+            if config.use_llm and config.api_key.strip():
+                summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
+                mode = "llm"
+            else:
+                summary = await run_in_threadpool(summarize_locally, info, lines)
+                mode = "local"
+            yield f"data: {json.dumps({'step': 4, 'msg': '摘要生成完成'})}\n\n"
+
+            payload = {
+                "video": {
+                    **asdict(info),
+                    "id": entry_id,
+                    "platform": "local",
+                    "source_url": file.filename,
+                    "embed_url": "",
+                    "source": "asr",
+                },
+                "transcript": {
+                    "plain_text": plain_text,
+                    "timestamped_text": timestamped_text,
+                    "line_count": len(lines),
+                    "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
+                },
+                "summary": {**summary, "mode": mode},
+            }
+            save_analysis(payload)
+            yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
+
+        except Exception as e:
+            yield f"data: {json.dumps({'error': f'本地解析错误: {str(e)}'})}\n\n"
+        finally:
+            if temp_file_path and temp_file_path.exists():
+                try:
+                    temp_file_path.unlink()
+                except Exception:
+                    pass
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @app.get("/api/analyses")
