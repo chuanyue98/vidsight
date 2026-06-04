@@ -717,7 +717,85 @@ input, textarea { font-family: inherit; }
 }
 .vs-recent-card .rm { font-family: var(--font-mono); font-size: 9.5px; color: var(--fg-subtle); }
 
-/* ── Processing ────────────────────────────────────────────────────── */
+/* --- Library Enhancements --- */
+.lib-checkbox-wrapper {
+    transition: opacity 0.2s, transform 0.2s;
+    background: rgba(0,0,0,0.4);
+    backdrop-filter: blur(4px);
+    border-radius: 4px;
+    padding: 2px;
+}
+.vs-recent-card .lib-item-check {
+    accent-color: var(--accent);
+}
+.vs-btn.danger {
+    background: var(--err);
+    color: white;
+    border: none;
+}
+.vs-btn.danger:hover {
+    background: #c0392b;
+}
+.vs-btn.danger.ghost {
+    background: transparent;
+    border: 1px solid var(--err);
+    color: var(--err);
+}
+.vs-btn.danger.ghost:hover {
+    background: rgba(219, 122, 106, 0.1);
+}
+#lib-empty {
+    animation: fadeIn 0.4s ease-out;
+}
+@keyframes fadeIn {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.vs-recent-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 16px;
+}
+
+.lib-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 24px;
+}
+
+.lib-filters {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 20px;
+    align-items: center;
+    background: var(--ink-2);
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+}
+
+.lib-search-wrapper {
+    flex: 1;
+    position: relative;
+}
+
+.lib-search-icon {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--fg-subtle);
+    font-size: 18px;
+}
+
+.lib-select {
+    width: 120px;
+    padding: 10px;
+}
+
+/* --- Processing ────────────────────────────────────────────────────── */
 .vs-proc {
   flex: 1; min-width: 0;
   background: var(--ink-1);

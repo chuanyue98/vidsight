@@ -8,12 +8,22 @@ let procStartTime = 0;
 let procInterval = null;
 let readingParagraphs = []; // Cached references for performance
 let autoScrollEnabled = true;
+let isBatchMode = false;
+let selectedIds = new Set();
 
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr", "allow_archive"];
 
 // --- Formatting & Helpers ---
 const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+
+const debounce = (fn, delay) => {
+    let timeout;
+    return (...args) => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => fn(...args), delay);
+    };
+};
 
 const formatDuration = (s) => {
   if (!s) return "0:00";
@@ -37,11 +47,12 @@ function notify(msg, type = "info") {
 // --- View Management ---
 const showScreen = (name) => {
   console.log("[View] Switching to:", name);
-  ['home', 'processing', 'workbench'].forEach(s => {
+  ['home', 'processing', 'workbench', 'library'].forEach(s => {
     const el = $(`screen-${s}`);
     if (el) el.classList.toggle('hidden', s !== name);
   });
   if (name === 'home') loadLibrary();
+  if (name === 'library') loadLibraryFull();
 };
 
 const toggleSettings = (show) => {
@@ -417,7 +428,9 @@ function renderWorkbench(data, procTime = "0.0") {
       console.log("[Archive] Loading local video:", videoFile.path);
       player.style.display = "none";
       localPlayerContainer.style.display = "block";
-      localPlayerContainer.innerHTML = `<video id="local-video" controls src="${videoFile.path}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
+      // Use escapeHtml for the path just in case
+      const safePath = escapeHtml(videoFile.path);
+      localPlayerContainer.innerHTML = `<video id="local-video" controls src="${safePath}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
       const lv = $("local-video");
       lv.ontimeupdate = () => updateProgress(lv.currentTime);
   } else {
@@ -468,7 +481,7 @@ function createLocalPlayerContainer() {
 function renderImages(images) {
     const container = $("wb-images-container") || createImagesContainer();
     container.style.display = "flex";
-    container.innerHTML = images.map(src => `<img src="${src}" class="vs-archive-img" />`).join("");
+    container.innerHTML = images.map(src => `<img src="${escapeHtml(src)}" class="vs-archive-img" />`).join("");
 }
 
 function createImagesContainer() {
@@ -548,8 +561,11 @@ function renderSummaryView(summary, video, procTime, transcript) {
 
   const thoughtList = $("wb-thoughts-list");
   if (thoughtList) {
-    const thoughts = summary.thoughts || [{q: "这个视频的核心观点是什么？", a: "视频主要探讨了..."}];
-    thoughtList.innerHTML = thoughts.map(t => `<div class="vs-qa"><div class="q">${escapeHtml(t.q)}</div><div class="a">${escapeHtml(t.a)}</div></div>`).join("");
+    const thoughts = summary.action_items || summary.thoughts || [];
+    thoughtList.innerHTML = thoughts.map(t => {
+        if (typeof t === 'string') return `<div class="vs-hl" style="background:var(--ink-2); border-color:var(--line);"><span class="n" style="background:var(--accent-lo); color:white;">●</span><span class="txt">${escapeHtml(t)}</span></div>`;
+        return `<div class="vs-qa"><div class="q">${escapeHtml(t.q || "")}</div><div class="a">${escapeHtml(t.a || "")}</div></div>`;
+    }).join("");
   }
 }
 
@@ -609,9 +625,155 @@ async function viewDetail(id) {
         const data = await res.json();
         renderWorkbench(data);
         showScreen('workbench');
-    } catch(e) { 
+    } catch(e) {
         console.error("View detail failed:", e);
         notify("无法加载记录: " + e.message, "error");
+    }
+}
+
+// --- Library Management ---
+async function loadLibraryFull() {
+    const q = $("lib-search-input").value;
+    const platform = $("lib-filter-platform").value;
+    const date = $("lib-filter-date").value;
+
+    const params = new URLSearchParams();
+    if (q) params.append("q", q);
+    if (platform) params.append("source", platform);
+    if (date) params.append("date_range", date);
+    params.append("limit", 100);
+
+    try {
+        const res = await fetch(`/api/analyses?${params.toString()}`);
+        if (!res.ok) throw new Error("加载失败");
+        const data = await res.json();
+        renderLibraryGrid(data.items);
+    } catch(e) {
+        console.error("Load library full failed:", e);
+        notify("无法加载内容库", "error");
+    }
+}
+
+function renderLibraryGrid(items) {
+    const grid = $("lib-grid");
+    const empty = $("lib-empty");
+    if (!grid) return;
+
+    grid.innerHTML = "";
+    if (!items || items.length === 0) {
+        empty.classList.remove("hidden");
+        return;
+    }
+    empty.classList.add("hidden");
+
+    items.forEach(item => {
+        if (!item) return;
+        const card = document.createElement("div");
+        card.className = "vs-recent-card";
+        card.style.cursor = "pointer";
+        card.style.position = "relative";
+
+        const isSelected = selectedIds.has(item.id);
+        const picUrl = item.pic ? escapeHtml(item.pic) : null;
+        const sourceLabel = escapeHtml(item.source ? item.source.charAt(0).toUpperCase() : "?");
+        const ownerLabel = escapeHtml(item.owner || item.source || "Unknown");
+
+        card.innerHTML = `
+            <div class="thumb">
+                ${picUrl ? `<img src="${picUrl}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${sourceLabel}</div>`}
+                <span class="pill">${formatDuration(item.duration)}</span>
+                <div class="lib-checkbox-wrapper ${isBatchMode ? '' : 'hidden'}" style="position:absolute; top:8px; left:8px; z-index:10;">
+                    <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
+                </div>
+            </div>
+            <div class="rt">${escapeHtml(item.title)}</div>
+            <div class="rm">${escapeHtml(formatDate(item.created_at))} · @${ownerLabel}</div>
+        `;
+
+        card.onclick = (e) => {
+            if (isBatchMode || e.target.classList.contains('lib-item-check')) {
+                toggleSelectItem(item.id);
+                return;
+            }
+            viewDetail(item.id);
+        };
+
+        grid.appendChild(card);
+    });
+}
+
+function toggleSelectItem(id) {
+    if (selectedIds.has(id)) selectedIds.delete(id);
+    else selectedIds.add(id);
+    updateSelectedCount();
+    updateBatchCheckboxes();
+}
+
+function updateBatchCheckboxes() {
+    document.querySelectorAll(".lib-item-check").forEach(cb => {
+        const id = cb.getAttribute("data-id");
+        cb.checked = selectedIds.has(id);
+    });
+}
+
+function updateSelectedCount() {
+    const count = selectedIds.size;
+    const countEl = $("lib-selected-count");
+    if (countEl) countEl.textContent = count;
+
+    const delBtn = $("btn-lib-batch-delete");
+    if (delBtn) delBtn.classList.toggle("hidden", count === 0);
+}
+
+function toggleBatchMode() {
+    isBatchMode = !isBatchMode;
+    const btn = $("btn-lib-batch-toggle");
+    if (btn) {
+        btn.classList.toggle("primary", isBatchMode);
+        btn.innerHTML = isBatchMode ? '<span class="material-symbols-outlined mi-sm">close</span> 取消选择' : '<span class="material-symbols-outlined mi-sm">checklist</span> 批量管理';
+    }
+    if (!isBatchMode) {
+        selectedIds.clear();
+        updateSelectedCount();
+    }
+    loadLibraryFull();
+}
+
+async function deleteSelected() {
+    if (selectedIds.size === 0) return;
+    if (!confirm(`确定要删除选中的 ${selectedIds.size} 项吗？此操作不可撤销。`)) return;
+    
+    try {
+        const res = await fetch("/api/analyses", {
+            method: "DELETE",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ids: Array.from(selectedIds)})
+        });
+        if (!res.ok) throw new Error(await res.text() || "删除失败");
+        
+        notify("删除成功");
+        selectedIds.clear();
+        updateSelectedCount();
+        loadLibraryFull();
+        loadLibrary(); // Update sidebar too
+    } catch(e) {
+        console.error("Delete selected failed:", e);
+        notify("删除失败: " + e.message, "error");
+    }
+}
+
+async function clearAll() {
+    if (!confirm("确定要清空所有记录吗？此操作将永久删除所有分析结果！")) return;
+    try {
+        const res = await fetch("/api/analyses/all/clear", { method: "DELETE" });
+        if (!res.ok) throw new Error(await res.text() || "清空失败");
+        
+        notify("记录已清空");
+        loadLibraryFull();
+        loadLibrary();
+    } catch(e) {
+        console.error("Clear all failed:", e);
+        notify("操作失败: " + e.message, "error");
     }
 }
 
@@ -633,11 +795,19 @@ window.addEventListener("load", () => {
   // Navigation
   if ($("btn-home-parse")) $("btn-home-parse").onclick = startParse;
   if ($("btn-sidebar-new")) $("btn-sidebar-new").onclick = () => showScreen('home');
-  if ($("btn-sidebar-lib")) $("btn-sidebar-lib").onclick = () => showScreen('home');
+  if ($("btn-sidebar-lib")) $("btn-sidebar-lib").onclick = () => showScreen('library');
   if ($("btn-brand-home")) $("btn-brand-home").onclick = () => showScreen('home');
   if ($("btn-wordmark-home")) $("btn-wordmark-home").onclick = () => showScreen('home');
   if ($("btn-proc-cancel")) $("btn-proc-cancel").onclick = () => showScreen('home');
   if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
+
+  // Library Actions
+  if ($("lib-search-input")) $("lib-search-input").oninput = debounce(loadLibraryFull, 300);
+  if ($("lib-filter-platform")) $("lib-filter-platform").onchange = loadLibraryFull;
+  if ($("lib-filter-date")) $("lib-filter-date").onchange = loadLibraryFull;
+  if ($("btn-lib-batch-toggle")) $("btn-lib-batch-toggle").onclick = toggleBatchMode;
+  if ($("btn-lib-batch-delete")) $("btn-lib-batch-delete").onclick = deleteSelected;
+  if ($("btn-lib-clear-all")) $("btn-lib-clear-all").onclick = clearAll;
 
   // Workbench Actions
   if ($("btn-wb-copy")) $("btn-wb-copy").onclick = () => {
