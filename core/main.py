@@ -520,23 +520,29 @@ def archive_content(
             results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
 
     # 2. 下载图片 (小红书/知乎 etc)
+    # image_map keeps an explicit original-URL -> local-path mapping so callers can
+    # rewrite inline references even when some downloads fail (indexes would shift).
     if images:
         results["images"] = []
+        results["image_map"] = {}
         for i, img_url in enumerate(images):
             img_ext = Path(urllib.parse.urlparse(img_url).path).suffix or ".jpg"
             img_name = f"image_{i}{img_ext}"
             img_path = archive_dir / img_name
+            local_path = f"/static/archives/{safe_id}/{img_name}"
             if not img_path.exists():
                 try:
                     headers = {"User-Agent": USER_AGENT, "Referer": url}
                     req = urllib.request.Request(img_url, headers=headers)
                     with urllib.request.urlopen(req, timeout=10) as resp:
                         img_path.write_bytes(resp.read())
-                    results["images"].append(f"/static/archives/{safe_id}/{img_name}")
+                    results["images"].append(local_path)
+                    results["image_map"][img_url] = local_path
                 except Exception as e:
                     print(f"Archiving image {img_url} failed: {e}", file=sys.stderr)
             else:
-                results["images"].append(f"/static/archives/{safe_id}/{img_name}")
+                results["images"].append(local_path)
+                results["image_map"][img_url] = local_path
 
     return results
 
