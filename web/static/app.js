@@ -25,6 +25,13 @@ const formatDate = (d) => {
     return dt.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+// --- UI Feedback ---
+function notify(msg, type = "info") {
+    console.log(`[Notify] ${type}: ${msg}`);
+    // Basic toast or alert
+    alert(msg);
+}
+
 // --- View Management ---
 const showScreen = (name) => {
   console.log("[View] Switching to:", name);
@@ -33,6 +40,11 @@ const showScreen = (name) => {
     if (el) el.classList.toggle('hidden', s !== name);
   });
   if (name === 'home') loadLibrary();
+};
+
+const toggleSettings = (show) => {
+    const el = $("settings-modal");
+    if (el) el.classList.toggle("hidden", !show);
 };
 
 // --- Data Layer ---
@@ -189,7 +201,7 @@ async function startParse() {
   } catch (e) {
     clearInterval(procInterval);
     addLog('err', `Error: ${e.message}`);
-    alert("解析失败: " + e.message);
+    notify("解析失败: " + e.message, "error");
     showScreen('home');
   }
 }
@@ -201,60 +213,75 @@ function switchWorkbenchTab(tabId) {
     console.log("[Workbench] Switch to tab:", tabId);
 }
 
-function renderWorkbench(data, procTime = "11.4") {
+function renderWorkbench(data, procTime = "0.0") {
   const { video, summary, transcript } = data;
+  if (!video || !summary) {
+      notify("数据加载异常", "error");
+      return;
+  }
   
-  if ($("wb-player")) $("wb-player").src = video.embed_url;
+  if ($("wb-player")) $("wb-player").src = video.embed_url || "about:blank";
   if ($("wb-tab-chap-count")) $("wb-tab-chap-count").textContent = summary.chapter_outline ? summary.chapter_outline.length : 0;
   if ($("wb-author")) $("wb-author").textContent = video.owner || "作者";
-  if ($("wb-author-handle")) $("wb-author-handle").textContent = `@${video.source}`;
-  if ($("wb-title")) $("wb-title").textContent = video.title;
+  if ($("wb-author-handle")) $("wb-author-handle").textContent = `@${video.source || 'unknown'}`;
+  if ($("wb-title")) $("wb-title").textContent = video.title || '未命名视频';
   if ($("wb-duration")) $("wb-duration").textContent = formatDuration(video.duration);
   
   const chapList = $("wb-chapters-list");
   if (chapList) {
     chapList.innerHTML = "";
-    (summary.chapter_outline || []).forEach(c => {
-        const div = document.createElement("div");
-        div.className = "vs-chap";
-        div.innerHTML = `
-          <span class="t">${c.timestamp || '00:00'}</span>
-          <div><div class="ti">${escapeHtml(c.title)}</div><div class="desc">${escapeHtml(c.summary || "")}</div></div>
-          <span class="dur">+</span>
-        `;
-        div.addEventListener("click", () => console.log('Jump to:', c.timestamp));
-        chapList.appendChild(div);
-    });
+    const chapters = summary.chapter_outline || [];
+    if (chapters.length === 0) {
+        chapList.innerHTML = '<div style="padding:10px; color:var(--fg-subtle); font-style:italic;">无章节信息</div>';
+    } else {
+        chapters.forEach(c => {
+            const div = document.createElement("div");
+            div.className = "vs-chap";
+            div.innerHTML = `
+              <span class="t">${c.timestamp || '00:00'}</span>
+              <div><div class="ti">${escapeHtml(c.title)}</div><div class="desc">${escapeHtml(c.summary || "")}</div></div>
+              <span class="dur">+</span>
+            `;
+            div.addEventListener("click", () => console.log('Jump to:', c.timestamp));
+            chapList.appendChild(div);
+        });
+    }
   }
 
-  if ($("wb-parsed-at")) $("wb-parsed-at").textContent = formatDate(summary.created_at);
+  if ($("wb-parsed-at")) $("wb-parsed-at").textContent = formatDate(summary.created_at || new Date());
   if ($("wb-proc-time")) $("wb-proc-time").textContent = procTime;
-  if ($("wb-tokens")) $("wb-tokens").textContent = (transcript.line_count * 12).toLocaleString();
+  if ($("wb-tokens")) $("wb-tokens").textContent = transcript ? (transcript.line_count * 12).toLocaleString() : "--";
   
   if ($("wb-stat-duration")) $("wb-stat-duration").textContent = formatDuration(video.duration);
   if ($("wb-stat-chap")) $("wb-stat-chap").innerHTML = `${summary.chapter_outline ? summary.chapter_outline.length : 0}<span class="u">段</span>`;
   if ($("wb-stat-hl")) $("wb-stat-hl").innerHTML = `${summary.key_points ? summary.key_points.length : 0}<span class="u">条</span>`;
 
-  if ($("wb-overview")) $("wb-overview").textContent = summary.overview;
+  if ($("wb-overview")) $("wb-overview").textContent = summary.overview || "无摘要内容";
   
   const hlList = $("wb-highlights-list");
   if (hlList) {
     hlList.innerHTML = "";
-    (summary.key_points || []).forEach((p, i) => {
-        const div = document.createElement("div");
-        div.className = "vs-hl";
-        div.innerHTML = `
-          <span class="idx">${String(i+1).padStart(2, '0')}</span>
-          <div class="body">${escapeHtml(p)}</div>
-        `;
-        hlList.appendChild(div);
-    });
+    const highlights = summary.key_points || [];
+    if (highlights.length === 0) {
+        hlList.innerHTML = '<div style="padding:10px; color:var(--fg-subtle); font-style:italic;">无亮点信息</div>';
+    } else {
+        highlights.forEach((p, i) => {
+            const div = document.createElement("div");
+            div.className = "vs-hl";
+            div.innerHTML = `
+              <span class="idx">${String(i+1).padStart(2, '0')}</span>
+              <div class="body">${escapeHtml(p)}</div>
+            `;
+            hlList.appendChild(div);
+        });
+    }
   }
   if ($("wb-hl-count")) $("wb-hl-count").textContent = summary.key_points ? summary.key_points.length : 0;
 
   const tagsList = $("wb-tags-list");
   if (tagsList) {
-    tagsList.innerHTML = (summary.keywords || []).map(k => `<span class="vs-tag-inline"><span class="hash">#</span>${escapeHtml(k)}</span>`).join("");
+    const keywords = summary.keywords || [];
+    tagsList.innerHTML = keywords.length ? keywords.map(k => `<span class="vs-tag-inline"><span class="hash">#</span>${escapeHtml(k)}</span>`).join("") : "";
   }
 
   const thoughtList = $("wb-thoughts-list");
@@ -266,11 +293,29 @@ function renderWorkbench(data, procTime = "11.4") {
 
 async function viewDetail(id) {
     try {
+        console.log("[Data] Fetching detail for:", id);
         const res = await fetch(`/api/analyses/${id}`);
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || "数据获取失败");
+        }
         const data = await res.json();
         renderWorkbench(data);
         showScreen('workbench');
-    } catch(e) { console.error(e); }
+    } catch(e) { 
+        console.error("View detail failed:", e);
+        notify("无法加载记录: " + e.message, "error");
+    }
+}
+
+async function copyToClipboard(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        notify("已复制到剪贴板");
+    } catch (err) {
+        console.error('Failed to copy: ', err);
+        notify("复制失败，请手动选择文字复制", "error");
+    }
 }
 
 // --- Init ---
@@ -278,27 +323,34 @@ window.addEventListener("load", () => {
   console.log("[App] Load Complete");
   loadLibrary();
   
-  const btnHomeParse = $("btn-home-parse");
-  if (btnHomeParse) btnHomeParse.onclick = startParse;
-  
-  const btnSidebarNew = $("btn-sidebar-new");
-  if (btnSidebarNew) btnSidebarNew.onclick = () => showScreen('home');
-  
-  const btnBrandHome = $("btn-brand-home");
-  if (btnBrandHome) btnBrandHome.onclick = () => showScreen('home');
-  
-  const btnWordmarkHome = $("btn-wordmark-home");
-  if (btnWordmarkHome) btnWordmarkHome.onclick = () => showScreen('home');
-  
-  const btnProcCancel = $("btn-proc-cancel");
-  if (btnProcCancel) btnProcCancel.onclick = () => showScreen('home');
+  // Navigation
+  if ($("btn-home-parse")) $("btn-home-parse").onclick = startParse;
+  if ($("btn-sidebar-new")) $("btn-sidebar-new").onclick = () => showScreen('home');
+  if ($("btn-sidebar-lib")) $("btn-sidebar-lib").onclick = () => showScreen('home');
+  if ($("btn-brand-home")) $("btn-brand-home").onclick = () => showScreen('home');
+  if ($("btn-wordmark-home")) $("btn-wordmark-home").onclick = () => showScreen('home');
+  if ($("btn-proc-cancel")) $("btn-proc-cancel").onclick = () => showScreen('home');
+  if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
 
-  const btnWbCopy = $("btn-wb-copy");
-  if (btnWbCopy) btnWbCopy.onclick = () => alert("已复制到剪贴板");
+  // Workbench Actions
+  if ($("btn-wb-copy")) $("btn-wb-copy").onclick = () => {
+      const overview = $("wb-overview").textContent;
+      copyToClipboard(overview);
+  };
 
-  const btnChatClose = $("btn-chat-close");
-  if (btnChatClose) btnChatClose.onclick = () => $("chat-drawer").style.display = 'none';
+  // Settings Modal
+  if ($("btn-sidebar-settings")) $("btn-sidebar-settings").onclick = () => toggleSettings(true);
+  if ($("btn-settings-close")) $("btn-settings-close").onclick = () => toggleSettings(false);
+  if ($("btn-settings-save")) $("btn-settings-save").onclick = () => {
+      CONFIG_KEYS.forEach(k => {
+          const el = $(k);
+          if (el) localStorage.setItem(k, el.type === 'checkbox' ? el.checked : el.value);
+      });
+      toggleSettings(false);
+      notify("配置已保存");
+  };
 
+  // Source Chips
   document.querySelectorAll(".vs-srcchip").forEach(chip => {
     chip.onclick = () => {
         const url = chip.getAttribute("data-url");
@@ -306,8 +358,18 @@ window.addEventListener("load", () => {
     };
   });
 
+  // Workbench Tabs
   document.querySelectorAll("#workbench-tabs .vs-tab").forEach(tab => {
     tab.onclick = () => switchWorkbenchTab(tab.getAttribute("data-tab"));
+  });
+
+  // Settings Sync on load
+  CONFIG_KEYS.forEach(k => {
+    const el = $(k);
+    if (el) {
+        if (el.type === 'checkbox') el.checked = localStorage.getItem(k) !== 'false';
+        else el.value = localStorage.getItem(k) || el.value;
+    }
   });
 
   const urlInput = $("home-url-input");
@@ -319,3 +381,8 @@ window.addEventListener("load", () => {
 
   showScreen('home');
 });
+
+// Global exports
+window.viewDetail = viewDetail;
+window.showScreen = showScreen;
+window.startParse = startParse;
