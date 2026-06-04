@@ -7,6 +7,7 @@ import re
 import sqlite3
 import shutil
 import tempfile
+from datetime import datetime
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -465,24 +466,27 @@ async def analyze_local(
         try:
             yield f"data: {json.dumps({'step': 0, 'msg': f'正在上传文件: {file.filename}'})}\n\n"
             
-            # 保存到临时文件
+            # 使用流式写入，防止大文件占用过多内存
             with tempfile.NamedTemporaryFile(delete=False, suffix=Path(file.filename).suffix) as tmp:
-                content = await file.read()
-                tmp.write(content)
                 temp_file_path = Path(tmp.name)
+                # 使用 run_in_threadpool 运行同步的 shutil 拷贝
+                await run_in_threadpool(shutil.copyfileobj, file.file, tmp)
             
             yield f"data: {json.dumps({'step': 1, 'msg': '上传完成，启动本地 ASR 转写...'})}\n\n"
             
+            # 构建唯一的本地 ID
+            file_hash = temp_file_path.stem.split('_')[-1] # NamedTemporaryFile usually has random suffix
+            entry_id = f"local_{file_hash}"
+
             # 构建本地视频信息
             info = ContentInfo(
                 title=file.filename,
                 owner="本地上传",
-                description=f"本地文件: {file.filename}",
+                description=f"上传时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                 pic=None,
                 duration=None,
-                external_id=f"local_{temp_file_path.stem}"
+                external_id=entry_id
             )
-            entry_id = info.external_id
 
             # 启动转写
             def run_asr_logic():
