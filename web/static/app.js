@@ -1,7 +1,7 @@
-// --- Vidsight App JS V2 ---
+// --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
 
-// --- State ---
+// --- Global State ---
 let libraryItems = [];
 let libraryTotal = 0;
 let procStartTime = 0;
@@ -10,15 +10,22 @@ let procInterval = null;
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr"];
 
-// --- Helpers ---
+// --- Formatting & Helpers ---
 const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+
 const formatDuration = (s) => {
   if (!s) return "0:00";
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
 };
 
-// --- View Mgmt ---
+const formatDate = (d) => {
+    const dt = new Date(d);
+    if (isNaN(dt.getTime())) return d;
+    return dt.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+// --- View Management ---
 const showScreen = (name) => {
   console.log("[View] Switching to:", name);
   ['home', 'processing', 'workbench'].forEach(s => {
@@ -28,7 +35,7 @@ const showScreen = (name) => {
   if (name === 'home') loadLibrary();
 };
 
-// --- Data ---
+// --- Data Layer ---
 async function loadLibrary() {
   try {
     const response = await fetch(`/api/analyses?limit=20`);
@@ -42,37 +49,85 @@ async function loadLibrary() {
     
     const list = $("history-list");
     if (list) {
-        list.innerHTML = libraryItems.slice(0, 15).map(item => `
-          <div class="vs-history-item" onclick="viewDetail('${item.id}')">
-            <div class="thumb">
-                <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">${item.source.charAt(0).toUpperCase()}</div>
+        list.innerHTML = "";
+        libraryItems.slice(0, 15).forEach(item => {
+            const div = document.createElement("div");
+            div.className = "vs-history-item";
+            const plat = item.source === "bilibili" ? "B" : (item.source === "douyin" ? "D" : "V");
+            div.innerHTML = `
+              <div class="thumb">
+                <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">${plat}</div>
                 ${item.duration ? `<span class="pill">${formatDuration(item.duration)}</span>` : ""}
-            </div>
-            <div style="flex:1; min-width:0;">
+              </div>
+              <div style="flex:1; min-width:0;">
                 <div class="ti">${escapeHtml(item.title)}</div>
                 <div class="meta">${new Date(item.created_at).toLocaleDateString('zh-CN', {month:'numeric', day:'numeric'})}</div>
-            </div>
-          </div>
-        `).join("");
+              </div>
+            `;
+            div.addEventListener("click", () => viewDetail(item.id));
+            list.appendChild(div);
+        });
     }
 
     const grid = $("recent-grid");
     if (grid) {
-        grid.innerHTML = libraryItems.slice(0, 3).map(item => `
-          <button class="vs-recent-card" onclick="viewDetail('${item.id}')">
-            <div class="thumb">
+        grid.innerHTML = "";
+        libraryItems.slice(0, 3).forEach(item => {
+            const btn = document.createElement("button");
+            btn.className = "vs-recent-card";
+            btn.innerHTML = `
+              <div class="thumb">
                 ${item.pic ? `<img src="${item.pic}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${item.source.charAt(0).toUpperCase()}</div>`}
                 <span class="pill">${formatDuration(item.duration)}</span>
-            </div>
-            <div class="rt">${escapeHtml(item.title)}</div>
-            <div class="rm">${new Date(item.created_at).toLocaleDateString()} · 已总结</div>
-          </button>
-        `).join("");
+              </div>
+              <div class="rt">${escapeHtml(item.title)}</div>
+              <div class="rm">${new Date(item.created_at).toLocaleDateString()} · 已总结</div>
+            `;
+            btn.addEventListener("click", () => viewDetail(item.id));
+            grid.appendChild(btn);
+        });
     }
   } catch (e) { console.error("Library sync failed", e); }
 }
 
-// --- Parse ---
+// --- Analysis Workflow ---
+function addLog(k, s) {
+  const logBox = $("proc-log");
+  if (!logBox) return;
+  const div = document.createElement("div");
+  div.innerHTML = `<span class="${k}">${s}</span>`;
+  logBox.appendChild(div);
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+const STEPS = [
+    { label: '拉取视频信息' },
+    { label: '下载字幕轨' },
+    { label: '分段与章节' },
+    { label: '生成总结' },
+    { label: '提取亮点' }
+];
+
+function renderSteps(activeIdx, doneCount) {
+  const container = $("proc-stepper");
+  if (!container) return;
+  container.innerHTML = STEPS.map((st, i) => {
+    const state = i < doneCount ? 'done' : (i === activeIdx ? 'active' : 'pending');
+    return `
+      <div class="vs-step ${state}">
+        <span class="${state === 'active' ? 'vs-spin' : 'chk'}">
+            ${state === 'done' ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>' : ''}
+        </span>
+        <div>
+            <div class="lbl">${st.label}</div>
+            <div class="dt">${i < doneCount ? '已完成' : (i === activeIdx ? '处理中...' : '等待中')}</div>
+        </div>
+        <span class="tm">${i < doneCount ? '✓' : ''}</span>
+      </div>
+    `;
+  }).join("");
+}
+
 async function startParse() {
   const input = $("home-url-input");
   const url = input ? input.value.trim() : "";
@@ -80,7 +135,8 @@ async function startParse() {
   
   showScreen('processing');
   const logBox = $("proc-log");
-  if (logBox) logBox.innerHTML = `<span class="pl">$ vidsight parse ${url}</span><br>`;
+  if (logBox) logBox.innerHTML = "";
+  addLog('pl', `$ vidsight parse ${url}`);
   
   procStartTime = Date.now();
   if (procInterval) clearInterval(procInterval);
@@ -89,6 +145,10 @@ async function startParse() {
     const el = $("proc-elapsed");
     if (el) el.textContent = elapsed;
   }, 100);
+  
+  renderSteps(0, 0);
+  const pb = $("proc-progress-bar");
+  if (pb) pb.style.width = "5%";
   
   const payload = {
     url,
@@ -103,6 +163,7 @@ async function startParse() {
   };
 
   try {
+    addLog('ar', '→ resolving source...');
     const res = await fetch("/api/analyze", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
@@ -111,27 +172,96 @@ async function startParse() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "API Error");
     
+    const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
     clearInterval(procInterval);
+    
+    addLog('ok', `✓ analysis complete in ${finalDuration}s`);
+    renderSteps(-1, 5);
+    if (pb) pb.style.width = "100%";
+    
     const doneBtn = $("proc-done-btn");
     if (doneBtn) {
         doneBtn.disabled = false; doneBtn.style.opacity = "1";
         const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "查看结果";
         const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
-        doneBtn.onclick = () => { renderWorkbench(data); showScreen('workbench'); };
+        doneBtn.onclick = () => { renderWorkbench(data, finalDuration); showScreen('workbench'); };
     }
   } catch (e) {
     clearInterval(procInterval);
+    addLog('err', `Error: ${e.message}`);
     alert("解析失败: " + e.message);
     showScreen('home');
   }
 }
 
-function renderWorkbench(data) {
-    const { video, summary } = data;
-    if ($("wb-player")) $("wb-player").src = video.embed_url;
-    if ($("wb-title")) $("wb-title").textContent = video.title;
-    if ($("wb-overview")) $("wb-overview").textContent = summary.overview;
-    // ... Simplified for core fix ...
+// --- Workbench Rendering ---
+function switchWorkbenchTab(tabId) {
+    const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
+    tabs.forEach(t => t.classList.toggle("active", t.getAttribute("data-tab") === tabId));
+    console.log("[Workbench] Switch to tab:", tabId);
+}
+
+function renderWorkbench(data, procTime = "11.4") {
+  const { video, summary, transcript } = data;
+  
+  if ($("wb-player")) $("wb-player").src = video.embed_url;
+  if ($("wb-tab-chap-count")) $("wb-tab-chap-count").textContent = summary.chapter_outline ? summary.chapter_outline.length : 0;
+  if ($("wb-author")) $("wb-author").textContent = video.owner || "作者";
+  if ($("wb-author-handle")) $("wb-author-handle").textContent = `@${video.source}`;
+  if ($("wb-title")) $("wb-title").textContent = video.title;
+  if ($("wb-duration")) $("wb-duration").textContent = formatDuration(video.duration);
+  
+  const chapList = $("wb-chapters-list");
+  if (chapList) {
+    chapList.innerHTML = "";
+    (summary.chapter_outline || []).forEach(c => {
+        const div = document.createElement("div");
+        div.className = "vs-chap";
+        div.innerHTML = `
+          <span class="t">${c.timestamp || '00:00'}</span>
+          <div><div class="ti">${escapeHtml(c.title)}</div><div class="desc">${escapeHtml(c.summary || "")}</div></div>
+          <span class="dur">+</span>
+        `;
+        div.addEventListener("click", () => console.log('Jump to:', c.timestamp));
+        chapList.appendChild(div);
+    });
+  }
+
+  if ($("wb-parsed-at")) $("wb-parsed-at").textContent = formatDate(summary.created_at);
+  if ($("wb-proc-time")) $("wb-proc-time").textContent = procTime;
+  if ($("wb-tokens")) $("wb-tokens").textContent = (transcript.line_count * 12).toLocaleString();
+  
+  if ($("wb-stat-duration")) $("wb-stat-duration").textContent = formatDuration(video.duration);
+  if ($("wb-stat-chap")) $("wb-stat-chap").innerHTML = `${summary.chapter_outline ? summary.chapter_outline.length : 0}<span class="u">段</span>`;
+  if ($("wb-stat-hl")) $("wb-stat-hl").innerHTML = `${summary.key_points ? summary.key_points.length : 0}<span class="u">条</span>`;
+
+  if ($("wb-overview")) $("wb-overview").textContent = summary.overview;
+  
+  const hlList = $("wb-highlights-list");
+  if (hlList) {
+    hlList.innerHTML = "";
+    (summary.key_points || []).forEach((p, i) => {
+        const div = document.createElement("div");
+        div.className = "vs-hl";
+        div.innerHTML = `
+          <span class="idx">${String(i+1).padStart(2, '0')}</span>
+          <div class="body">${escapeHtml(p)}</div>
+        `;
+        hlList.appendChild(div);
+    });
+  }
+  if ($("wb-hl-count")) $("wb-hl-count").textContent = summary.key_points ? summary.key_points.length : 0;
+
+  const tagsList = $("wb-tags-list");
+  if (tagsList) {
+    tagsList.innerHTML = (summary.keywords || []).map(k => `<span class="vs-tag-inline"><span class="hash">#</span>${escapeHtml(k)}</span>`).join("");
+  }
+
+  const thoughtList = $("wb-thoughts-list");
+  if (thoughtList) {
+    const thoughts = summary.thoughts || [{q: "这个视频的核心观点是什么？", a: "视频主要探讨了..."}];
+    thoughtList.innerHTML = thoughts.map(t => `<div class="vs-qa"><div class="q">${escapeHtml(t.q)}</div><div class="a">${escapeHtml(t.a)}</div></div>`).join("");
+  }
 }
 
 async function viewDetail(id) {
@@ -144,32 +274,48 @@ async function viewDetail(id) {
 }
 
 // --- Init ---
-try {
-    window.addEventListener("load", () => {
-      console.log("[App] Load Complete");
-      loadLibrary();
-      
-      const btnHomeParse = $("btn-home-parse");
-      if (btnHomeParse) btnHomeParse.onclick = startParse;
-      
-      const btnSidebarNew = $("btn-sidebar-new");
-      if (btnSidebarNew) btnSidebarNew.onclick = () => showScreen('home');
-      
-      const btnBrandHome = $("btn-brand-home");
-      if (btnBrandHome) btnBrandHome.onclick = () => showScreen('home');
+window.addEventListener("load", () => {
+  console.log("[App] Load Complete");
+  loadLibrary();
+  
+  const btnHomeParse = $("btn-home-parse");
+  if (btnHomeParse) btnHomeParse.onclick = startParse;
+  
+  const btnSidebarNew = $("btn-sidebar-new");
+  if (btnSidebarNew) btnSidebarNew.onclick = () => showScreen('home');
+  
+  const btnBrandHome = $("btn-brand-home");
+  if (btnBrandHome) btnBrandHome.onclick = () => showScreen('home');
+  
+  const btnWordmarkHome = $("btn-wordmark-home");
+  if (btnWordmarkHome) btnWordmarkHome.onclick = () => showScreen('home');
+  
+  const btnProcCancel = $("btn-proc-cancel");
+  if (btnProcCancel) btnProcCancel.onclick = () => showScreen('home');
 
-      document.querySelectorAll(".vs-srcchip").forEach(chip => {
-        chip.onclick = () => {
-            const url = chip.getAttribute("data-url");
-            if ($("home-url-input")) $("home-url-input").value = url;
-        };
-      });
+  const btnWbCopy = $("btn-wb-copy");
+  if (btnWbCopy) btnWbCopy.onclick = () => alert("已复制到剪贴板");
 
-      showScreen('home');
-    });
-} catch(e) { console.error("Critical Init Error", e); }
+  const btnChatClose = $("btn-chat-close");
+  if (btnChatClose) btnChatClose.onclick = () => $("chat-drawer").style.display = 'none';
 
-// Global exports
-window.viewDetail = viewDetail;
-window.showScreen = showScreen;
-window.startParse = startParse;
+  document.querySelectorAll(".vs-srcchip").forEach(chip => {
+    chip.onclick = () => {
+        const url = chip.getAttribute("data-url");
+        if ($("home-url-input")) $("home-url-input").value = url;
+    };
+  });
+
+  document.querySelectorAll("#workbench-tabs .vs-tab").forEach(tab => {
+    tab.onclick = () => switchWorkbenchTab(tab.getAttribute("data-tab"));
+  });
+
+  const urlInput = $("home-url-input");
+  if (urlInput) {
+    urlInput.onfocus = () => $("home-url-box").classList.add("focus");
+    urlInput.onblur = () => $("home-url-box").classList.remove("focus");
+    urlInput.onkeydown = (e) => { if(e.key === 'Enter') startParse(); };
+  }
+
+  showScreen('home');
+});

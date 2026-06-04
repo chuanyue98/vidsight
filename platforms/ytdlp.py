@@ -21,9 +21,11 @@ def extract(url: str) -> ContentItem:
         "--skip-download",
         "--no-playlist",
         "--user-agent", user_agent,
-        "--add-header", "Referer:https://www.bilibili.com/",
-        url,
     ]
+    if "bilibili.com" in url or "b23.tv" in url:
+        command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+    
+    command.append(url)
     try:
         result = subprocess.run(
             command,

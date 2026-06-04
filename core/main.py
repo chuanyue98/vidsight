@@ -387,13 +387,17 @@ def download_audio(url: str, work_dir: Path) -> Path:
         *yt_dlp_command(),
         "--no-playlist",
         "--user-agent", USER_AGENT,
-        "--add-header", "Referer:https://www.bilibili.com/",
+    ]
+    if "bilibili.com" in url or "b23.tv" in url:
+        command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+    
+    command.extend([
         "-f",
         "bestaudio/best",
         "-o",
         output_template,
         url,
-    ]
+    ])
     run_command(command, "下载音频失败")
 
     candidates = [
