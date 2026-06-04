@@ -50,8 +50,6 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
 PROJECT_ROOT = PACKAGE_DIR.parent
 ARCHIVE_DIR = STATIC_DIR / "archives"
-CACHE_DIR = PROJECT_ROOT / ".cache"
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
@@ -276,22 +274,37 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                 # ASR 耗时较长，必须在线程池运行
                 async def run_asr_logic():
                     nonlocal cached_video_path
-                    # 总是使用 CACHE_DIR 来缓存大文件，除非用户指定了 work_dir
-                    actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else CACHE_DIR / f"asr_{entry_id}"
-                    actual_work_dir.mkdir(parents=True, exist_ok=True)
                     
-                    # 优化：如果我们也要归档，或者为了 ASR，我们直接下载最佳质量
-                    # 如果已经有下载好的，可以跳过（简单实现：每次请求还是下载，但同一次处理中 ASR 和 Archive 共用）
-                    v_path, a_path = await run_in_threadpool(download_video_and_audio, transcribe_url, actual_work_dir)
-                    cached_video_path = str(v_path)
+                    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+                    archived_video = ARCHIVE_DIR / safe_id / "video.mp4"
                     
-                    return await run_in_threadpool(
-                        transcribe_audio, 
-                        a_path, 
-                        actual_work_dir, 
-                        config.asr_model, 
-                        config.asr_language
-                    )
+                    # 终极优化：如果本地归档库里已经有这个视频了，直接拿来做 ASR，彻底免下载！
+                    if archived_video.exists() and archived_video.is_file():
+                        yield_msg = "检测到本地已有归档视频，直接提取音频转写..." # Not yielded here, but logic skips download
+                        with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                            return await run_in_threadpool(
+                                transcribe_local_file,
+                                archived_video,
+                                Path(temp_dir),
+                                config.asr_model,
+                                config.asr_language
+                            )
+                    
+                    # 否则，下载到临时目录
+                    actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else None
+                    
+                    def do_download_and_transcribe(work_path: Path):
+                        nonlocal cached_video_path
+                        v_path, a_path = download_video_and_audio(transcribe_url, work_path)
+                        cached_video_path = str(v_path)
+                        return transcribe_audio(a_path, work_path, config.asr_model, config.asr_language)
+
+                    if actual_work_dir:
+                        actual_work_dir.mkdir(parents=True, exist_ok=True)
+                        return await run_in_threadpool(do_download_and_transcribe, actual_work_dir)
+                    else:
+                        with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                            return await run_in_threadpool(do_download_and_transcribe, Path(temp_dir))
                 
                 lines = await run_asr_logic()
                 source = "asr"
