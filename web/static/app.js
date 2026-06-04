@@ -476,15 +476,23 @@ function renderReadingMode(transcript) {
     // so images stay next to the text they belong with.
     const blocks = transcript.blocks || [];
     if (blocks.length > 0) {
-        blocks.forEach(b => {
-            if (!b || !b.type) return;
-            let el;
+        for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i];
+            if (!b || !b.type) continue;
             if (b.type === "image") {
-                el = document.createElement("img");
-                el.src = b.src;
-                el.loading = "lazy";
-                el.style.cssText = "max-width:100%; border-radius:8px; margin:14px 0; display:block;";
-            } else if (b.type === "heading") {
+                // Group consecutive images into one swipeable carousel (small-image
+                // notes like 小红书 show a photo deck you flip left/right, not a stack).
+                const srcs = [];
+                while (i < blocks.length && blocks[i] && blocks[i].type === "image") {
+                    if (blocks[i].src) srcs.push(blocks[i].src);
+                    i++;
+                }
+                i--;
+                if (srcs.length > 0) container.appendChild(createCarousel(srcs));
+                continue;
+            }
+            let el;
+            if (b.type === "heading") {
                 const level = Math.min(Math.max(b.level || 2, 1), 4);
                 el = document.createElement("h" + level);
                 el.textContent = b.text;
@@ -495,7 +503,7 @@ function renderReadingMode(transcript) {
                 el.style.cssText = "color:var(--fg-2); line-height:1.8; margin:0 0 14px;";
             }
             container.appendChild(el);
-        });
+        }
         return;
     }
 
@@ -540,6 +548,74 @@ function renderReadingMode(transcript) {
     });
 }
 
+// Build a single-image-at-a-time carousel with left/right navigation, matching
+// the native photo-deck feel of 小红书 / image-text notes.
+function createCarousel(srcs) {
+    const wrap = document.createElement("div");
+    if (srcs.length === 1) {
+        const img = document.createElement("img");
+        img.src = srcs[0];
+        img.loading = "lazy";
+        img.style.cssText = "max-width:100%; border-radius:8px; margin:14px 0; display:block;";
+        wrap.appendChild(img);
+        return wrap;
+    }
+
+    wrap.style.cssText = "position:relative; margin:14px 0; border-radius:8px; overflow:hidden; background:var(--bg-2, #1a1a1a);";
+
+    const track = document.createElement("div");
+    track.style.cssText = "display:flex; transition:transform .25s ease;";
+    srcs.forEach(src => {
+        const slide = document.createElement("div");
+        slide.style.cssText = "flex:0 0 100%; display:flex; align-items:center; justify-content:center;";
+        const img = document.createElement("img");
+        img.src = src;
+        img.loading = "lazy";
+        img.style.cssText = "max-width:100%; max-height:70vh; display:block; object-fit:contain;";
+        slide.appendChild(img);
+        track.appendChild(slide);
+    });
+    wrap.appendChild(track);
+
+    let idx = 0;
+    const counter = document.createElement("div");
+    counter.style.cssText = "position:absolute; top:10px; right:12px; padding:2px 9px; border-radius:11px; background:rgba(0,0,0,.55); color:#fff; font-size:12px; pointer-events:none;";
+
+    const dots = document.createElement("div");
+    dots.style.cssText = "position:absolute; bottom:10px; left:0; right:0; display:flex; gap:6px; justify-content:center; pointer-events:none;";
+    const dotEls = srcs.map(() => {
+        const d = document.createElement("span");
+        d.style.cssText = "width:6px; height:6px; border-radius:50%; background:rgba(255,255,255,.45); transition:background .2s;";
+        dots.appendChild(d);
+        return d;
+    });
+
+    function update() {
+        track.style.transform = `translateX(-${idx * 100}%)`;
+        counter.textContent = `${idx + 1} / ${srcs.length}`;
+        dotEls.forEach((d, i) => d.style.background = i === idx ? "#fff" : "rgba(255,255,255,.45)");
+    }
+
+    function makeArrow(side) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = side === "prev" ? "‹" : "›";
+        btn.style.cssText = `position:absolute; top:50%; ${side === "prev" ? "left" : "right"}:8px; transform:translateY(-50%); width:34px; height:34px; border:none; border-radius:50%; background:rgba(0,0,0,.45); color:#fff; font-size:22px; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center;`;
+        btn.onclick = () => {
+            idx = (idx + (side === "prev" ? -1 : 1) + srcs.length) % srcs.length;
+            update();
+        };
+        return btn;
+    }
+
+    wrap.appendChild(makeArrow("prev"));
+    wrap.appendChild(makeArrow("next"));
+    wrap.appendChild(counter);
+    wrap.appendChild(dots);
+    update();
+    return wrap;
+}
+
 function renderWorkbench(data, procTime = "0.0") {
   const { video, summary, transcript, archive } = data;
   if (!video || !summary) {
@@ -579,8 +655,33 @@ function renderWorkbench(data, procTime = "0.0") {
       player.style.display = "block";
       localPlayerContainer.style.display = "none";
       
-      // Handle Douyin's strict iframe anti-hotlinking
-      if (video.platform === "douyin") {
+      // 小红书 blocks iframe embedding (the page just renders an error), so never
+      // use the iframe. With a direct mp4 we play it in a <video> tag; otherwise
+      // (e.g. an old library record whose signed URL has expired) show a hint.
+      if (video.platform === "xiaohongshu") {
+          player.style.display = "none";
+          localPlayerContainer.style.display = "block";
+          if (video.media_url) {
+              // Reset any leftover styles from the douyin/no-media_url branch
+              // (flex layout, background, border) so they don't pollute the player.
+              localPlayerContainer.style.cssText = "display:block; width:100%; height:100%;";
+              const safeSrc = escapeHtml(video.media_url);
+              localPlayerContainer.innerHTML = `<video id="local-video" controls src="${safeSrc}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
+              const lv = $("local-video");
+              if (lv) lv.ontimeupdate = () => updateProgress(lv.currentTime);
+          } else {
+              localPlayerContainer.style.cssText = "display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;";
+              localPlayerContainer.innerHTML = `
+                <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
+                <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
+                    小红书视频链接已过期或不可直接播放。<br>
+                    <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                        请在左侧设置中开启 <strong>“本地归档”</strong> 后重新解析，即可在 Vidsight 内永久观看。
+                    </span>
+                </div>
+              `;
+          }
+      } else if (video.platform === "douyin") {
           player.style.display = "none";
           localPlayerContainer.style.display = "flex";
           localPlayerContainer.style.alignItems = "center";

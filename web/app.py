@@ -478,6 +478,7 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                     "platform": content.platform,
                     "source_url": content.source_url,
                     "embed_url": content.embed_url,
+                    "media_url": content.media_url,
                     "images": content.images or [],
                     "source": source,
                 },

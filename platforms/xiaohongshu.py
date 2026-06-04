@@ -24,13 +24,16 @@ def extract(url: str) -> ContentItem:
     video_url = first_video_url(note.get("video"))
     images = image_urls(note.get("imageList"))
     note_id = str(note.get("noteId") or parse_note_id(url) or "xiaohongshu")
+    # A video note is a timed medium ("video"), not a document ("note") — the
+    # latter makes the frontend hide the player and treat it as image-text.
     info = ContentInfo(
         title=title,
-        content_type="note",
+        content_type="video" if video_url else "note",
         external_id=note_id,
         author=user.get("nickname"),
         owner=user.get("nickname"),
         description=desc or None,
+        duration=video_duration(note.get("video")),
         embed_url=final_url,
         metadata={"note_id": note_id},
     )
@@ -46,18 +49,16 @@ def extract(url: str) -> ContentItem:
             requires_asr=True,
         )
 
+    # Image-text note (document): build ordered blocks so the photo carousel and
+    # its caption render inline in the reading view instead of vanishing — the
+    # workbench hides the flat image gallery for document-type content.
+    blocks = build_blocks(desc, images)
+    transcript = None
+    transcript_source = None
     if desc:
         text = f"{title}\n\n{desc}" if title else desc
-        return ContentItem(
-            platform="xiaohongshu",
-            info=info,
-            source_url=final_url,
-            media_url=video_url or final_url,
-            embed_url=final_url,
-            images=images,
-            transcript=[SubtitleLine(start=0, end=0, text=text)],
-            transcript_source="text",
-        )
+        transcript = [SubtitleLine(start=0, end=0, text=text)]
+        transcript_source = "text"
 
     return ContentItem(
         platform="xiaohongshu",
@@ -65,16 +66,35 @@ def extract(url: str) -> ContentItem:
         source_url=final_url,
         media_url=video_url or final_url,
         embed_url=final_url,
-        images=images,
-        requires_asr=bool(video_url),
+        images=images or None,
+        blocks=blocks or None,
+        transcript=transcript,
+        transcript_source=transcript_source,
+        requires_asr=False,
     )
+
+
+def build_blocks(desc: str, images: list[str]) -> list[dict]:
+    """Compose ordered blocks for an image-text note: photos first (as on the
+    native carousel), then the caption split into paragraphs."""
+    blocks: list[dict] = []
+    for src in images:
+        blocks.append({"type": "image", "src": src})
+    for para in (desc or "").split("\n"):
+        para = para.strip()
+        if para:
+            blocks.append({"type": "text", "text": para})
+    return blocks
 
 
 def fetch_page(url: str) -> tuple[str, str]:
     import urllib.request
 
+    # Use a desktop UA: the mobile-web shell withholds note content (empty
+    # noteData) for some feed-sourced links, while the desktop page embeds the
+    # full INITIAL_STATE note detail.
     headers = {
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
@@ -130,7 +150,8 @@ def first_video_url(value: object) -> str | None:
         for key in ("masterUrl", "backupUrl", "url", "src"):
             candidate = value.get(key)
             if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
-                return candidate
+                # Serve over https so the browser doesn't block it as mixed content.
+                return candidate.replace("http://", "https://", 1)
         for child in value.values():
             found = first_video_url(child)
             if found:
@@ -143,6 +164,17 @@ def first_video_url(value: object) -> str | None:
     return None
 
 
+def video_duration(value: object) -> int | None:
+    """Read the clip length (seconds) from ``video.capa.duration``."""
+    if isinstance(value, dict):
+        capa = value.get("capa")
+        if isinstance(capa, dict):
+            duration = capa.get("duration")
+            if isinstance(duration, (int, float)) and duration > 0:
+                return int(duration)
+    return None
+
+
 def image_urls(value: object) -> list[str]:
     urls: list[str] = []
     if not isinstance(value, list):
@@ -150,19 +182,37 @@ def image_urls(value: object) -> list[str]:
     for item in value:
         if not isinstance(item, dict):
             continue
-        preferred = None
-        info_list = item.get("infoList")
-        if isinstance(info_list, list):
-            for info in info_list:
-                if not isinstance(info, dict):
-                    continue
-                if info.get("imageScene") == "H5_DTL" and isinstance(info.get("url"), str):
-                    preferred = info["url"]
-                    break
-        candidate = preferred or item.get("url")
-        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+        candidate = pick_image_url(item)
+        if candidate:
             urls.append(candidate)
     return urls
+
+
+def pick_image_url(item: dict) -> str | None:
+    """Resolve the best image URL across desktop and mobile page variants.
+
+    Desktop notes expose ``urlDefault`` plus ``infoList`` scenes (``WB_DFT`` /
+    ``WB_PRV``) with an empty top-level ``url``; mobile notes use ``H5_DTL`` and
+    a populated ``url``. Prefer the highest-fidelity source available."""
+    scene_url: dict[str, str] = {}
+    info_list = item.get("infoList")
+    if isinstance(info_list, list):
+        for info in info_list:
+            if isinstance(info, dict) and isinstance(info.get("url"), str):
+                scene_url[info.get("imageScene")] = info["url"]
+
+    candidates = [
+        item.get("urlDefault"),
+        item.get("url"),
+        scene_url.get("WB_DFT"),
+        scene_url.get("H5_DTL"),
+        scene_url.get("WB_PRV"),
+        *scene_url.values(),
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+            return candidate.replace("http://", "https://", 1)
+    return None
 
 
 def parse_note_id(url: str) -> str | None:
