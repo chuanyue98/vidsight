@@ -40,7 +40,10 @@ class BlockHTMLParser(HTMLParser):
         self.heading_level = 0
 
     def _flush_text(self) -> None:
-        text = clean_text(" ".join(part.strip() for part in self.text_buf if part.strip()))
+        # Join with "" — HTMLParser splits a paragraph into chunks around inline
+        # tags, and " " would insert spurious spaces in CJK text. clean_text
+        # collapses the runs of whitespace that the HTML itself provides.
+        text = clean_text("".join(self.text_buf))
         if text:
             self.blocks.append({"type": "text", "text": text})
         self.text_buf = []
@@ -74,7 +77,7 @@ class BlockHTMLParser(HTMLParser):
         if self.skip_depth:
             return
         if tag in self.HEADING_TAGS and self.in_heading:
-            text = clean_text(" ".join(self.heading_buf)).strip()
+            text = clean_text("".join(self.heading_buf)).strip()
             if text:
                 self.blocks.append({"type": "heading", "level": self.heading_level, "text": text})
             self.in_heading = False

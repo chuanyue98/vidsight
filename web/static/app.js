@@ -477,6 +477,7 @@ function renderReadingMode(transcript) {
     const blocks = transcript.blocks || [];
     if (blocks.length > 0) {
         blocks.forEach(b => {
+            if (!b || !b.type) return;
             let el;
             if (b.type === "image") {
                 el = document.createElement("img");
