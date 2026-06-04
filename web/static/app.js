@@ -484,11 +484,11 @@ function renderReadingMode(transcript) {
                 // notes like 小红书 show a photo deck you flip left/right, not a stack).
                 const srcs = [];
                 while (i < blocks.length && blocks[i] && blocks[i].type === "image") {
-                    srcs.push(blocks[i].src);
+                    if (blocks[i].src) srcs.push(blocks[i].src);
                     i++;
                 }
                 i--;
-                container.appendChild(createCarousel(srcs));
+                if (srcs.length > 0) container.appendChild(createCarousel(srcs));
                 continue;
             }
             let el;
@@ -662,6 +662,9 @@ function renderWorkbench(data, procTime = "0.0") {
           player.style.display = "none";
           localPlayerContainer.style.display = "block";
           if (video.media_url) {
+              // Reset any leftover styles from the douyin/no-media_url branch
+              // (flex layout, background, border) so they don't pollute the player.
+              localPlayerContainer.style.cssText = "display:block; width:100%; height:100%;";
               const safeSrc = escapeHtml(video.media_url);
               localPlayerContainer.innerHTML = `<video id="local-video" controls src="${safeSrc}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
               const lv = $("local-video");
