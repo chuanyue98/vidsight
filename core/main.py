@@ -390,6 +390,7 @@ def require_command(name: str, install_hint: str) -> str:
 
 
 def download_audio(url: str, work_dir: Path) -> Path:
+    url = normalize_url(url)
     output_template = str(work_dir / "audio.%(ext)s")
     command = [
         *yt_dlp_command(),
@@ -420,6 +421,7 @@ def download_audio(url: str, work_dir: Path) -> Path:
 
 def archive_content(url: str, platform: str, external_id: str, images: list[str] | None = None, archive_base_dir: Path | None = None) -> dict[str, Any]:
     """Archive original content (video, danmaku, images)."""
+    url = normalize_url(url)
     # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
     if not safe_id:

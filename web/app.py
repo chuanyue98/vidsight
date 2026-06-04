@@ -334,7 +334,7 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             save_analysis(payload)
             
             if config.allow_archive:
-                background_tasks.add_task(archive_task, config.url, content.platform, entry_id, content.images, entry_id)
+                background_tasks.add_task(archive_task, content.source_url, content.platform, entry_id, content.images, entry_id)
 
             yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
 
