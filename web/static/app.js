@@ -206,11 +206,95 @@ async function startParse() {
   }
 }
 
+// --- Video Player Controls ---
+const seekTo = (seconds) => {
+    const iframe = $("wb-player");
+    if (!iframe || !iframe.src) return;
+    
+    console.log("[Player] Seeking to:", seconds);
+    
+    // Bilibili Player API (via postMessage)
+    if (iframe.src.includes("bilibili.com")) {
+        iframe.contentWindow.postMessage({
+            "type": "seek",
+            "data": seconds
+        }, "*");
+    } 
+    // YouTube Player API
+    else if (iframe.src.includes("youtube.com")) {
+        iframe.contentWindow.postMessage(JSON.stringify({
+            "event": "command",
+            "func": "seekTo",
+            "args": [seconds, true]
+        }), "*");
+    }
+};
+
+const parseTimestamp = (ts) => {
+    if (!ts) return 0;
+    const parts = ts.split(':').map(Number);
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return parts[0] || 0;
+};
+
 // --- Workbench Rendering ---
 function switchWorkbenchTab(tabId) {
     const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
     tabs.forEach(t => t.classList.toggle("active", t.getAttribute("data-tab") === tabId));
     console.log("[Workbench] Switch to tab:", tabId);
+    
+    const summaryCol = $("wb-summary-col");
+    const readingCol = $("wb-reading-col");
+    
+    if (tabId === 'summary') {
+        if (summaryCol) summaryCol.style.display = 'block';
+        if (readingCol) readingCol.style.display = 'none';
+    } else if (tabId === 'reading') {
+        if (summaryCol) summaryCol.style.display = 'none';
+        if (readingCol) readingCol.style.display = 'block';
+    }
+}
+
+function renderReadingMode(transcript) {
+    const container = $("wb-reading-col");
+    if (!container) return;
+    
+    container.innerHTML = "";
+    const lines = transcript.lines || [];
+    if (lines.length === 0) {
+        container.innerHTML = '<div style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>';
+        return;
+    }
+
+    // Group lines into paragraphs (e.g., every 5 lines or by semantic gaps if available)
+    const paragraphs = [];
+    let currentPara = [];
+    lines.forEach((line, i) => {
+        currentPara.push(line);
+        if (currentPara.length >= 5 || i === lines.length - 1) {
+            paragraphs.push([...currentPara]);
+            currentPara = [];
+        }
+    });
+
+    paragraphs.forEach(para => {
+        const div = document.createElement("div");
+        div.className = "vs-paragraph";
+        const startTime = para[0].start;
+        const ts = formatDuration(Math.floor(startTime));
+        
+        div.innerHTML = `
+            <div class="time-anchor" data-time="${startTime}">
+                <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
+                ${ts}
+            </div>
+            <div class="content">${para.map(l => escapeHtml(l.text)).join(" ")}</div>
+        `;
+        
+        div.querySelector(".time-anchor").onclick = () => seekTo(startTime);
+        container.appendChild(div);
+    });
 }
 
 function renderWorkbench(data, procTime = "0.0") {
@@ -220,13 +304,30 @@ function renderWorkbench(data, procTime = "0.0") {
       return;
   }
   
-  if ($("wb-player")) $("wb-player").src = video.embed_url || "about:blank";
+  // Ensure YouTube embed has API enabled
+  let embedUrl = video.embed_url || "about:blank";
+  if (embedUrl.includes("youtube.com") && !embedUrl.includes("enablejsapi=1")) {
+      embedUrl += (embedUrl.includes("?") ? "&" : "?") + "enablejsapi=1";
+  }
+
+  if ($("wb-player")) $("wb-player").src = embedUrl;
   if ($("wb-tab-chap-count")) $("wb-tab-chap-count").textContent = summary.chapter_outline ? summary.chapter_outline.length : 0;
   if ($("wb-author")) $("wb-author").textContent = video.owner || "作者";
   if ($("wb-author-handle")) $("wb-author-handle").textContent = `@${video.source || 'unknown'}`;
   if ($("wb-title")) $("wb-title").textContent = video.title || '未命名视频';
   if ($("wb-duration")) $("wb-duration").textContent = formatDuration(video.duration);
   
+  // Render Summary view
+  renderSummaryView(summary, video, procTime, transcript);
+  
+  // Render Reading view
+  if (transcript) renderReadingMode(transcript);
+  
+  // Default to summary tab
+  switchWorkbenchTab('summary');
+}
+
+function renderSummaryView(summary, video, procTime, transcript) {
   const chapList = $("wb-chapters-list");
   if (chapList) {
     chapList.innerHTML = "";
@@ -242,7 +343,7 @@ function renderWorkbench(data, procTime = "0.0") {
               <div><div class="ti">${escapeHtml(c.title)}</div><div class="desc">${escapeHtml(c.summary || "")}</div></div>
               <span class="dur">+</span>
             `;
-            div.addEventListener("click", () => console.log('Jump to:', c.timestamp));
+            div.addEventListener("click", () => seekTo(parseTimestamp(c.timestamp)));
             chapList.appendChild(div);
         });
     }
@@ -268,10 +369,18 @@ function renderWorkbench(data, procTime = "0.0") {
         highlights.forEach((p, i) => {
             const div = document.createElement("div");
             div.className = "vs-hl";
+            const tsMatch = p.match(/^\[(\d{1,2}:\d{2}(?::\d{2})?)\]/);
+            const ts = tsMatch ? tsMatch[1] : null;
+            const content = ts ? p.replace(tsMatch[0], "").trim() : p;
+
             div.innerHTML = `
-              <span class="idx">${String(i+1).padStart(2, '0')}</span>
-              <div class="body">${escapeHtml(p)}</div>
+              <span class="idx">${ts || String(i+1).padStart(2, '0')}</span>
+              <div class="body">${escapeHtml(content)}</div>
             `;
+            if (ts) {
+                div.style.cursor = 'pointer';
+                div.addEventListener("click", () => seekTo(parseTimestamp(ts)));
+            }
             hlList.appendChild(div);
         });
     }
@@ -290,6 +399,43 @@ function renderWorkbench(data, procTime = "0.0") {
     thoughtList.innerHTML = thoughts.map(t => `<div class="vs-qa"><div class="q">${escapeHtml(t.q)}</div><div class="a">${escapeHtml(t.a)}</div></div>`).join("");
   }
 }
+
+// --- Player Sync ---
+window.addEventListener("message", (event) => {
+    // Handle YouTube progress updates if needed
+    try {
+        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+        if (data.event === 'infoDelivery' && data.info && data.info.currentTime) {
+            updateProgress(data.info.currentTime);
+        }
+    } catch(e) {}
+});
+
+function updateProgress(currentTime) {
+    // Highlight active paragraph in Reading Mode
+    const paragraphs = document.querySelectorAll(".vs-paragraph");
+    let activePara = null;
+    
+    paragraphs.forEach(para => {
+        const anchor = para.querySelector(".time-anchor");
+        const startTime = parseFloat(anchor.getAttribute("data-time"));
+        if (currentTime >= startTime) {
+            activePara = para;
+        }
+    });
+
+    if (activePara && !activePara.classList.contains("active")) {
+        paragraphs.forEach(p => p.classList.remove("active"));
+        activePara.classList.add("active");
+        // Smooth scroll to active paragraph if tab is reading
+        const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
+        const activeTab = Array.from(tabs).find(t => t.classList.contains("active"));
+        if (activeTab && activeTab.getAttribute("data-tab") === 'reading') {
+            activePara.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }
+}
+
 
 async function viewDetail(id) {
     try {

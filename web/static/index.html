@@ -196,32 +196,40 @@
                     </div>
                 </div>
                 <div class="col-scroll col-right">
-                    <div style="display: flex; flex-direction: column; gap: 26; padding-bottom: 32px;">
-                        <div class="vs-receipt">
-                            <span class="vs-tag ok dot">总结完成</span>
-                            <span class="seq">
-                                <b id="wb-parsed-at">...</b> · 用时 <span id="wb-proc-time">--</span>s · <span id="wb-tokens">...</span> tok
-                            </span>
+                    <!-- Summary Mode View -->
+                    <div id="wb-summary-col" style="display: block;">
+                        <div style="display: flex; flex-direction: column; gap: 26; padding-bottom: 32px;">
+                            <div class="vs-receipt">
+                                <span class="vs-tag ok dot">总结完成</span>
+                                <span class="seq">
+                                    <b id="wb-parsed-at">...</b> · 用时 <span id="wb-proc-time">--</span>s · <span id="wb-tokens">...</span> tok
+                                </span>
+                            </div>
+                            <div class="vs-statstrip" style="margin-top: 26px;">
+                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">--:--</span></div>
+                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">0<span class="u">段</span></span></div>
+                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">0<span class="u">条</span></span></div>
+                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>
+                            </div>
+                            <section class="vs-block" style="margin-top: 26px;">
+                                <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>
+                                <p id="wb-overview">...</p>
+                            </section>
+                            <section class="vs-block" style="margin-top: 26px;">
+                                <header class="h"><span class="ix">02</span><h2>亮点</h2><span class="rule"></span><span class="meta"><span id="wb-hl-count">0</span> 条</span></header>
+                                <div id="wb-highlights-list"></div>
+                            </section>
+                            <div id="wb-tags-list" class="vs-tags-inline" style="margin-top: 26px;"></div>
+                            <section class="vs-block" style="margin-top: 26px;">
+                                <header class="h"><span class="ix">03</span><h2>思考</h2><span class="rule"></span></header>
+                                <div id="wb-thoughts-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
+                            </section>
                         </div>
-                        <div class="vs-statstrip" style="margin-top: 26px;">
-                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">--:--</span></div>
-                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">0<span class="u">段</span></span></div>
-                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">0<span class="u">条</span></span></div>
-                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>
-                        </div>
-                        <section class="vs-block" style="margin-top: 26px;">
-                            <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>
-                            <p id="wb-overview">...</p>
-                        </section>
-                        <section class="vs-block" style="margin-top: 26px;">
-                            <header class="h"><span class="ix">02</span><h2>亮点</h2><span class="rule"></span><span class="meta"><span id="wb-hl-count">0</span> 条</span></header>
-                            <div id="wb-highlights-list"></div>
-                        </section>
-                        <div id="wb-tags-list" class="vs-tags-inline" style="margin-top: 26px;"></div>
-                        <section class="vs-block" style="margin-top: 26px;">
-                            <header class="h"><span class="ix">03</span><h2>思考</h2><span class="rule"></span></header>
-                            <div id="wb-thoughts-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
-                        </section>
+                    </div>
+
+                    <!-- Reading Mode View (Transcript) -->
+                    <div id="wb-reading-col" class="vs-reading" style="display: none;">
+                        <!-- Content generated by JS -->
                     </div>
                 </div>
             </div>
