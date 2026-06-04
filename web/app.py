@@ -248,6 +248,12 @@ def archive_task(url: str, platform: str, external_id: str, images: list[Any] | 
                 )
     except Exception as e:
         print(f"Background archiving failed: {e}")
+    finally:
+        # 清理由 ASR 阶段遗留的临时下载目录（如果存在）
+        if existing_video_path:
+            parent_dir = Path(existing_video_path).parent
+            if "vidsight-asr-" in parent_dir.name:
+                shutil.rmtree(parent_dir, ignore_errors=True)
 
 
 async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
@@ -303,8 +309,16 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                         actual_work_dir.mkdir(parents=True, exist_ok=True)
                         return await run_in_threadpool(do_download_and_transcribe, actual_work_dir)
                     else:
-                        with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
-                            return await run_in_threadpool(do_download_and_transcribe, Path(temp_dir))
+                        # 手动管理临时目录，如果需要归档，则不要在 ASR 结束后立即删除
+                        temp_dir_str = tempfile.mkdtemp(prefix="vidsight-asr-")
+                        try:
+                            result_lines = await run_in_threadpool(do_download_and_transcribe, Path(temp_dir_str))
+                            if not config.allow_archive:
+                                shutil.rmtree(temp_dir_str, ignore_errors=True)
+                            return result_lines
+                        except Exception:
+                            shutil.rmtree(temp_dir_str, ignore_errors=True)
+                            raise
                 
                 lines = await run_asr_logic()
                 source = "asr"
