@@ -10,7 +10,7 @@ let readingParagraphs = []; // Cached references for performance
 let autoScrollEnabled = true;
 
 // --- Config Keys ---
-const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr"];
+const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr", "allow_archive"];
 
 // --- Formatting & Helpers ---
 const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -174,6 +174,7 @@ async function startParse() {
     asr_language: localStorage.getItem("asr_language") || "Chinese",
     use_llm: localStorage.getItem("use_llm") !== "false",
     allow_asr: localStorage.getItem("allow_asr") !== "false",
+    allow_archive: localStorage.getItem("allow_archive") === "true",
   };
 
   try {
@@ -211,17 +212,26 @@ async function startParse() {
 // --- Video Player Controls ---
 const seekTo = (seconds) => {
     const iframe = $("wb-player");
-    if (!iframe || !iframe.src || iframe.src === "about:blank") return;
-    
+    const localVideo = $("local-video");
+
     console.log("[Player] Seeking to:", seconds);
-    
+
+    // 优先处理本地播放器
+    if (localVideo && localVideo.offsetParent !== null) {
+        localVideo.currentTime = seconds;
+        localVideo.play().catch(() => {});
+        return;
+    }
+
+    if (!iframe || !iframe.src || iframe.src === "about:blank") return;
+
     // Bilibili Player API (via postMessage)
     if (iframe.src.includes("bilibili.com")) {
         iframe.contentWindow.postMessage({
             "type": "seek",
             "data": seconds
         }, "*");
-    } 
+    }
     // YouTube Player API
     else if (iframe.src.includes("youtube.com")) {
         iframe.contentWindow.postMessage(JSON.stringify({
@@ -319,33 +329,83 @@ function renderReadingMode(transcript) {
 }
 
 function renderWorkbench(data, procTime = "0.0") {
-  const { video, summary, transcript } = data;
+  const { video, summary, transcript, archive } = data;
   if (!video || !summary) {
       notify("数据加载异常", "error");
       return;
   }
-  
-  // Ensure YouTube embed has API enabled
+
+  // Handle local archive if present
   let embedUrl = video.embed_url || "about:blank";
-  if (embedUrl.includes("youtube.com") && !embedUrl.includes("enablejsapi=1")) {
-      embedUrl += (embedUrl.includes("?") ? "&" : "?") + "enablejsapi=1";
+  const player = $("wb-player");
+  const localPlayerContainer = $("wb-local-player-container") || createLocalPlayerContainer();
+
+  if (archive && archive.files && archive.files.some(f => f.type === "video")) {
+      const videoFile = archive.files.find(f => f.type === "video");
+      console.log("[Archive] Loading local video:", videoFile.path);
+      player.style.display = "none";
+      localPlayerContainer.style.display = "block";
+      localPlayerContainer.innerHTML = `<video id="local-video" controls src="${videoFile.path}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
+      const lv = $("local-video");
+      lv.ontimeupdate = () => updateProgress(lv.currentTime);
+  } else {
+      player.style.display = "block";
+      localPlayerContainer.style.display = "none";
+      // Ensure YouTube embed has API enabled
+      if (embedUrl.includes("youtube.com") && !embedUrl.includes("enablejsapi=1")) {
+          embedUrl += (embedUrl.includes("?") ? "&" : "?") + "enablejsapi=1";
+      }
+      player.src = embedUrl;
   }
 
-  if ($("wb-player")) $("wb-player").src = embedUrl;
+  // Render Images from Archive or Video object
+  if (archive && archive.images && archive.images.length > 0) {
+      renderImages(archive.images);
+  } else if (video.images && video.images.length > 0) {
+      renderImages(video.images);
+  } else {
+      const imgCont = $("wb-images-container");
+      if (imgCont) imgCont.style.display = "none";
+  }
+
   if ($("wb-tab-chap-count")) $("wb-tab-chap-count").textContent = summary.chapter_outline ? summary.chapter_outline.length : 0;
   if ($("wb-author")) $("wb-author").textContent = video.owner || "作者";
   if ($("wb-author-handle")) $("wb-author-handle").textContent = `@${video.source || 'unknown'}`;
   if ($("wb-title")) $("wb-title").textContent = video.title || '未命名视频';
   if ($("wb-duration")) $("wb-duration").textContent = formatDuration(video.duration);
-  
+
   // Render Summary view
   renderSummaryView(summary, video, procTime, transcript);
-  
+
   // Render Reading view
   if (transcript) renderReadingMode(transcript);
-  
+
   // Default to summary tab
   switchWorkbenchTab('summary');
+}
+
+function createLocalPlayerContainer() {
+    const player = $("wb-player");
+    const container = document.createElement("div");
+    container.id = "wb-local-player-container";
+    container.style.cssText = "width:100%; height:100%; display:none;";
+    player.parentNode.insertBefore(container, player);
+    return container;
+}
+
+function renderImages(images) {
+    const container = $("wb-images-container") || createImagesContainer();
+    container.style.display = "flex";
+    container.innerHTML = images.map(src => `<img src="${src}" class="vs-archive-img" />`).join("");
+}
+
+function createImagesContainer() {
+    const col = $("wb-summary-col");
+    const container = document.createElement("div");
+    container.id = "wb-images-container";
+    container.className = "vs-archive-images";
+    col.insertBefore(container, col.firstChild);
+    return container;
 }
 
 function renderSummaryView(summary, video, procTime, transcript) {

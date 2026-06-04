@@ -21,7 +21,7 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -33,6 +33,7 @@ from core import (
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
+    archive_content,
 )
 from platforms import resolve_content
 
@@ -40,6 +41,8 @@ from platforms import resolve_content
 app = FastAPI(title="Video Summarizer")
 PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
+PROJECT_ROOT = PACKAGE_DIR.parent
+ARCHIVE_DIR = STATIC_DIR / "archives"
 DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
@@ -65,6 +68,7 @@ class AnalyzeRequest(BaseModel):
     work_dir: str = ""
     keep_files: bool = False
     allow_asr: bool = True
+    allow_archive: bool = False
     custom_prompt: str = ""
 
 
@@ -310,11 +314,26 @@ def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     }
 
 
-def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
+def archive_task(url: str, platform: str, external_id: str, images: list[Any] | None, entry_id: str):
+    try:
+        archive_data = archive_content(url, platform, external_id, images)
+        if archive_data:
+            with sqlite3.connect(DB_PATH) as conn:
+                conn.execute(
+                    "UPDATE analyses SET archive_json = ? WHERE id = ?",
+                    (json.dumps(archive_data, ensure_ascii=False), entry_id)
+                )
+    except Exception as e:
+        print(f"Background archiving failed: {e}")
+
+
+def prepare_video_content(config: AnalyzeRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
     content = resolve_content(config.url)
     info = content.info
     lines = content.transcript
     source = content.transcript_source
+    # Use a unified ID for database and archiving
+    entry_id = info.bvid or info.external_id or "local"
 
     if content.requires_asr:
         if not config.allow_asr:
@@ -355,9 +374,20 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
         summary = summarize_locally(info, lines)
         mode = "local"
 
+    if config.allow_archive:
+        background_tasks.add_task(
+            archive_task, 
+            config.url, 
+            content.platform, 
+            entry_id, 
+            content.images, 
+            entry_id
+        )
+
     return {
         "video": {
             **asdict(info),
+            "id": entry_id,
             "author": info.author or info.owner,
             "platform": content.platform,
             "source_url": content.source_url,
@@ -392,9 +422,15 @@ def init_db():
                 timestamped_text TEXT,
                 lines_json TEXT,
                 summary TEXT,
+                archive_json TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # 尝试添加 archive_json 列（如果已存在则忽略）
+        try:
+            conn.execute("ALTER TABLE analyses ADD COLUMN archive_json TEXT")
+        except sqlite3.OperationalError:
+            pass
 
 
 init_db()
@@ -404,12 +440,14 @@ def save_analysis(payload: dict[str, Any]):
     video = payload["video"]
     transcript = payload["transcript"]
     summary = payload["summary"]
+    archive = payload.get("archive")
     
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
             INSERT INTO analyses (
-                id, title, owner, description, pic, duration, source_url, embed_url, source, plain_text, timestamped_text, lines_json, summary
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, title, owner, description, pic, duration, source_url, embed_url, source, 
+                plain_text, timestamped_text, lines_json, summary, archive_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -423,9 +461,10 @@ def save_analysis(payload: dict[str, Any]):
                 timestamped_text=excluded.timestamped_text,
                 lines_json=excluded.lines_json,
                 summary=excluded.summary,
+                archive_json=COALESCE(excluded.archive_json, analyses.archive_json),
                 created_at=CURRENT_TIMESTAMP
         """, (
-            video["bvid"],
+            video.get("id") or video.get("bvid"),
             video["title"],
             video["owner"],
             video["description"],
@@ -437,7 +476,8 @@ def save_analysis(payload: dict[str, Any]):
             transcript["plain_text"],
             transcript["timestamped_text"],
             json.dumps(transcript["lines"], ensure_ascii=False),
-            json.dumps(summary, ensure_ascii=False)
+            json.dumps(summary, ensure_ascii=False),
+            json.dumps(archive, ensure_ascii=False) if archive else None
         ))
 
 
@@ -452,9 +492,9 @@ def get_config() -> dict[str, str]:
 
 
 @app.post("/api/analyze")
-def analyze(request: AnalyzeRequest) -> JSONResponse:
+def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks) -> JSONResponse:
     try:
-        payload = prepare_video_content(request)
+        payload = prepare_video_content(request, background_tasks)
         save_analysis(payload)
     except VideoSummaryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -551,6 +591,13 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
         except Exception:
             pass
 
+        archive_data = None
+        try:
+            if row["archive_json"]:
+                archive_data = json.loads(row["archive_json"])
+        except Exception:
+            pass
+
         return {
             "video": {
                 "title": row["title"],
@@ -572,6 +619,7 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
                 "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else 0,
             },
             "summary": summary_data,
+            "archive": archive_data,
         }
 
 
