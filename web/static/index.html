@@ -1,456 +1,286 @@
 <!DOCTYPE html>
-<html class="dark" lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>Vidsight - AI Video Intelligence</title>
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <title>vidsight · AI Video Intelligence</title>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&amp;family=Outfit:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@500&amp;display=swap" rel="stylesheet"/>
     <link rel="stylesheet" href="/static/style.css" />
-    <script id="tailwind-config">
-        tailwind.config = {
-            darkMode: "class",
-            theme: {
-                extend: {
-                    "colors": {
-                        "primary": "#c59b5b",
-                        "primary-fixed": "rgba(197, 155, 91, 0.16)",
-                        "on-primary-fixed-variant": "#ecd2a2",
-                        "secondary-container": "rgba(120, 147, 173, 0.14)",
-                        "on-secondary-container": "#aebdca",
-                        "error-container": "rgba(239, 68, 68, 0.15)",
-                        "on-error-container": "#f87171",
-                        "error": "#ef4444"
-                    },
-                    "borderRadius": {
-                        "DEFAULT": "0.375rem",
-                        "lg": "0.5rem",
-                        "xl": "0.75rem",
-                        "2xl": "1rem",
-                        "full": "9999px"
-                    },
-                    "spacing": {
-                        "sm": "8px",
-                        "sidebar-width": "260px",
-                        "xl": "32px",
-                        "md": "16px",
-                        "lg": "24px",
-                        "2xl": "48px",
-                        "max-content-width": "1280px",
-                        "xs": "4px",
-                        "base": "4px"
-                    },
-                    "fontFamily": {
-                        "headline-lg": ["Outfit", "Inter"],
-                        "label-sm": ["JetBrains Mono"],
-                        "label-md": ["JetBrains Mono"],
-                        "display-lg": ["Outfit", "Inter"],
-                        "headline-md": ["Outfit", "Inter"],
-                        "body-sm": ["Inter"],
-                        "body-lg": ["Inter"],
-                        "body-md": ["Inter"]
-                    }
-                }
-            }
-        }
-    </script>
 </head>
-<body class="bg-[#07080e] text-[#f3f4f6] font-body-md overflow-hidden relative min-h-screen app-shell">
+<body class="theme-light">
 
-<!-- Background Glow Orbs -->
-<div class="glow-orb glow-orb-violet"></div>
-<div class="glow-orb glow-orb-teal"></div>
-
-<!-- TopAppBar -->
-<header class="fixed top-0 left-0 w-full z-50 flex justify-between items-center px-lg h-16 glass-header app-header">
-    <div class="flex items-center gap-md">
-        <div class="flex items-center gap-sm cursor-pointer" onclick="showView('library')">
-            <div class="w-8 h-8 bg-gradient-to-tr from-violet-600 to-indigo-600 rounded-lg flex items-center justify-center shadow-lg shadow-indigo-500/20">
-                <span class="material-symbols-outlined text-white text-body-md" style="font-variation-settings: 'FILL' 1;">psychology</span>
+<div id="app" class="app-root">
+    
+    <!-- Sidebar History -->
+    <aside id="sidebar" class="vs-side" style="width: 244px; flex-shrink: 0;">
+        <div class="brand-row">
+            <div class="vs-mark" id="btn-brand-home">
+                <div class="vs-mark-triangle"></div>
             </div>
-            <span class="font-headline-md text-xl font-bold tracking-tight text-white brand-wordmark">Vidsight</span>
+            <div class="vs-wordmark" id="btn-wordmark-home">vidsight<span class="dot">.</span><span class="frag">lib</span></div>
         </div>
-        <div class="ml-xl hidden md:flex items-center gap-lg">
-            <nav class="flex gap-md h-16 items-center">
-                <button class="text-slate-400 font-medium hover:text-white transition-colors px-sm py-xs rounded text-sm" onclick="showView('analyzer')">工作台</button>
-                <button class="text-slate-400 font-medium hover:text-white transition-colors px-sm py-xs rounded text-sm nav-link-active" id="nav-library-link" onclick="showView('library')">媒体库</button>
-            </nav>
-        </div>
-    </div>
-    
-    <div class="flex items-center gap-md relative z-10">
-        <!-- Search bar -->
-        <div class="relative group hidden md:block">
-            <input id="header-search" class="dark-input rounded-full px-lg py-1.5 pl-10 w-64 focus:outline-none transition-all text-sm" placeholder="Search library..." type="text"/>
-            <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-[18px]">search</span>
-        </div>
-        <button class="p-sm rounded-full text-slate-400 hover:text-white hover:bg-white/5 transition-colors"><span class="material-symbols-outlined text-[20px]">notifications</span></button>
-        <button class="p-sm rounded-full text-slate-400 hover:text-white hover:bg-white/5 transition-colors"><span class="material-symbols-outlined text-[20px]">help</span></button>
-        <div class="w-8 h-8 rounded-full overflow-hidden border border-white/10 shadow-inner">
-            <img alt="User Profile Avatar" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBXVYNz3vPoo2NhIDPhFX-bA7B5HxMaOBt0LRANYiVqGBEPiKMAKXP4mDwcloQVXgywNmVE0fgrNBs51ZO6Ww5zA1YfHZyo7p01OY_j1f6KGDqzTzIYOkwIRh5lvikVPZ4cq5OYgSmZUWskDfLpwfubdVCijk7aRzilF-EV5yWYqB7JQI3tdkLDQjdxDvhK4c5Up9SqHbIo78akJcUUdM5We6QrZNoWO-5kHiXtBNaqrozVxLZLZm7r4AT7J_TMo0ZTX6ZFIYb_3R99"/>
-        </div>
-    </div>
-</header>
 
-<!-- SideNavBar -->
-<aside class="fixed left-0 top-0 h-screen w-[260px] flex flex-col py-lg z-40 glass-sidebar pt-20 app-sidebar">
-    <div class="px-sm space-y-xs flex-grow">
-        <!-- New Analysis Button -->
-        <button onclick="showView('analyzer', true)" class="w-full mb-md py-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 text-white rounded-lg flex items-center justify-center gap-sm font-bold shadow-lg shadow-indigo-500/20 hover:brightness-110 active:scale-95 transition-all text-sm">
-            <span class="material-symbols-outlined text-[20px]">add_circle</span>
-            开始新分析
-        </button>
-        
-        <!-- Sidebar items -->
-        <button id="side-dashboard-link" onclick="showView('analyzer')" class="w-full text-left text-slate-400 px-md py-sm flex items-center gap-sm hover:text-white hover:bg-white/5 transition-all rounded-lg text-sm">
-            <span class="material-symbols-outlined text-[20px]">dashboard</span>
-            <span>分析工作台</span>
-        </button>
-        <button id="side-library-link" onclick="showView('library')" class="w-full text-left bg-primary-fixed text-on-primary-fixed-variant border-l-4 border-primary font-bold px-md py-sm flex items-center gap-sm rounded-r-lg text-sm">
-            <span class="material-symbols-outlined text-[20px]" style="font-variation-settings: 'FILL' 1;">video_library</span>
-            <span>我的媒体库</span>
-        </button>
-        <button onclick="showView('analyzer')" class="w-full text-left text-slate-400 px-md py-sm flex items-center gap-sm hover:text-white hover:bg-white/5 transition-all rounded-lg text-sm">
-            <span class="material-symbols-outlined text-[20px]">psychology</span>
-            <span>AI 总结模型</span>
-        </button>
-        <button onclick="showView('analyzer')" class="w-full text-left text-slate-400 px-md py-sm flex items-center gap-sm hover:text-white hover:bg-white/5 transition-all rounded-lg text-sm">
-            <span class="material-symbols-outlined text-[20px]">description</span>
-            <span>字幕转写历史</span>
-        </button>
-    </div>
-    
-    <div class="px-sm border-t border-white/5 pt-md">
-        <a class="text-slate-400 px-md py-sm flex items-center gap-sm hover:text-white hover:bg-white/5 transition-all rounded-lg text-sm" href="#">
-            <span class="material-symbols-outlined text-[20px]">cloud_done</span>
-            <span>API 状态</span>
-        </a>
-        <a class="text-slate-400 px-md py-sm flex items-center gap-sm hover:text-white hover:bg-white/5 transition-all rounded-lg text-sm" href="#">
-            <span class="material-symbols-outlined text-[20px]">help_outline</span>
-            <span>帮助中心</span>
-        </a>
-    </div>
-</aside>
+        <div style="padding: 12px 12px 0;">
+            <button class="vs-btn primary" id="btn-sidebar-new" style="width: 100%; justify-content: center;">
+                <span class="material-symbols-outlined mi-sm">add</span>
+                新建解析
+            </button>
+        </div>
 
-<!-- Main Content -->
-<main class="ml-[260px] pt-16 h-screen flex flex-col bg-transparent overflow-y-auto relative z-10 app-main">
-    <div class="max-w-[1280px] mx-auto w-full px-lg py-xl flex-grow">
+        <div class="scroll">
+            <div class="group-label">
+                <span>浏览历史</span>
+                <span class="ct" id="history-count">0</span>
+            </div>
+            <div id="history-list"></div>
+        </div>
+
+        <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
+            <div class="vs-btn ghost icon" id="btn-sidebar-lib"><span class="material-symbols-outlined mi-md">video_library</span></div>
+            <div class="vs-btn ghost icon" id="btn-sidebar-settings"><span class="material-symbols-outlined mi-md">settings</span></div>
+            <div style="flex: 1;"></div>
+            <div class="vs-mono" style="font-size: 10px; color: var(--fg-disabled);">V2.4.2</div>
+            </div>
+            </aside>
+
+    <!-- Main Screens Container -->
+    <div id="screens" style="flex: 1; min-width: 0; display: flex; flex-direction: column;">
         
-        <!-- ==================== LIBRARY VIEW ==================== -->
-        <div id="library-view" class="space-y-xl">
-            <!-- Page Header & Filters -->
-            <div class="page-hero">
-                <div class="flex flex-col md:flex-row md:items-end justify-between gap-lg">
-                    <div>
-                        <div class="eyebrow-pill mb-sm">
-                            <span class="material-symbols-outlined text-[16px]">radar</span>
-                            AI Video Intelligence Hub
+        <!-- HOME SCREEN -->
+        <section id="screen-home" class="vs-home vs-screen">
+            <div class="inner">
+                <span class="vs-eyebrow">新建解析</span>
+                <h1>把任意视频，<br />变成可检索的知识。</h1>
+                <p class="lead">粘贴 B站 / YouTube / 抖音 / 小红书 链接，或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。</p>
+
+                <div class="vs-url-lg" id="home-url-box">
+                    <span class="pfx" id="home-url-pfx">▸</span>
+                    <input id="home-url-input" type="text" placeholder="https://www.bilibili.com/video/…" spellcheck="false" />
+                    <button class="vs-btn primary lg" id="btn-home-parse">
+                        解析
+                        <span class="material-symbols-outlined mi-sm" style="margin-left: 4px;">arrow_forward</span>
+                    </button>
+                </div>
+
+                <div class="vs-srcrow">
+                    <span class="vs-eyebrow" style="font-size: 9.5px;">来源</span>
+                    <button class="vs-srcchip" data-url="https://www.bilibili.com/video/BV1xK4y1A7Wz">B站</button>
+                    <button class="vs-srcchip" data-url="https://youtu.be/8x3aT4xfH0w">YouTube</button>
+                    <button class="vs-srcchip" data-url="https://www.tiktok.com/@vidsight/video/12345">抖音</button>
+                    <button class="vs-srcchip" data-url="https://www.xiaohongshu.com/explore/12345">小红书</button>
+                </div>
+
+                <div class="vs-drop">
+                    <span class="material-symbols-outlined mi-md" style="color: var(--fg-muted);">upload</span>
+                    拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3 · 最大 2GB
+                </div>
+
+                <div class="vs-recent">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span class="vs-eyebrow">最近解析</span>
+                        <span class="vs-mono" id="recent-count-label" style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;">...</span>
+                    </div>
+                    <div class="grid" id="recent-grid"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- PROCESSING SCREEN -->
+        <section id="screen-processing" class="vs-proc vs-screen hidden">
+            <div class="vs-procbar">
+                <span class="vs-eyebrow" id="proc-status-title">解析中</span>
+                <span class="vs-tag accent" id="proc-status-tag">RUNNING</span>
+                <span class="vs-mono" style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);">
+                    <span id="proc-elapsed">0.0</span>s · <span id="proc-tokens">—</span>
+                </span>
+                <button class="vs-btn sm ghost" id="btn-proc-cancel" style="margin-left: 8px;">
+                    <span class="material-symbols-outlined mi-sm">chevron_left</span>取消
+                </button>
+            </div>
+
+            <div style="display: flex; gap: 14px; align-items: center; background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px;">
+                <div id="proc-thumb" style="width: 112px; height: 63px; border-radius: 7px; flex-shrink: 0; background: #000; border: 1px solid var(--line); overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center;">
+                    <div class="vs-mark-triangle" style="border-left-width: 13px; border-top-width: 9px; border-bottom-width: 9px; margin-left: 3px;"></div>
+                    <span id="proc-duration-label" style="position: absolute; bottom: 4px; right: 5px; font-family: var(--font-mono); font-size: 8.5px; color: #F4F1EA; background: rgba(0,0,0,0.6); padding: 0 4px; border-radius: 3px;">--:--</span>
+                </div>
+                <div style="flex: 1; min-width: 0;">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 5px;">
+                        <span class="vs-tag sm" id="proc-platform-label">...</span>
+                        <span id="proc-source-label" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle); letter-spacing: 0.04em;">...</span>
+                    </div>
+                    <div id="proc-title" style="font-size: 14.5px; font-weight: 600; color: var(--fg); line-height: 1.35; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">...</div>
+                </div>
+            </div>
+
+            <div>
+                <div class="vs-progress"><div id="proc-progress-bar" class="bar" style="width: 0%"></div></div>
+                <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+                    <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+                        <span id="proc-steps-done">0</span> / 5 步完成
+                    </span>
+                    <span id="proc-percent" class="vs-mono" style="font-size: 11px; color: var(--accent); font-weight: 600;">0%</span>
+                </div>
+            </div>
+
+            <div style="flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+                <div id="proc-stepper" style="background: var(--ink-2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 16px; overflow-y: auto;"></div>
+                <div class="vs-term">
+                    <div class="bar">
+                        <span class="dotr"><i style="background: #E0625C"></i><i style="background: #E0A340"></i><i style="background: #7FB89A"></i></span>
+                        <span class="ttl">parse.log</span>
+                    </div>
+                    <div id="proc-log" class="out"></div>
+                </div>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 12px;">
+                <span id="proc-footer-msg" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">正在处理，请稍候…</span>
+                <button id="proc-done-btn" class="vs-btn lg" disabled style="margin-left: auto; opacity: 0.55;">
+                    <span class="vs-spin" id="proc-btn-spinner" style="border-top-color: currentColor;"></span>
+                    <span id="proc-btn-text">解析中…</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- WORKBENCH SCREEN -->
+        <section id="screen-workbench" class="vs-screen hidden" style="flex-direction: column;">
+            <div class="vs-top">
+                <div class="vs-tabs" id="workbench-tabs">
+                    <button class="vs-tab active" data-tab="summary">全文总结</button>
+                    <button class="vs-tab" data-tab="reading">原文细读</button>
+                    <button class="vs-tab" data-tab="chapter">章节 <span class="count" id="wb-tab-chap-count">0</span></button>
+                    <button class="vs-tab" data-tab="subs">字幕</button>
+                    <button class="vs-tab" data-tab="thinking">思考</button>
+                </div>
+                <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
+                    <button class="vs-btn" id="btn-wb-copy"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
+                    <button class="vs-btn"><span class="material-symbols-outlined mi-sm">download</span>下载</button>
+                    <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;"></div>
+                    <button class="vs-btn ghost icon"><span class="material-symbols-outlined">more_vert</span></button>
+                </div>
+            </div>
+
+            <div class="workbench-grid">
+                <div class="col-scroll">
+                    <div class="vs-player">
+                        <iframe id="wb-player" style="position: absolute; inset: 0; width: 100%; height: 100%; border: 0;" src="about:blank" allowfullscreen></iframe>
+                    </div>
+                    <div class="vs-card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <div id="wb-author-avatar" style="width: 30px; height: 30px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0;"></div>
+                            <div style="flex: 1; min-width: 0;">
+                                <div id="wb-author" style="font-size: 13px; font-weight: 600; color: var(--fg);">...</div>
+                                <div id="wb-author-handle" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">...</div>
+                            </div>
+                            <button class="vs-btn sm">+ 订阅</button>
                         </div>
-                        <h1 class="text-3xl font-bold tracking-tight text-white mb-xs font-headline-lg">视频智能库</h1>
-                        <p class="text-slate-400 text-sm">管理和回顾您以前分析过的视频与总结记录。</p>
+                        <h1 id="wb-title" style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;">...</h1>
+                        <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+                            <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+                                <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">schedule</span>
+                                <span id="wb-duration">--:--</span>
+                            </span>
+                            <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+                                <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">visibility</span>
+                                <span id="wb-views">--</span>
+                            </span>
+                            <span style="margin-left: auto;" class="vs-tag dot ok">已总结</span>
+                        </div>
                     </div>
-                    <!-- View toggle -->
-                    <div class="flex items-center gap-sm bg-white/5 p-1 rounded-xl border border-white/5">
-                        <button class="px-3 py-1.5 bg-[#1a1b26] shadow-md rounded-lg text-indigo-400 font-bold flex items-center gap-1.5 text-xs">
-                            <span class="material-symbols-outlined text-[18px]">grid_view</span>
-                            网格
-                        </button>
-                        <button class="px-3 py-1.5 text-slate-400 hover:text-white rounded-lg flex items-center gap-1.5 text-xs transition-colors">
-                            <span class="material-symbols-outlined text-[18px]">view_list</span>
-                            列表
-                        </button>
-                    </div>
-                </div>
-                
-                <div class="hero-metrics">
-                    <div>
-                        <span>跨平台采集</span>
-                        <strong>B站 / 抖音 / ASR</strong>
-                    </div>
-                    <div>
-                        <span>结构化输出</span>
-                        <strong>摘要 / 章节 / 关键词</strong>
-                    </div>
-                    <div>
-                        <span>本地缓存</span>
-                        <strong>历史记录可追溯</strong>
+                    <div class="vs-card" style="padding: 14px 14px 10px; margin-top: 14px;">
+                        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+                            <span class="material-symbols-outlined mi-sm" style="color: var(--fg-muted);">list</span>
+                            <span class="vs-eyebrow">章节 · <span id="wb-chap-count">0</span></span>
+                        </div>
+                        <div id="wb-chapters-list" style="display: flex; flex-direction: column; gap: 2px;"></div>
                     </div>
                 </div>
+                <div class="col-scroll col-right">
+                    <div style="display: flex; flex-direction: column; gap: 26; padding-bottom: 32px;">
+                        <div class="vs-receipt">
+                            <span class="vs-tag ok dot">总结完成</span>
+                            <span class="seq">
+                                <b id="wb-parsed-at">...</b> · 用时 <span id="wb-proc-time">--</span>s · <span id="wb-tokens">...</span> tok
+                            </span>
+                        </div>
+                        <div class="vs-statstrip" style="margin-top: 26px;">
+                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">--:--</span></div>
+                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">0<span class="u">段</span></span></div>
+                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">0<span class="u">条</span></span></div>
+                            <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>
+                        </div>
+                        <section class="vs-block" style="margin-top: 26px;">
+                            <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>
+                            <p id="wb-overview">...</p>
+                        </section>
+                        <section class="vs-block" style="margin-top: 26px;">
+                            <header class="h"><span class="ix">02</span><h2>亮点</h2><span class="rule"></span><span class="meta"><span id="wb-hl-count">0</span> 条</span></header>
+                            <div id="wb-highlights-list"></div>
+                        </section>
+                        <div id="wb-tags-list" class="vs-tags-inline" style="margin-top: 26px;"></div>
+                        <section class="vs-block" style="margin-top: 26px;">
+                            <header class="h"><span class="ix">03</span><h2>思考</h2><span class="rule"></span></header>
+                            <div id="wb-thoughts-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
+                        </section>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
 
-                <!-- Filter Row -->
-                <div class="mt-lg flex flex-wrap items-center gap-md">
-                    <!-- Date Filter -->
-                    <div class="relative">
-                        <select id="filter-date" class="appearance-none dark-input rounded-lg px-4 py-1.5 pr-9 text-xs font-medium cursor-pointer">
-                            <option value="all">所有时间</option>
-                            <option value="30days">最近 30 天</option>
-                        </select>
-                        <span class="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[18px] pointer-events-none">expand_more</span>
+    <!-- Chat Drawer -->
+    <aside id="chat-drawer" class="vs-chat" style="width: 356px; display: none;">
+        <div class="hd">
+            <span class="material-symbols-outlined mi-md" style="color: var(--accent);">bolt</span>
+            <div style="flex: 1;">
+                <div class="ti">智能问答</div>
+                <div class="sub">AI CHAT ASSISTANT</div>
+            </div>
+            <button class="vs-btn ghost icon" id="btn-chat-close"><span class="material-symbols-outlined mi-sm">close</span></button>
+        </div>
+        <div class="body" id="chat-messages">
+            <div class="msg"><div class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div><div class="bubble"><div class="who">VIDSIGHT · 刚刚</div><div class="txt">嗨！关于这个视频，你想深入了解什么？</div></div></div>
+        </div>
+        <div class="compose"><div class="row"><textarea id="chat-input" placeholder="输入问题，按回车发送..."></textarea><div class="bar"><span class="toggle"><span class="material-symbols-outlined mi-sm">video_library</span> 关联视频</span><div class="right"><button class="vs-btn sm primary" id="btn-chat-send">发送</button></div></div></div></div>
+    </aside>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="vs-screen hidden" style="position: absolute; inset: 0; background: rgba(0,0,0,0.8); z-index: 100; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
+        <div class="vs-card" style="width: 100%; max-width: 480px; padding: 24px; display: flex; flex-direction: column; gap: 20px; box-shadow: var(--sh-4);">
+            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+                <span class="material-symbols-outlined" style="color: var(--accent);">settings</span>
+                <h2 style="font-size: 18px; font-weight: 600;">系统配置</h2>
+                <button class="vs-btn ghost icon" style="margin-left: auto;" id="btn-settings-close"><span class="material-symbols-outlined mi-sm">close</span></button>
+            </div>
+            
+            <div style="display: flex; flex-direction: column; gap: 14px;">
+                <div>
+                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Base</label>
+                    <input id="api_base" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="https://api.deepseek.com/v1" />
+                </div>
+                <div>
+                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Key</label>
+                    <input id="api_key" type="password" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="保存在浏览器本地" />
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                    <div>
+                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">模型名称</label>
+                        <input id="model" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="deepseek-chat" />
                     </div>
-                    <!-- Source Filter -->
-                    <div class="relative">
-                        <select id="filter-source" class="appearance-none dark-input rounded-lg px-4 py-1.5 pr-9 text-xs font-medium cursor-pointer">
-                            <option value="">所有来源</option>
-                            <option value="bilibili">哔哩哔哩 (Bilibili)</option>
-                            <option value="douyin">抖音 (Douyin)</option>
-                            <option value="asr">本地 ASR 音频</option>
-                        </select>
-                        <span class="material-symbols-outlined absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[18px] pointer-events-none">expand_more</span>
+                    <div>
+                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">温度 (Temp)</label>
+                        <input id="temperature" type="number" step="0.1" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="0.2" />
                     </div>
-                    
-                    <div class="h-6 w-px bg-white/5 mx-sm hidden sm:block"></div>
-                    <button onclick="resetFilters()" class="text-indigo-400 text-xs font-bold flex items-center gap-xs hover:underline hover:text-indigo-300">
-                        重置筛选条件
+                </div>
+                <div style="border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px;">
+                    <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save">
+                        保存配置
                     </button>
                 </div>
             </div>
-            
-            <!-- Library Grid -->
-            <div id="library-grid" class="library-grid">
-                <!-- Cards injected dynamically via JS -->
-            </div>
-            
-            <!-- Pagination/Load More -->
-            <div id="library-pagination" class="mt-2xl flex flex-col items-center gap-md">
-                <p id="library-counter" class="text-slate-400 text-xs">正在加载...</p>
-                <button id="load-more-btn" class="px-6 py-2.5 border border-slate-800 text-indigo-400 hover:text-indigo-300 hover:bg-indigo-500/10 font-bold rounded-lg transition-all active:scale-95 flex items-center gap-1.5 text-xs">
-                    加载更多记录
-                    <span class="material-symbols-outlined text-[18px]">expand_more</span>
-                </button>
-            </div>
         </div>
-
-        <!-- ==================== ANALYZER WORKSPACE VIEW ==================== -->
-        <div id="analyzer-view" class="hidden space-y-xl">
-            <!-- Header -->
-            <div class="page-hero analyzer-hero">
-                <div class="eyebrow-pill mb-sm">
-                    <span class="material-symbols-outlined text-[16px]">bolt</span>
-                    Analyst Workspace
-                </div>
-                <h1 class="text-3xl font-bold tracking-tight text-white mb-xs font-headline-lg">视频智能分析工作台</h1>
-                <p class="text-slate-400 text-sm">提供跨平台（B站、抖音）视频链接的字幕抓取、音视频本地转写及 AI 总结。</p>
-            </div>
-
-            <!-- Two-Column Workspace Layout -->
-            <div class="grid grid-cols-1 lg:grid-cols-[380px_1fr] gap-lg items-start relative z-10">
-                
-                <!-- Controls Card (Left Column) -->
-                <div class="glass-panel rounded-2xl p-6 flex flex-col gap-4 sticky top-4">
-                    <h2 class="text-base font-bold text-white pb-2.5 border-b border-white/5 flex items-center gap-2">
-                        <span class="material-symbols-outlined text-indigo-400 text-[20px]">tune</span>
-                        分析设置
-                    </h2>
-                    
-                    <!-- URL Link -->
-                    <div>
-                        <label for="url" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">视频链接</label>
-                        <input id="url" type="text" class="dark-input rounded-lg px-3 py-2 w-full text-xs" placeholder="https://www.bilibili.com/video/BV..." />
-                    </div>
-
-                    <!-- Custom Prompt -->
-                    <div>
-                        <label for="custom_prompt" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">自定义提示词 (可选)</label>
-                        <textarea id="custom_prompt" class="dark-input rounded-lg px-3 py-2 w-full text-xs h-20 resize-y" placeholder="例如：重点提取配料表、提到的书单，或指定总结语言。"></textarea>
-                    </div>
-
-                    <!-- LLM Credentials -->
-                    <div>
-                        <label for="api_base" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">LLM API Base</label>
-                        <input id="api_base" type="text" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="https://api.deepseek.com/v1" />
-                    </div>
-                    
-                    <div>
-                        <label for="api_key" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">LLM API Key</label>
-                        <input id="api_key" type="password" class="dark-input rounded-lg px-3 py-2 w-full text-xs" placeholder="保存在浏览器本地" />
-                    </div>
-
-                    <!-- Model and Temp -->
-                    <div class="grid grid-cols-2 gap-sm">
-                        <div>
-                            <label for="model" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">模型</label>
-                            <input id="model" type="text" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="deepseek-chat" />
-                        </div>
-                        <div>
-                            <label for="temperature" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">温度</label>
-                            <input id="temperature" type="number" step="0.1" min="0" max="2" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="0.2" />
-                        </div>
-                    </div>
-
-                    <!-- Chunk settings -->
-                    <div class="grid grid-cols-2 gap-sm">
-                        <div>
-                            <label for="max_tokens" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">最大 Token 数</label>
-                            <input id="max_tokens" type="number" min="128" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="1800" />
-                        </div>
-                        <div>
-                            <label for="chunk_chars" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">分块字数限制</label>
-                            <input id="chunk_chars" type="number" min="2000" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="7000" />
-                        </div>
-                    </div>
-
-                    <!-- ASR settings -->
-                    <div class="grid grid-cols-2 gap-sm">
-                        <div>
-                            <label for="asr_model" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">ASR 模型大小</label>
-                            <select id="asr_model" class="dark-input rounded-lg px-3 py-2 w-full text-xs">
-                                <option value="tiny">tiny</option>
-                                <option value="base" selected>base</option>
-                                <option value="small">small</option>
-                                <option value="medium">medium</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label for="asr_language" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">ASR 语言</label>
-                            <input id="asr_language" type="text" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="Chinese" />
-                        </div>
-                    </div>
-
-                    <!-- Advanced cache inputs -->
-                    <div class="grid grid-cols-2 gap-sm">
-                        <div>
-                            <label for="max_input_chars" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">LLM 直传上限</label>
-                            <input id="max_input_chars" type="number" min="5000" class="dark-input rounded-lg px-3 py-2 w-full text-xs" value="20000" />
-                        </div>
-                        <div>
-                            <label for="work_dir" class="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1">缓存目录 (可选)</label>
-                            <input id="work_dir" type="text" class="dark-input rounded-lg px-3 py-2 w-full text-xs" placeholder="留空为临时缓存" />
-                        </div>
-                    </div>
-
-                    <!-- Switches -->
-                    <div class="space-y-xs pt-1.5">
-                        <label class="flex items-center gap-2 cursor-pointer text-xs text-slate-300">
-                            <input id="use_llm" type="checkbox" class="rounded text-indigo-500 bg-black/40 border-slate-700/60 focus:ring-violet-500" checked />
-                            <span>使用 LLM 总结</span>
-                        </label>
-                        <label class="flex items-center gap-2 cursor-pointer text-xs text-slate-300">
-                            <input id="allow_asr" type="checkbox" class="rounded text-indigo-500 bg-black/40 border-slate-700/60 focus:ring-violet-500" checked />
-                            <span>无字幕时自动本地转写</span>
-                        </label>
-                        <label class="flex items-center gap-2 cursor-pointer text-xs text-slate-300">
-                            <input id="keep_files" type="checkbox" class="rounded text-indigo-500 bg-black/40 border-slate-700/60 focus:ring-violet-500" />
-                            <span>保留临时音频/转写文件</span>
-                        </label>
-                    </div>
-
-                    <!-- Actions -->
-                    <div class="flex gap-sm pt-4 border-t border-white/5">
-                        <button id="analyze" class="flex-1 bg-gradient-to-r from-violet-600 to-indigo-600 text-white font-bold py-2 px-4 rounded-lg hover:brightness-110 active:scale-95 transition-all text-xs shadow-lg shadow-indigo-500/20 flex items-center justify-center gap-1.5">
-                            <span class="material-symbols-outlined text-[18px]">play_circle</span>
-                            开始分析
-                        </button>
-                        <button id="clear" class="bg-white/5 border border-white/10 text-slate-300 font-bold py-2 px-3 rounded-lg hover:bg-white/10 active:scale-95 transition-all text-xs">
-                            清空
-                        </button>
-                    </div>
-                    
-                    <div id="status" class="status text-xs p-3 rounded-lg hidden"></div>
-                </div>
-
-                <!-- Analysis Workspace Output Cards (Right Column) -->
-                <div class="space-y-lg flex-grow">
-                    
-                    <!-- Row 1: Player & Meta -->
-                    <div class="glass-panel rounded-2xl p-6 grid grid-cols-1 md:grid-cols-2 gap-lg shadow-lg">
-                        <div>
-                            <h2 class="text-base font-bold mb-md text-white flex items-center gap-1.5">
-                                <span class="material-symbols-outlined text-indigo-400 text-[20px]">play_circle</span>
-                                视频播放
-                            </h2>
-                            <iframe id="player" class="w-full aspect-video border-0 rounded-xl bg-black" src="about:blank" allowfullscreen></iframe>
-                        </div>
-                        <div class="flex flex-col justify-between">
-                            <div>
-                                <h2 class="text-base font-bold mb-md text-white flex items-center gap-1.5">
-                                    <span class="material-symbols-outlined text-indigo-400 text-[20px]">info</span>
-                                    基本信息
-                                </h2>
-                                <div id="video_meta" class="space-y-sm text-xs text-slate-300">
-                                    <div class="italic text-slate-500 py-lg text-center border border-dashed border-white/5 rounded-xl">
-                                        输入链接并点击"开始分析"。
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Row 2: LLM Summary & Keywords -->
-                    <div class="grid grid-cols-1 md:grid-cols-3 gap-lg">
-                        <!-- Summary -->
-                        <div class="glass-panel rounded-2xl p-6 md:col-span-2 shadow-lg">
-                            <div class="flex justify-between items-center mb-md">
-                                <h2 class="text-base font-bold text-white flex items-center gap-1.5">
-                                    <span class="material-symbols-outlined text-indigo-400 text-[20px]">auto_stories</span>
-                                    AI 全文智能总结
-                                </h2>
-                                <span class="bg-primary-fixed text-on-primary-fixed-variant px-2.5 py-0.5 rounded-full text-[10px] font-bold" id="summary_mode">Summary</span>
-                            </div>
-                            <h3 class="text-lg font-bold text-indigo-400 mb-md" id="summary_title">等待分析</h3>
-                            <div id="summary_box" class="space-y-md text-slate-300 leading-relaxed max-h-[300px] overflow-y-auto pr-sm">
-                                <div class="italic text-slate-500 py-lg text-center border border-dashed border-white/5 rounded-xl">
-                                    这里会显示 LLM 全文总结或本地摘要。
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Keywords -->
-                        <div class="glass-panel rounded-2xl p-6 shadow-lg">
-                            <h2 class="text-base font-bold text-white mb-md flex items-center gap-1.5">
-                                <span class="material-symbols-outlined text-indigo-400 text-[20px]">sell</span>
-                                核心关键词
-                            </h2>
-                            <div id="keywords" class="flex flex-wrap gap-xs">
-                                <div class="italic text-slate-500 w-full py-lg text-center border border-dashed border-white/5 rounded-xl">
-                                    暂无数据
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Row 3: Chapters -->
-                    <div class="glass-panel rounded-2xl p-6 shadow-lg">
-                        <h2 class="text-base font-bold text-white mb-md flex items-center gap-1.5">
-                            <span class="material-symbols-outlined text-indigo-400 text-[20px]">format_list_bulleted</span>
-                            章节脉络结构
-                        </h2>
-                        <div id="chapters" class="space-y-xs max-h-[320px] overflow-y-auto pr-sm">
-                            <div class="italic text-slate-500 py-lg text-center border border-dashed border-white/5 rounded-xl">
-                                暂无数据
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Row 4: Full Transcript -->
-                    <div class="glass-panel rounded-2xl p-6 shadow-lg">
-                        <div class="flex justify-between items-center mb-md">
-                            <h2 class="text-base font-bold text-white flex items-center gap-1.5">
-                                <span class="material-symbols-outlined text-indigo-400 text-[20px]">notes</span>
-                                音视频原文转写
-                            </h2>
-                            <button class="bg-white/5 border border-white/10 hover:bg-white/10 text-slate-300 hover:text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1" onclick="copyTranscript()">
-                                <span class="material-symbols-outlined text-[16px]">content_copy</span>
-                                复制全文
-                            </button>
-                        </div>
-                        <div id="transcript" class="text-xs leading-relaxed font-mono max-h-[380px] overflow-y-auto p-4 bg-[#0c0d14]/70 border border-white/5 rounded-xl whitespace-pre-wrap text-slate-300">
-                            这里会显示完整转写文本。
-                        </div>
-                    </div>
-
-                </div>
-            </div>
-        </div>
-
     </div>
-</main>
-
-<!-- Floating Action Button -->
-<button onclick="showView('analyzer', true)" class="fixed bottom-lg right-lg w-14 h-14 bg-gradient-to-tr from-violet-600 to-indigo-600 text-white rounded-full shadow-2xl flex items-center justify-center hover:scale-110 active:scale-95 transition-all z-50 group hover:shadow-indigo-500/20">
-    <span class="material-symbols-outlined text-[24px]">add</span>
-    <span class="absolute right-full mr-md bg-slate-900/90 text-white px-3 py-1.5 rounded-lg text-xs font-bold opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity border border-white/5 whitespace-nowrap">开始新分析</span>
-</button>
+</div>
 
 <script src="/static/app.js"></script>
 </body>

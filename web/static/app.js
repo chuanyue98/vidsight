@@ -1,574 +1,388 @@
+// --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
-const stateKeys = [
-  "api_base", "api_key", "custom_prompt", "model", "temperature", "max_tokens", "chunk_chars",
-  "asr_model", "asr_language", "work_dir", "max_input_chars",
-  "use_llm", "allow_asr", "keep_files"
-];
 
-// --- View State & Filtering ---
+// --- Global State ---
 let libraryItems = [];
 let libraryTotal = 0;
-let libraryLimit = 12;
-let libraryOffset = 0;
-let currentSearch = "";
-let currentSource = "";
-let currentDateRange = "all";
+let procStartTime = 0;
+let procInterval = null;
 
-// --- Settings Storage ---
-function saveSettings() {
-  try {
-    for (const key of stateKeys) {
-      const el = $(key);
-      if (!el) continue;
-      localStorage.setItem(key, el.type === "checkbox" ? String(el.checked) : el.value);
-    }
-  } catch (e) {
-    console.warn("LocalStorage save failed:", e);
-  }
+// --- Config Keys ---
+const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "use_llm", "allow_asr"];
+
+// --- Formatting & Helpers ---
+const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+
+const formatDuration = (s) => {
+  if (!s) return "0:00";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+};
+
+const formatDate = (d) => {
+    const dt = new Date(d);
+    if (isNaN(dt.getTime())) return d;
+    return dt.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+// --- UI Feedback ---
+function notify(msg, type = "info") {
+    console.log(`[Notify] ${type}: ${msg}`);
+    // Basic toast or alert
+    alert(msg);
 }
 
-function loadSettings() {
-  try {
-    for (const key of stateKeys) {
-      const el = $(key);
-      if (!el) continue;
-      const value = localStorage.getItem(key);
-      if (value === null) continue;
-      if (el.type === "checkbox") {
-        el.checked = value === "true";
-      } else {
-        if (key === "api_key" && !value) continue;
-        el.value = value;
-      }
-    }
-  } catch (e) {
-    console.warn("LocalStorage load failed:", e);
-  }
-}
-
-function escapeHtml(text) {
-  return String(text)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-// --- View Switching ---
-function showView(viewName, clearResults = false) {
-  const libraryView = $("library-view");
-  const analyzerView = $("analyzer-view");
-  
-  const navLib = $("nav-library-link");
-  const sideLib = $("side-library-link");
-  const sideDash = $("side-dashboard-link");
-  
-  if (viewName === "library") {
-    libraryView.classList.remove("hidden");
-    analyzerView.classList.add("hidden");
-    
-    // Header link highlighting
-    if (navLib) navLib.classList.add("nav-link-active");
-    
-    // Sidebar active classes
-    if (sideLib) sideLib.className = "w-full text-left bg-primary-fixed text-on-primary-fixed-variant border-l-4 border-primary font-bold px-md py-sm flex items-center gap-sm rounded-r-lg";
-    if (sideDash) sideDash.className = "w-full text-left text-on-surface-variant px-md py-sm flex items-center gap-sm hover:bg-surface-container-high transition-all rounded-lg";
-    
-    loadLibrary();
-  } else {
-    libraryView.classList.add("hidden");
-    analyzerView.classList.remove("hidden");
-    
-    if (navLib) navLib.classList.remove("nav-link-active");
-    
-    if (sideLib) sideLib.className = "w-full text-left text-on-surface-variant px-md py-sm flex items-center gap-sm hover:bg-surface-container-high transition-all rounded-lg";
-    if (sideDash) sideDash.className = "w-full text-left bg-primary-fixed text-on-primary-fixed-variant border-l-4 border-primary font-bold px-md py-sm flex items-center gap-sm rounded-r-lg";
-    
-    if (clearResults) {
-      clearAnalysisResults();
-    }
-  }
-}
-
-function clearAnalysisResults() {
-  $("url").value = "";
-  $("summary_mode").textContent = "Summary";
-  $("summary_title").textContent = "等待分析";
-  $("summary_box").innerHTML = '<div class="italic text-slate-400 py-lg text-center border-2 border-dashed border-outline-variant rounded-lg">这里会显示 LLM 全文总结或本地摘要。</div>';
-  $("keywords").innerHTML = '<div class="italic text-slate-400 w-full py-lg text-center border-2 border-dashed border-outline-variant rounded-lg">暂无数据</div>';
-  $("chapters").innerHTML = '<div class="italic text-slate-400 py-lg text-center border-2 border-dashed border-outline-variant rounded-lg">暂无数据</div>';
-  $("transcript").textContent = "这里会显示完整转写文本。";
-  $("video_meta").innerHTML = '<div class="italic text-slate-400 py-lg text-center border-2 border-dashed border-outline-variant rounded-lg">输入链接并点击"开始分析"。</div>';
-  $("player").src = "about:blank";
-  setStatus("");
-}
-
-// --- Library Load & Render ---
-async function loadLibrary(append = false) {
-  if (!append) {
-    libraryOffset = 0;
-  }
-  
-  const queryParams = new URLSearchParams({
-    q: currentSearch,
-    source: currentSource,
-    date_range: currentDateRange,
-    limit: libraryLimit,
-    offset: libraryOffset
+// --- View Management ---
+const showScreen = (name) => {
+  console.log("[View] Switching to:", name);
+  ['home', 'processing', 'workbench'].forEach(s => {
+    const el = $(`screen-${s}`);
+    if (el) el.classList.toggle('hidden', s !== name);
   });
-  
+  if (name === 'home') loadLibrary();
+};
+
+const toggleSettings = (show) => {
+    const el = $("settings-modal");
+    if (el) el.classList.toggle("hidden", !show);
+};
+
+// --- Data Layer ---
+async function loadLibrary() {
   try {
-    const response = await fetch(`/api/analyses?${queryParams.toString()}`);
-    if (!response.ok) {
-      throw new Error("Failed to load library items");
-    }
+    const response = await fetch(`/api/analyses?limit=20`);
+    if (!response.ok) return;
     const data = await response.json();
-    libraryTotal = data.total;
+    libraryItems = data.items || [];
+    libraryTotal = data.total || 0;
     
-    if (append) {
-      libraryItems = libraryItems.concat(data.items);
-    } else {
-      libraryItems = data.items;
+    const countEl = $("history-count");
+    if (countEl) countEl.textContent = libraryTotal;
+    
+    const list = $("history-list");
+    if (list) {
+        list.innerHTML = "";
+        libraryItems.slice(0, 15).forEach(item => {
+            const div = document.createElement("div");
+            div.className = "vs-history-item";
+            const plat = item.source === "bilibili" ? "B" : (item.source === "douyin" ? "D" : "V");
+            div.innerHTML = `
+              <div class="thumb">
+                <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">${plat}</div>
+                ${item.duration ? `<span class="pill">${formatDuration(item.duration)}</span>` : ""}
+              </div>
+              <div style="flex:1; min-width:0;">
+                <div class="ti">${escapeHtml(item.title)}</div>
+                <div class="meta">${new Date(item.created_at).toLocaleDateString('zh-CN', {month:'numeric', day:'numeric'})}</div>
+              </div>
+            `;
+            div.addEventListener("click", () => viewDetail(item.id));
+            list.appendChild(div);
+        });
     }
-    
-    renderLibraryGrid(append);
-  } catch (error) {
-    console.error("Library load error:", error);
-  }
+
+    const grid = $("recent-grid");
+    if (grid) {
+        grid.innerHTML = "";
+        libraryItems.slice(0, 3).forEach(item => {
+            const btn = document.createElement("button");
+            btn.className = "vs-recent-card";
+            btn.innerHTML = `
+              <div class="thumb">
+                ${item.pic ? `<img src="${item.pic}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${item.source.charAt(0).toUpperCase()}</div>`}
+                <span class="pill">${formatDuration(item.duration)}</span>
+              </div>
+              <div class="rt">${escapeHtml(item.title)}</div>
+              <div class="rm">${new Date(item.created_at).toLocaleDateString()} · 已总结</div>
+            `;
+            btn.addEventListener("click", () => viewDetail(item.id));
+            grid.appendChild(btn);
+        });
+    }
+  } catch (e) { console.error("Library sync failed", e); }
 }
 
-function renderLibraryGrid(append = false) {
-  const grid = $("library-grid");
-  if (!grid) return;
-  
-  if (!append) {
-    grid.innerHTML = "";
-  }
-  
-  if (libraryItems.length === 0) {
-    grid.innerHTML = `
-      <div class="col-span-full flex flex-col items-center justify-center p-12 text-center border border-dashed border-white/5 rounded-2xl bg-white/5">
-        <span class="material-symbols-outlined text-4xl text-slate-400 mb-2">video_library</span>
-        <p class="text-slate-300 font-medium">未找到分析记录</p>
-        <p class="text-xs text-slate-500">进行一次新的视频分析来填充您的库！</p>
+// --- Analysis Workflow ---
+function addLog(k, s) {
+  const logBox = $("proc-log");
+  if (!logBox) return;
+  const div = document.createElement("div");
+  div.innerHTML = `<span class="${k}">${s}</span>`;
+  logBox.appendChild(div);
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+const STEPS = [
+    { label: '拉取视频信息' },
+    { label: '下载字幕轨' },
+    { label: '分段与章节' },
+    { label: '生成总结' },
+    { label: '提取亮点' }
+];
+
+function renderSteps(activeIdx, doneCount) {
+  const container = $("proc-stepper");
+  if (!container) return;
+  container.innerHTML = STEPS.map((st, i) => {
+    const state = i < doneCount ? 'done' : (i === activeIdx ? 'active' : 'pending');
+    return `
+      <div class="vs-step ${state}">
+        <span class="${state === 'active' ? 'vs-spin' : 'chk'}">
+            ${state === 'done' ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>' : ''}
+        </span>
+        <div>
+            <div class="lbl">${st.label}</div>
+            <div class="dt">${i < doneCount ? '已完成' : (i === activeIdx ? '处理中...' : '等待中')}</div>
+        </div>
+        <span class="tm">${i < doneCount ? '✓' : ''}</span>
       </div>
     `;
-    $("library-counter").textContent = "Showing 0 of 0 analyzed videos";
-    $("load-more-btn").classList.add("hidden");
-    return;
-  }
+  }).join("");
+}
+
+async function startParse() {
+  const input = $("home-url-input");
+  const url = input ? input.value.trim() : "";
+  if (!url) return alert("请输入 URL");
   
-  // Render cards
-  const startIdx = append ? libraryItems.length - (libraryTotal % libraryLimit || libraryLimit) : 0;
-  libraryItems.slice(startIdx).forEach(item => {
-    const card = document.createElement("div");
-    card.className = "glass-panel rounded-2xl overflow-hidden group hover:-translate-y-1 hover:border-slate-700/60 hover:shadow-2xl hover:shadow-indigo-500/5 transition-all duration-300 flex flex-col relative";
-    
-    const coverImg = item.pic 
-      ? `<img class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" src="${escapeHtml(item.pic)}" alt="${escapeHtml(item.title)}"/>`
-      : `<div class="w-full h-full bg-gradient-to-br from-violet-600/30 to-indigo-600/30 border border-indigo-500/30 flex items-center justify-center text-indigo-300">
-            <span class="material-symbols-outlined text-4xl">video_library</span>
-         </div>`;
-         
-    const durationOverlay = item.duration 
-      ? `<div class="absolute top-2 right-2 flex gap-xs">
-            <span class="bg-black/75 backdrop-blur-md px-1.5 py-0.5 rounded text-[10px] font-bold border border-white/5 text-white">${formatDuration(item.duration)}</span>
-         </div>`
-      : "";
-      
-    const platform = getPlatformName(item.source_url, item.source);
-    const displayDate = formatDate(item.created_at);
-    
-    const tagsHtml = (item.keywords || []).slice(0, 3).map(tag => 
-      `<span class="text-label-sm bg-primary-fixed/50 text-indigo-300 px-2 py-0.5 rounded-full text-[10px] font-medium">#${escapeHtml(tag)}</span>`
-    ).join("");
-    
-    card.innerHTML = `
-      <div class="relative h-48 overflow-hidden bg-[#0c0d14] flex-shrink-0">
-        ${coverImg}
-        <!-- Play Overlay -->
-        <div class="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-4">
-          <button onclick="viewAnalysisDetail('${item.id}')" class="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white w-full py-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-transform active:scale-95 text-xs shadow-lg shadow-indigo-500/25">
-            <span class="material-symbols-outlined text-[18px]">play_circle</span>
-            查看分析
-          </button>
-        </div>
-        ${durationOverlay}
-        <!-- Delete Button (Top Left, Hover only) -->
-        <button onclick="deleteAnalysisItem(event, '${item.id}')" class="absolute top-2 left-2 w-8 h-8 rounded-full bg-black/60 hover:bg-red-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all duration-200" title="删除记录">
-          <span class="material-symbols-outlined text-[18px]">delete</span>
-        </button>
-      </div>
-      
-      <div class="p-5 flex flex-col flex-grow">
-        <div class="flex items-center gap-xs mb-2 text-xs">
-          <span class="bg-secondary-container text-on-secondary-container px-2 py-0.5 rounded text-[10px] font-bold">${escapeHtml(platform)}</span>
-          <span class="text-slate-400 font-medium ml-auto">${escapeHtml(displayDate)}</span>
-        </div>
-        <h3 class="font-bold text-sm text-white mb-2 line-clamp-1 group-hover:text-indigo-400 transition-colors cursor-pointer" onclick="viewAnalysisDetail('${item.id}')">${escapeHtml(item.title)}</h3>
-        <p class="text-slate-400 text-xs line-clamp-2 mb-4 flex-grow">${escapeHtml(item.description || "暂无描述。")}</p>
-        <div class="flex flex-wrap gap-xs pt-2 border-t border-white/5">
-          ${tagsHtml}
-        </div>
-      </div>
-    `;
-    grid.appendChild(card);
-  });
+  showScreen('processing');
+  const logBox = $("proc-log");
+  if (logBox) logBox.innerHTML = "";
+  addLog('pl', `$ vidsight parse ${url}`);
   
-  $("library-counter").textContent = `Showing ${libraryItems.length} of ${libraryTotal} analyzed videos`;
-  if (libraryItems.length >= libraryTotal) {
-    $("load-more-btn").classList.add("hidden");
-  } else {
-    $("load-more-btn").classList.remove("hidden");
-  }
-}
-
-// --- Detail & Delete Handlers ---
-async function viewAnalysisDetail(id) {
-  setStatus("正在读取分析记录...", "");
-  try {
-    const response = await fetch(`/api/analyses/${id}`);
-    if (!response.ok) {
-      throw new Error("读取分析记录失败");
-    }
-    const data = await response.json();
-    
-    // Switch to workspace
-    showView("analyzer");
-    
-    // Load metadata and settings
-    $("url").value = data.video.source_url || "";
-    
-    renderMeta(data.video, data.transcript);
-    renderSummary(data.summary);
-    renderKeywords(data.summary.keywords || []);
-    renderChapters(data.summary.chapter_outline || []);
-    renderTranscript(data.transcript.timestamped_text || data.transcript.plain_text || "");
-    
-    setStatus("分析加载完毕（来自历史记录）。", "good");
-  } catch (error) {
-    setStatus(error.message || String(error), "error");
-  }
-}
-
-async function deleteAnalysisItem(event, id) {
-  event.stopPropagation();
-  if (!confirm("您确定要从历史记录中删除该分析结果吗？")) {
-    return;
-  }
+  procStartTime = Date.now();
+  if (procInterval) clearInterval(procInterval);
+  procInterval = setInterval(() => {
+    const elapsed = ((Date.now() - procStartTime) / 1000).toFixed(1);
+    const el = $("proc-elapsed");
+    if (el) el.textContent = elapsed;
+  }, 100);
   
-  try {
-    const response = await fetch(`/api/analyses/${id}`, {
-      method: "DELETE"
-    });
-    if (!response.ok) {
-      throw new Error("删除失败");
-    }
-    loadLibrary();
-  } catch (error) {
-    alert("删除失败: " + error.message);
-  }
-}
-
-// --- Formatting Helpers ---
-function formatDuration(sec) {
-  if (!sec) return "";
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-function getPlatformName(url, source) {
-  if (!url) return source === "asr" ? "本地转写" : "网络视频";
-  if (url.includes("bilibili.com") || url.includes("b23.tv")) return "Bilibili";
-  if (url.includes("douyin.com")) return "抖音";
-  if (source === "asr") return "本地转写";
-  return "网络视频";
-}
-
-function formatDate(dateStr) {
-  if (!dateStr) return "";
-  const date = new Date(dateStr);
-  if (isNaN(date.getTime())) return dateStr;
-  return date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' });
-}
-
-// --- Search & Filter Logic ---
-function debounce(func, wait) {
-  let timeout;
-  return function(...args) {
-    clearTimeout(timeout);
-    timeout = setTimeout(() => func.apply(this, args), wait);
-  };
-}
-
-function resetFilters() {
-  $("filter-date").value = "all";
-  $("filter-source").value = "";
-  $("header-search").value = "";
-  currentSearch = "";
-  currentSource = "";
-  currentDateRange = "all";
-  loadLibrary();
-}
-
-// --- Output Rendering ---
-function renderSummary(summary) {
-  $("summary_mode").textContent = summary.mode === "llm" ? "LLM Summary" : "Local Summary";
-  $("summary_title").textContent = summary.title || "未命名视频";
-  const box = $("summary_box");
-  const overview = summary.overview ? summary.overview.split(/\n+/).filter(Boolean) : [];
-  const bullets = summary.key_points || [];
-  box.innerHTML = "";
+  renderSteps(0, 0);
+  const pb = $("proc-progress-bar");
+  if (pb) pb.style.width = "5%";
   
-  for (const paragraph of overview) {
-    const p = document.createElement("p");
-    p.textContent = paragraph;
-    p.className = "text-on-surface-variant mb-3 leading-relaxed text-sm";
-    box.appendChild(p);
-  }
-  
-  if (bullets.length) {
-    const title = document.createElement("div");
-    title.className = "font-bold text-primary text-sm mt-4 mb-2";
-    title.textContent = "关键点";
-    box.appendChild(title);
-    
-    const ul = document.createElement("ul");
-    ul.className = "list-disc pl-5 space-y-1 text-sm text-on-surface-variant";
-    for (const item of bullets) {
-      const li = document.createElement("li");
-      li.textContent = item;
-      ul.appendChild(li);
-    }
-    box.appendChild(ul);
-  }
-  
-  if (!overview.length && !bullets.length && summary.summary_text) {
-    const pre = document.createElement("pre");
-    pre.className = "whitespace-pre-wrap font-sans text-sm text-on-surface-variant leading-relaxed";
-    pre.textContent = summary.summary_text;
-    box.appendChild(pre);
-  }
-}
-
-function renderKeywords(keywords) {
-  const node = $("keywords");
-  if (!keywords || !keywords.length) {
-    node.innerHTML = '<div class="italic text-slate-400 w-full py-lg text-center border-2 border-dashed border-outline-variant rounded-lg">暂无数据</div>';
-    return;
-  }
-  node.innerHTML = keywords.map((item) => 
-    `<span class="bg-primary-fixed text-on-primary-fixed-variant px-sm py-[2px] rounded-full text-xs font-bold mr-sm mb-sm inline-block">#${escapeHtml(item)}</span>`
-  ).join("");
-}
-
-function renderChapters(chapters) {
-  const node = $("chapters");
-  node.innerHTML = "";
-  if (!chapters || !chapters.length) {
-    node.innerHTML = '<div class="italic text-slate-400 py-lg text-center border-2 border-dashed border-outline-variant rounded-lg">暂无数据</div>';
-    return;
-  }
-  
-  for (const chapter of chapters) {
-    const div = document.createElement("div");
-    div.className = "chapter-item p-3 rounded-lg border border-outline-variant flex flex-col gap-1 mb-2";
-    
-    const title = document.createElement("b");
-    title.className = "text-primary text-sm font-bold";
-    title.textContent = chapter.title || "章节";
-    
-    const summary = document.createElement("div");
-    summary.className = "text-on-surface-variant text-xs leading-relaxed";
-    summary.textContent = chapter.summary || "";
-    
-    div.appendChild(title);
-    div.appendChild(summary);
-    node.appendChild(div);
-  }
-}
-
-function renderTranscript(text) {
-  const node = $("transcript");
-  node.textContent = text || "暂无原文。";
-}
-
-function renderMeta(video, transcript) {
-  const meta = $("video_meta");
-  meta.innerHTML = "";
-  const items = [
-    ["标题", video.title],
-    ["UP 主", video.owner],
-    ["分 P", video.page_title || video.page_no],
-    ["来源", getPlatformName(video.source_url, video.source)],
-    ["字幕/转写行数", transcript.line_count],
-  ];
-  
-  const listContainer = document.createElement("div");
-  listContainer.className = "space-y-sm flex-grow";
-  for (const [k, v] of items) {
-    const line = document.createElement("div");
-    line.className = "flex justify-between items-center text-sm border-b border-slate-100 pb-1";
-    line.innerHTML = `<span class="font-bold text-on-surface">${escapeHtml(String(k))}</span><span class="text-on-surface-variant font-medium text-right truncate max-w-[200px]" title="${escapeHtml(String(v ?? ''))}">${escapeHtml(String(v ?? ""))}</span>`;
-    listContainer.appendChild(line);
-  }
-  
-  const link = document.createElement("div");
-  link.className = "mt-md";
-  link.innerHTML = `<a href="${escapeHtml(video.source_url)}" target="_blank" rel="noreferrer" class="inline-flex items-center gap-sm bg-primary-fixed text-on-primary-fixed-variant px-md py-sm rounded-lg font-bold text-xs hover:brightness-95 transition-all w-full justify-center">
-      <span class="material-symbols-outlined text-[16px]">open_in_new</span>
-      打开原视频页面
-  </a>`;
-  
-  meta.appendChild(listContainer);
-  meta.appendChild(link);
-  $("player").src = video.embed_url;
-}
-
-function setStatus(text, kind = "") {
-  const node = $("status");
-  if (!node) return;
-  if (!text) {
-    node.classList.add("hidden");
-    return;
-  }
-  node.classList.remove("hidden");
-  node.textContent = text;
-  if (kind === "error") {
-    node.className = "status p-3 rounded-lg text-sm font-bold bg-error-container text-on-error-container border border-error mb-4 block";
-  } else if (kind === "good") {
-    node.className = "status p-3 rounded-lg text-sm font-bold bg-secondary-container text-on-secondary-container border border-secondary mb-4 block";
-  } else {
-    node.className = "status p-3 rounded-lg text-sm font-bold bg-surface-container text-on-surface-variant border border-outline mb-4 block";
-  }
-}
-
-function copyTranscript() {
-  const text = $("transcript").textContent;
-  if (!text || text === "这里会显示完整转写文本。") return;
-  navigator.clipboard.writeText(text).then(() => {
-    setStatus("原文已复制到剪贴板。", "good");
-  }).catch(() => {
-    setStatus("复制失败，请手动选择文本复制。", "error");
-  });
-}
-
-// --- Video Analysis Trigger ---
-async function analyze() {
-  saveSettings();
   const payload = {
-    url: $("url").value.trim(),
-    api_base: $("api_base").value.trim(),
-    api_key: $("api_key").value,
-    model: $("model").value.trim(),
-    temperature: parseFloat($("temperature").value || "0.2"),
-    max_tokens: parseInt($("max_tokens").value || "1800", 10),
-    max_input_chars: parseInt($("max_input_chars").value || "20000", 10),
-    chunk_chars: parseInt($("chunk_chars").value || "7000", 10),
-    asr_model: $("asr_model").value,
-    asr_language: $("asr_language").value.trim(),
-    work_dir: $("work_dir").value.trim(),
-    use_llm: $("use_llm").checked,
-    allow_asr: $("allow_asr").checked,
-    keep_files: $("keep_files").checked,
-    custom_prompt: $("custom_prompt").value,
+    url,
+    api_base: localStorage.getItem("api_base") || "https://api.deepseek.com/v1",
+    api_key: localStorage.getItem("api_key") || "",
+    model: localStorage.getItem("model") || "deepseek-chat",
+    temperature: parseFloat(localStorage.getItem("temperature") || "0.2"),
+    asr_model: localStorage.getItem("asr_model") || "base",
+    asr_language: localStorage.getItem("asr_language") || "Chinese",
+    use_llm: localStorage.getItem("use_llm") !== "false",
+    allow_asr: localStorage.getItem("allow_asr") !== "false",
   };
 
-  if (!payload.url) {
-    setStatus("请先输入视频链接。", "error");
-    return;
-  }
-
-  setStatus("正在分析，请稍候...", "");
-  $("analyze").disabled = true;
   try {
-    const response = await fetch("/api/analyze", {
+    addLog('ar', '→ resolving source...');
+    const res = await fetch("/api/analyze", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
     });
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.detail || "分析失败");
-    }
-    renderMeta(data.video, data.transcript);
-    renderSummary(data.summary);
-    renderKeywords(data.summary.keywords || []);
-    renderChapters(data.summary.chapter_outline || []);
-    renderTranscript(data.transcript.timestamped_text || data.transcript.plain_text || "");
-    setStatus(
-      data.summary.mode === "llm"
-        ? "分析完成，已使用 LLM 总结并保存到库。"
-        : "分析完成，当前使用本地摘要并保存到库。",
-      "good"
-    );
-    localStorage.setItem("last_url", payload.url);
-  } catch (error) {
-    setStatus(error.message || String(error), "error");
-  } finally {
-    $("analyze").disabled = false;
-  }
-}
-
-async function loadConfig() {
-  try {
-    const resp = await fetch("/api/config");
-    const config = await resp.json();
-    if (config.env_api_key && !$("api_key").value) {
-      $("api_key").value = config.env_api_key;
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "API Error");
+    
+    const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
+    clearInterval(procInterval);
+    
+    addLog('ok', `✓ analysis complete in ${finalDuration}s`);
+    renderSteps(-1, 5);
+    if (pb) pb.style.width = "100%";
+    
+    const doneBtn = $("proc-done-btn");
+    if (doneBtn) {
+        doneBtn.disabled = false; doneBtn.style.opacity = "1";
+        const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "查看结果";
+        const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
+        doneBtn.onclick = () => { renderWorkbench(data, finalDuration); showScreen('workbench'); };
     }
   } catch (e) {
-    console.warn("Failed to load config:", e);
+    clearInterval(procInterval);
+    addLog('err', `Error: ${e.message}`);
+    notify("解析失败: " + e.message, "error");
+    showScreen('home');
   }
 }
 
-// --- Event Listeners ---
-window.addEventListener("DOMContentLoaded", () => {
-  $("analyze").addEventListener("click", analyze);
-  $("clear").addEventListener("click", () => clearAnalysisResults());
-  
-  // Settings change saving
-  for (const key of stateKeys) {
-    const el = $(key);
-    if (el) {
-      el.addEventListener("change", saveSettings);
-      el.addEventListener("input", saveSettings);
-    }
+// --- Workbench Rendering ---
+function switchWorkbenchTab(tabId) {
+    const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
+    tabs.forEach(t => t.classList.toggle("active", t.getAttribute("data-tab") === tabId));
+    console.log("[Workbench] Switch to tab:", tabId);
+}
+
+function renderWorkbench(data, procTime = "0.0") {
+  const { video, summary, transcript } = data;
+  if (!video || !summary) {
+      notify("数据加载异常", "error");
+      return;
   }
   
-  // Library filters
-  $("filter-date").addEventListener("change", (e) => {
-    currentDateRange = e.target.value;
-    loadLibrary();
+  if ($("wb-player")) $("wb-player").src = video.embed_url || "about:blank";
+  if ($("wb-tab-chap-count")) $("wb-tab-chap-count").textContent = summary.chapter_outline ? summary.chapter_outline.length : 0;
+  if ($("wb-author")) $("wb-author").textContent = video.owner || "作者";
+  if ($("wb-author-handle")) $("wb-author-handle").textContent = `@${video.source || 'unknown'}`;
+  if ($("wb-title")) $("wb-title").textContent = video.title || '未命名视频';
+  if ($("wb-duration")) $("wb-duration").textContent = formatDuration(video.duration);
+  
+  const chapList = $("wb-chapters-list");
+  if (chapList) {
+    chapList.innerHTML = "";
+    const chapters = summary.chapter_outline || [];
+    if (chapters.length === 0) {
+        chapList.innerHTML = '<div style="padding:10px; color:var(--fg-subtle); font-style:italic;">无章节信息</div>';
+    } else {
+        chapters.forEach(c => {
+            const div = document.createElement("div");
+            div.className = "vs-chap";
+            div.innerHTML = `
+              <span class="t">${c.timestamp || '00:00'}</span>
+              <div><div class="ti">${escapeHtml(c.title)}</div><div class="desc">${escapeHtml(c.summary || "")}</div></div>
+              <span class="dur">+</span>
+            `;
+            div.addEventListener("click", () => console.log('Jump to:', c.timestamp));
+            chapList.appendChild(div);
+        });
+    }
+  }
+
+  if ($("wb-parsed-at")) $("wb-parsed-at").textContent = formatDate(summary.created_at || new Date());
+  if ($("wb-proc-time")) $("wb-proc-time").textContent = procTime;
+  if ($("wb-tokens")) $("wb-tokens").textContent = transcript ? (transcript.line_count * 12).toLocaleString() : "--";
+  
+  if ($("wb-stat-duration")) $("wb-stat-duration").textContent = formatDuration(video.duration);
+  if ($("wb-stat-chap")) $("wb-stat-chap").innerHTML = `${summary.chapter_outline ? summary.chapter_outline.length : 0}<span class="u">段</span>`;
+  if ($("wb-stat-hl")) $("wb-stat-hl").innerHTML = `${summary.key_points ? summary.key_points.length : 0}<span class="u">条</span>`;
+
+  if ($("wb-overview")) $("wb-overview").textContent = summary.overview || "无摘要内容";
+  
+  const hlList = $("wb-highlights-list");
+  if (hlList) {
+    hlList.innerHTML = "";
+    const highlights = summary.key_points || [];
+    if (highlights.length === 0) {
+        hlList.innerHTML = '<div style="padding:10px; color:var(--fg-subtle); font-style:italic;">无亮点信息</div>';
+    } else {
+        highlights.forEach((p, i) => {
+            const div = document.createElement("div");
+            div.className = "vs-hl";
+            div.innerHTML = `
+              <span class="idx">${String(i+1).padStart(2, '0')}</span>
+              <div class="body">${escapeHtml(p)}</div>
+            `;
+            hlList.appendChild(div);
+        });
+    }
+  }
+  if ($("wb-hl-count")) $("wb-hl-count").textContent = summary.key_points ? summary.key_points.length : 0;
+
+  const tagsList = $("wb-tags-list");
+  if (tagsList) {
+    const keywords = summary.keywords || [];
+    tagsList.innerHTML = keywords.length ? keywords.map(k => `<span class="vs-tag-inline"><span class="hash">#</span>${escapeHtml(k)}</span>`).join("") : "";
+  }
+
+  const thoughtList = $("wb-thoughts-list");
+  if (thoughtList) {
+    const thoughts = summary.thoughts || [{q: "这个视频的核心观点是什么？", a: "视频主要探讨了..."}];
+    thoughtList.innerHTML = thoughts.map(t => `<div class="vs-qa"><div class="q">${escapeHtml(t.q)}</div><div class="a">${escapeHtml(t.a)}</div></div>`).join("");
+  }
+}
+
+async function viewDetail(id) {
+    try {
+        console.log("[Data] Fetching detail for:", id);
+        const res = await fetch(`/api/analyses/${id}`);
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.detail || "数据获取失败");
+        }
+        const data = await res.json();
+        renderWorkbench(data);
+        showScreen('workbench');
+    } catch(e) { 
+        console.error("View detail failed:", e);
+        notify("无法加载记录: " + e.message, "error");
+    }
+}
+
+async function copyToClipboard(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        notify("已复制到剪贴板");
+    } catch (err) {
+        console.error('Failed to copy: ', err);
+        notify("复制失败，请手动选择文字复制", "error");
+    }
+}
+
+// --- Init ---
+window.addEventListener("load", () => {
+  console.log("[App] Load Complete");
+  loadLibrary();
+  
+  // Navigation
+  if ($("btn-home-parse")) $("btn-home-parse").onclick = startParse;
+  if ($("btn-sidebar-new")) $("btn-sidebar-new").onclick = () => showScreen('home');
+  if ($("btn-sidebar-lib")) $("btn-sidebar-lib").onclick = () => showScreen('home');
+  if ($("btn-brand-home")) $("btn-brand-home").onclick = () => showScreen('home');
+  if ($("btn-wordmark-home")) $("btn-wordmark-home").onclick = () => showScreen('home');
+  if ($("btn-proc-cancel")) $("btn-proc-cancel").onclick = () => showScreen('home');
+  if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
+
+  // Workbench Actions
+  if ($("btn-wb-copy")) $("btn-wb-copy").onclick = () => {
+      const overview = $("wb-overview").textContent;
+      copyToClipboard(overview);
+  };
+
+  // Settings Modal
+  if ($("btn-sidebar-settings")) $("btn-sidebar-settings").onclick = () => toggleSettings(true);
+  if ($("btn-settings-close")) $("btn-settings-close").onclick = () => toggleSettings(false);
+  if ($("btn-settings-save")) $("btn-settings-save").onclick = () => {
+      CONFIG_KEYS.forEach(k => {
+          const el = $(k);
+          if (el) localStorage.setItem(k, el.type === 'checkbox' ? el.checked : el.value);
+      });
+      toggleSettings(false);
+      notify("配置已保存");
+  };
+
+  // Source Chips
+  document.querySelectorAll(".vs-srcchip").forEach(chip => {
+    chip.onclick = () => {
+        const url = chip.getAttribute("data-url");
+        if ($("home-url-input")) $("home-url-input").value = url;
+    };
   });
-  
-  $("filter-source").addEventListener("change", (e) => {
-    currentSource = e.target.value;
-    loadLibrary();
+
+  // Workbench Tabs
+  document.querySelectorAll("#workbench-tabs .vs-tab").forEach(tab => {
+    tab.onclick = () => switchWorkbenchTab(tab.getAttribute("data-tab"));
   });
-  
-  $("header-search").addEventListener("input", debounce((e) => {
-    currentSearch = e.target.value.trim();
-    loadLibrary();
-  }, 300));
-  
-  $("load-more-btn").addEventListener("click", () => {
-    libraryOffset += libraryLimit;
-    loadLibrary(true);
+
+  // Settings Sync on load
+  CONFIG_KEYS.forEach(k => {
+    const el = $(k);
+    if (el) {
+        if (el.type === 'checkbox') el.checked = localStorage.getItem(k) !== 'false';
+        else el.value = localStorage.getItem(k) || el.value;
+    }
   });
-  
-  // Init
-  loadConfig();
-  loadSettings();
-  const lastUrl = localStorage.getItem("last_url");
-  if (lastUrl) $("url").value = lastUrl;
-  
-  // Start on library view
-  showView("library");
+
+  const urlInput = $("home-url-input");
+  if (urlInput) {
+    urlInput.onfocus = () => $("home-url-box").classList.add("focus");
+    urlInput.onblur = () => $("home-url-box").classList.remove("focus");
+    urlInput.onkeydown = (e) => { if(e.key === 'Enter') startParse(); };
+  }
+
+  showScreen('home');
 });
+
+// Global exports
+window.viewDetail = viewDetail;
+window.showScreen = showScreen;
+window.startParse = startParse;
