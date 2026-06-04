@@ -468,9 +468,37 @@ function switchWorkbenchTab(tabId) {
 function renderReadingMode(transcript) {
     const container = $("wb-reading-content");
     if (!container) return;
-    
+
     container.innerHTML = "";
     readingParagraphs = [];
+
+    // Documents carry ordered blocks (text/heading/image) — render them in place
+    // so images stay next to the text they belong with.
+    const blocks = transcript.blocks || [];
+    if (blocks.length > 0) {
+        blocks.forEach(b => {
+            if (!b || !b.type) return;
+            let el;
+            if (b.type === "image") {
+                el = document.createElement("img");
+                el.src = b.src;
+                el.loading = "lazy";
+                el.style.cssText = "max-width:100%; border-radius:8px; margin:14px 0; display:block;";
+            } else if (b.type === "heading") {
+                const level = Math.min(Math.max(b.level || 2, 1), 4);
+                el = document.createElement("h" + level);
+                el.textContent = b.text;
+                el.style.cssText = "font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;";
+            } else {
+                el = document.createElement("p");
+                el.textContent = b.text;
+                el.style.cssText = "color:var(--fg-2); line-height:1.8; margin:0 0 14px;";
+            }
+            container.appendChild(el);
+        });
+        return;
+    }
+
     const lines = transcript.lines || [];
     if (lines.length === 0) {
         container.innerHTML = '<div style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>';
@@ -579,10 +607,11 @@ function renderWorkbench(data, procTime = "0.0") {
       }
   }
 
-  // Render Images from Archive or Video object
-  if (archive && archive.images && archive.images.length > 0) {
+  // Render Images from Archive or Video object.
+  // Documents show images inline in the reading view, so skip the flat gallery.
+  if (!docMode && archive && archive.images && archive.images.length > 0) {
       renderImages(archive.images);
-  } else if (video.images && video.images.length > 0) {
+  } else if (!docMode && video.images && video.images.length > 0) {
       renderImages(video.images);
   } else {
       const imgCont = $("wb-images-container");

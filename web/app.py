@@ -351,6 +351,23 @@ def archive_task(url: str, platform: str, external_id: str, images: list[Any] | 
                     "UPDATE analyses SET archive_json = ? WHERE id = ?",
                     (json.dumps(archive_data, ensure_ascii=False), entry_id)
                 )
+                # Repoint inline document images to their archived local copies so
+                # the saved content survives the original (zhihu) URLs expiring.
+                image_map = archive_data.get("image_map") or {}
+                if image_map:
+                    row = conn.execute("SELECT blocks_json FROM analyses WHERE id = ?", (entry_id,)).fetchone()
+                    if row and row[0]:
+                        blocks = json.loads(row[0])
+                        changed = False
+                        for block in blocks:
+                            if block.get("type") == "image" and block.get("src") in image_map:
+                                block["src"] = image_map[block["src"]]
+                                changed = True
+                        if changed:
+                            conn.execute(
+                                "UPDATE analyses SET blocks_json = ? WHERE id = ?",
+                                (json.dumps(blocks, ensure_ascii=False), entry_id)
+                            )
     except Exception as e:
         print(f"Background archiving failed: {e}")
     finally:
@@ -469,11 +486,12 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                     "timestamped_text": timestamped_text,
                     "line_count": len(lines),
                     "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
+                    "blocks": content.blocks or [],
                 },
                 "summary": {**summary, "mode": mode},
             }
             save_analysis(payload)
-            
+
             if config.allow_archive:
                 # 如果已经有了缓存的视频（比如刚给 ASR 下载过，或者是复用了本地库的），归档几乎是瞬间的
                 # 为了让前端立刻能用本地播放器，我们在这里提前构建 archive_data 并塞入 payload
@@ -514,14 +532,17 @@ def init_db():
                 lines_json TEXT,
                 summary TEXT,
                 archive_json TEXT,
+                blocks_json TEXT,
+                content_type TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        # 尝试添加 archive_json 列（如果已存在则忽略）
-        try:
-            conn.execute("ALTER TABLE analyses ADD COLUMN archive_json TEXT")
-        except sqlite3.OperationalError:
-            pass
+        # 尝试添加新列（如果已存在则忽略）
+        for column in ("archive_json TEXT", "blocks_json TEXT", "content_type TEXT"):
+            try:
+                conn.execute(f"ALTER TABLE analyses ADD COLUMN {column}")
+            except sqlite3.OperationalError:
+                pass
 
 
 init_db()
@@ -536,9 +557,9 @@ def save_analysis(payload: dict[str, Any]):
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
             INSERT INTO analyses (
-                id, title, owner, description, pic, duration, source_url, embed_url, source, 
-                plain_text, timestamped_text, lines_json, summary, archive_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, title, owner, description, pic, duration, source_url, embed_url, source,
+                plain_text, timestamped_text, lines_json, summary, archive_json, blocks_json, content_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -553,6 +574,8 @@ def save_analysis(payload: dict[str, Any]):
                 lines_json=excluded.lines_json,
                 summary=excluded.summary,
                 archive_json=COALESCE(excluded.archive_json, analyses.archive_json),
+                blocks_json=excluded.blocks_json,
+                content_type=excluded.content_type,
                 created_at=CURRENT_TIMESTAMP
         """, (
             video.get("id") or video.get("bvid"),
@@ -568,7 +591,9 @@ def save_analysis(payload: dict[str, Any]):
             transcript["timestamped_text"],
             json.dumps(transcript["lines"], ensure_ascii=False),
             json.dumps(summary, ensure_ascii=False),
-            json.dumps(archive, ensure_ascii=False) if archive else None
+            json.dumps(archive, ensure_ascii=False) if archive else None,
+            json.dumps(transcript.get("blocks"), ensure_ascii=False) if transcript.get("blocks") else None,
+            video.get("content_type")
         ))
 
 
@@ -900,6 +925,15 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
         except Exception:
             pass
 
+        blocks_data = []
+        try:
+            if row["blocks_json"]:
+                blocks_data = json.loads(row["blocks_json"])
+        except Exception:
+            pass
+
+        images_data = [b["src"] for b in blocks_data if b.get("type") == "image"]
+
         return {
             "video": {
                 "title": row["title"],
@@ -913,12 +947,15 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
                 "source_url": row["source_url"],
                 "embed_url": row["embed_url"],
                 "source": row["source"],
+                "content_type": row["content_type"],
+                "images": images_data,
             },
             "transcript": {
                 "plain_text": row["plain_text"],
                 "timestamped_text": row["timestamped_text"],
                 "lines": lines_data,
                 "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else 0,
+                "blocks": blocks_data,
             },
             "summary": summary_data,
             "archive": archive_data,

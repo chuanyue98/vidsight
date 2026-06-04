@@ -17,61 +17,36 @@ from core import SubtitleLine, VideoSummaryError, clean_text
 COOKIE_FILE_ENV = "VIDSIGHT_COOKIE_FILE"
 
 
-class TextHTMLParser(HTMLParser):
-    BLOCK_TAGS = {"address", "article", "blockquote", "br", "div", "h1", "h2", "h3", "h4", "li", "p", "section"}
+class BlockHTMLParser(HTMLParser):
+    """Parse article HTML into an ordered list of blocks, preserving the
+    reading order of text, headings and images so they can be re-flowed inline.
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.parts: list[str] = []
-        self.skip_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"script", "style"}:
-            self.skip_depth += 1
-            return
-        if self.skip_depth:
-            return
-        if tag in self.BLOCK_TAGS:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style"} and self.skip_depth:
-            self.skip_depth -= 1
-            return
-        if self.skip_depth:
-            return
-        if tag in self.BLOCK_TAGS:
-            self.parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if not self.skip_depth:
-            self.parts.append(data)
-
-    def text(self) -> str:
-        return clean_text("\n".join(part.strip() for part in self.parts if part.strip()))
-
-
-class SectionHTMLParser(HTMLParser):
-    """Split article HTML into sections keyed by their headings (h1–h4)."""
+    Each block is one of:
+      {"type": "heading", "level": int, "text": str}
+      {"type": "text", "text": str}
+      {"type": "image", "src": str}
+    """
 
     HEADING_TAGS = {"h1", "h2", "h3", "h4"}
-    BLOCK_TAGS = TextHTMLParser.BLOCK_TAGS
+    PARA_TAGS = {"address", "article", "blockquote", "div", "li", "p", "section"}
 
     def __init__(self) -> None:
         super().__init__()
-        self.sections: list[tuple[str | None, str]] = []
-        self.current_title: str | None = None
-        self.current_parts: list[str] = []
+        self.blocks: list[dict] = []
+        self.text_buf: list[str] = []
         self.heading_buf: list[str] = []
         self.skip_depth = 0
         self.in_heading = False
+        self.heading_level = 0
 
-    def _flush(self) -> None:
-        text = clean_text("\n".join(part.strip() for part in self.current_parts if part.strip()))
-        if self.current_title or text:
-            self.sections.append((self.current_title, text))
-        self.current_title = None
-        self.current_parts = []
+    def _flush_text(self) -> None:
+        # Join with "" — HTMLParser splits a paragraph into chunks around inline
+        # tags, and " " would insert spurious spaces in CJK text. clean_text
+        # collapses the runs of whitespace that the HTML itself provides.
+        text = clean_text("".join(self.text_buf))
+        if text:
+            self.blocks.append({"type": "text", "text": text})
+        self.text_buf = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"script", "style"}:
@@ -80,12 +55,20 @@ class SectionHTMLParser(HTMLParser):
         if self.skip_depth:
             return
         if tag in self.HEADING_TAGS:
-            self._flush()
+            self._flush_text()
             self.in_heading = True
+            self.heading_level = int(tag[1])
             self.heading_buf = []
             return
-        if tag in self.BLOCK_TAGS:
-            self.current_parts.append("\n")
+        if tag == "img":
+            self._flush_text()
+            attr = {k: v for k, v in attrs}
+            src = (attr.get("data-original") or attr.get("src") or "").strip()
+            if src.startswith("http"):
+                self.blocks.append({"type": "image", "src": src})
+            return
+        if tag in self.PARA_TAGS:
+            self._flush_text()
 
     def handle_endtag(self, tag: str) -> None:
         if tag in {"script", "style"} and self.skip_depth:
@@ -94,11 +77,13 @@ class SectionHTMLParser(HTMLParser):
         if self.skip_depth:
             return
         if tag in self.HEADING_TAGS and self.in_heading:
-            self.current_title = clean_text(" ".join(self.heading_buf)).strip() or None
+            text = clean_text("".join(self.heading_buf)).strip()
+            if text:
+                self.blocks.append({"type": "heading", "level": self.heading_level, "text": text})
             self.in_heading = False
             return
-        if tag in self.BLOCK_TAGS:
-            self.current_parts.append("\n")
+        if tag in self.PARA_TAGS:
+            self._flush_text()
 
     def handle_data(self, data: str) -> None:
         if self.skip_depth:
@@ -106,38 +91,53 @@ class SectionHTMLParser(HTMLParser):
         if self.in_heading:
             self.heading_buf.append(data)
         else:
-            self.current_parts.append(data)
+            self.text_buf.append(data)
 
-    def result(self) -> list[dict[str, str]]:
-        self._flush()
-        return [
-            {"title": title or "", "text": text}
-            for title, text in self.sections
-            if (title or text)
-        ]
+    def result(self) -> list[dict]:
+        self._flush_text()
+        return self.blocks
 
 
-def html_to_sections(content_html: str) -> list[dict[str, str]]:
-    parser = SectionHTMLParser()
+def html_to_blocks(content_html: str) -> list[dict]:
+    parser = BlockHTMLParser()
     parser.feed(content_html)
     return parser.result()
 
 
-def extract_images(content_html: str) -> list[str]:
-    """Pull image URLs from article HTML, preferring full-res `data-original`."""
-    images: list[str] = []
+def blocks_to_text(blocks: list[dict]) -> str:
+    """Flatten text and heading blocks into a plain-text body for summarization."""
+    return clean_text("\n".join(b["text"] for b in blocks if b["type"] in ("text", "heading")))
+
+
+def blocks_to_sections(blocks: list[dict]) -> list[dict[str, str]]:
+    """Group blocks under their preceding heading for outline generation."""
+    sections: list[dict[str, str]] = []
+    current_title = ""
+    current_parts: list[str] = []
+
+    def flush() -> None:
+        text = clean_text("\n".join(current_parts))
+        if current_title or text:
+            sections.append({"title": current_title, "text": text})
+
+    for block in blocks:
+        if block["type"] == "heading":
+            flush()
+            current_title = block["text"]
+            current_parts = []
+        elif block["type"] == "text":
+            current_parts.append(block["text"])
+    flush()
+    return sections
+
+
+def images_from_blocks(blocks: list[dict]) -> list[str]:
     seen: set[str] = set()
-    for tag in re.findall(r"<img[^>]+>", content_html):
-        match_obj = (
-            re.search(r"""data-original\s*=\s*["']([^"']+)["']""", tag)
-            or re.search(r"""src\s*=\s*["']([^"']+)["']""", tag)
-        )
-        if not match_obj:
-            continue
-        src = match_obj.group(1).strip()
-        if src and src.startswith("http") and src not in seen:
-            seen.add(src)
-            images.append(src)
+    images: list[str] = []
+    for block in blocks:
+        if block["type"] == "image" and block["src"] not in seen:
+            seen.add(block["src"])
+            images.append(block["src"])
     return images
 
 
@@ -262,9 +262,10 @@ def extract_answer(state: dict, url: str) -> ContentItem:
     
     title = clean_text(answer.get("question", {}).get("title") or "知乎回答")
     content_html = answer.get("content") or ""
-    content_text = html_to_text(content_html)
-    sections = html_to_sections(content_html)
-    images = extract_images(content_html)
+    blocks = html_to_blocks(content_html)
+    content_text = blocks_to_text(blocks)
+    sections = blocks_to_sections(blocks)
+    images = images_from_blocks(blocks)
 
     author = answer.get("author", {}).get("name")
 
@@ -286,6 +287,7 @@ def extract_answer(state: dict, url: str) -> ContentItem:
         media_url=url,
         embed_url=url,
         images=images or None,
+        blocks=blocks or None,
         transcript=[SubtitleLine(start=0, end=0, text=content_text)],
         transcript_source="text",
     )
@@ -303,9 +305,10 @@ def extract_article(state: dict, url: str) -> ContentItem:
     
     title = clean_text(article.get("title") or "知乎专栏")
     content_html = article.get("content") or ""
-    content_text = html_to_text(content_html)
-    sections = html_to_sections(content_html)
-    images = extract_images(content_html)
+    blocks = html_to_blocks(content_html)
+    content_text = blocks_to_text(blocks)
+    sections = blocks_to_sections(blocks)
+    images = images_from_blocks(blocks)
 
     author = article.get("author", {}).get("name")
 
@@ -327,15 +330,10 @@ def extract_article(state: dict, url: str) -> ContentItem:
         media_url=url,
         embed_url=url,
         images=images or None,
+        blocks=blocks or None,
         transcript=[SubtitleLine(start=0, end=0, text=content_text)],
         transcript_source="text",
     )
-
-
-def html_to_text(content_html: str) -> str:
-    parser = TextHTMLParser()
-    parser.feed(content_html)
-    return parser.text()
 
 
 def parse_cookie_header(raw_cookies: str) -> str:
