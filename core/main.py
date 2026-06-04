@@ -684,7 +684,7 @@ def sentence_scores(sentences: list[str]) -> list[tuple[int, float]]:
     return scored
 
 
-def summarize(lines: list[SubtitleLine], bullet_count: int) -> dict[str, Any]:
+def summarize(lines: list[SubtitleLine], bullet_count: int, video_duration: int | None = None) -> dict[str, Any]:
     transcript = "。".join(line.text.rstrip("。！？!?") for line in lines)
     sentences = split_sentences(transcript)
     if not sentences:
@@ -700,7 +700,7 @@ def summarize(lines: list[SubtitleLine], bullet_count: int) -> dict[str, Any]:
     bullets = [sentences[idx] for idx in sorted(selected_idx)]
 
     keywords = extract_keywords(transcript)
-    outline = build_outline(lines)
+    outline = build_outline(lines, video_duration=video_duration)
     return {"bullets": bullets, "keywords": keywords, "outline": outline, "chars": len(transcript)}
 
 
@@ -738,10 +738,10 @@ def extract_keywords(text: str, limit: int = 12) -> list[str]:
     return selected
 
 
-def build_outline(lines: list[SubtitleLine]) -> list[tuple[str, str]]:
+def build_outline(lines: list[SubtitleLine], video_duration: int | None = None) -> list[tuple[str, str]]:
     if len(lines) < 8 or lines[-1].end <= 0:
         return []
-    duration = lines[-1].end
+    duration = float(video_duration) if video_duration else lines[-1].end
     bucket_size = max(60, duration / 6)
     buckets: list[list[SubtitleLine]] = []
     current: list[SubtitleLine] = []

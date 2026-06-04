@@ -222,7 +222,7 @@ def summarize_with_llm(
 
 
 def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
-    local = summarize(lines, 8)
+    local = summarize(lines, 8, video_duration=info.duration)
     return {
         "title": info.title,
         "overview": "未配置 LLM 或未提供 API Key，已使用本地抽取式摘要。",
