@@ -35,6 +35,7 @@ from core import (
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
     archive_content,
+    USER_AGENT,
 )
 from platforms import resolve_content
 
@@ -103,48 +104,26 @@ def openai_chat_completion(
     temperature: float,
     max_tokens: int,
 ) -> str:
-    base = normalize_api_base(api_base)
-    url = f"{base}/chat/completions"
+    url = f"{normalize_api_base(api_base)}/chat/completions"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
     payload = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    request = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": "Mozilla/5.0",
-        },
-        method="POST",
+    req = urllib.request.Request(
+        url, data=json.dumps(payload).encode("utf-8"), headers=headers
     )
-    try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            body = response.read().decode(response.headers.get_content_charset() or "utf-8")
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode(exc.headers.get_content_charset() or "utf-8", errors="replace")
-        raise VideoSummaryError(f"LLM 请求失败: HTTP {exc.code} {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"LLM 请求失败: {exc.reason}") from exc
-
-    data = json.loads(body)
-    choices = data.get("choices") or []
-    if not choices:
-        raise VideoSummaryError("LLM 返回为空。")
-    message = choices[0].get("message") or {}
-    content = message.get("content")
-    if not isinstance(content, str) or not content.strip():
-        raise VideoSummaryError("LLM 返回内容为空。")
-    return content.strip()
+    with urllib.request.urlopen(req) as response:
+        res = json.loads(response.read().decode("utf-8"))
+        return res["choices"][0]["message"]["content"]
 
 
 def chunk_text(text: str, chunk_chars: int) -> list[str]:
-    if len(text) <= chunk_chars:
-        return [text]
     sentences = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
     chunks: list[str] = []
     current: list[str] = []
@@ -153,73 +132,15 @@ def chunk_text(text: str, chunk_chars: int) -> list[str]:
         sentence = sentence.strip()
         if not sentence:
             continue
-        if current and current_len + len(sentence) > chunk_chars:
-            chunks.append("".join(current).strip())
-            current = [sentence]
-            current_len = len(sentence)
-        else:
-            current.append(sentence)
-            current_len += len(sentence)
+        if current_len + len(sentence) > chunk_chars and current:
+            chunks.append(" ".join(current))
+            current = []
+            current_len = 0
+        current.append(sentence)
+        current_len += len(sentence)
     if current:
-        chunks.append("".join(current).strip())
-    return chunks or [text]
-
-
-def llm_json_summary(
-    api_base: str,
-    api_key: str,
-    model: str,
-    title: str,
-    transcript: str,
-    temperature: float,
-    max_tokens: int,
-    custom_prompt: str = "",
-) -> dict[str, Any]:
-    system_prompt = (
-        "你是一个严谨的中文视频总结助手。"
-        "只输出严格 JSON，不要输出 Markdown、代码块或额外解释。"
-    )
-    
-    additional_req = f"\n用户附加要求：\n{custom_prompt}\n" if custom_prompt.strip() else ""
-    
-    user_prompt = f"""
-视频标题：{title}
-
-请基于下面的完整转写，输出 JSON，要求：
-1. `title`：给这个视频起一个更贴切的标题。
-2. `overview`：用 2-4 段话概括视频核心内容，尽量覆盖主线、细节、结论和争议点。
-3. `key_points`：5-10 条关键要点，使用简短完整句。
-4. `chapter_outline`：3-8 个章节，每个章节包含 `title` 和 `summary`。
-5. `keywords`：5-12 个关键词。
-6. `action_items`：如果有可执行建议或结论，列出来；否则返回空数组。{additional_req}
-
-转写内容：
-{transcript}
-"""
-    content = openai_chat_completion(
-        api_base=api_base,
-        api_key=api_key,
-        model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=temperature,
-        max_tokens=max_tokens,
-    )
-    try:
-        payload = extract_json_object(content)
-    except Exception:
-        payload = {
-            "title": title,
-            "overview": content,
-            "key_points": [],
-            "chapter_outline": [],
-            "keywords": [],
-            "action_items": [],
-            "raw": content,
-        }
-    return payload
+        chunks.append(" ".join(current))
+    return chunks
 
 
 def summarize_with_llm(
@@ -228,48 +149,39 @@ def summarize_with_llm(
     config: AnalyzeRequest,
 ) -> dict[str, Any]:
     chunks = chunk_text(transcript_text, config.chunk_chars)
-    if len(chunks) == 1 and len(transcript_text) <= config.max_input_chars:
-        return llm_json_summary(
-            api_base=config.api_base,
-            api_key=config.api_key,
-            model=config.model,
-            title=info.title,
-            transcript=transcript_text,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            custom_prompt=config.custom_prompt,
-        )
+    full_transcript = (
+        transcript_text[: config.max_input_chars]
+        if len(transcript_text) > config.max_input_chars
+        else transcript_text
+    )
 
-    chunk_summaries: list[dict[str, Any]] = []
-    for idx, chunk in enumerate(chunks, start=1):
-        chunk_summaries.append(
-            llm_json_summary(
-                api_base=config.api_base,
-                api_key=config.api_key,
-                model=config.model,
-                title=f"{info.title} - 第 {idx} 段",
-                transcript=chunk,
-                temperature=config.temperature,
-                max_tokens=max(900, config.max_tokens // 2),
-                custom_prompt=config.custom_prompt,
-            )
-        )
+    additional_req = f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
 
-    merged_input = json.dumps(chunk_summaries, ensure_ascii=False, indent=2)
-    additional_req = f"\n用户附加要求：\n{config.custom_prompt}\n" if config.custom_prompt.strip() else ""
-    merged_prompt = f"""
+    merged_prompt = f"""请为以下视频内容生成结构化总结。
 视频标题：{info.title}
+作者：{info.author or info.owner}
+描述：{info.description or "无"}
 
-下面是按段整理后的中间总结，请综合它们，输出最终 JSON：
-{merged_input}
+转写内容：
+{full_transcript}
 
-要求仍然与前面一致：
-1. `title`
-2. `overview`
-3. `key_points`
-4. `chapter_outline`
-5. `keywords`
-6. `action_items`{additional_req}
+请严格按以下 JSON 格式输出，不要包含任何额外文字：
+{{
+  "title": "视频标题",
+  "overview": "500字以内的核心内容综述",
+  "key_points": ["核心要点1", "核心要点2", ...],
+  "chapter_outline": [{{ "timestamp": "mm:ss", "title": "章节标题", "summary": "章节简述" }}, ...],
+  "keywords": ["关键词1", "关键词2", ...],
+  "action_items": ["待办事项或建议1", ...]
+}}
+
+要求：
+1. 语言必须为中文。
+2. `overview` 需包含视频的主旨、背景及核心结论。
+3. `key_points` 提取 5-10 个关键细节。
+4. `chapter_outline` 必须包含时间戳（如果转写中有）。
+5. `keywords` 提供 5-8 个标签。
+6. `action_items` 基于视频内容给出 3-5 条实际操作建议或深入思考。{additional_req}
 """
     content = openai_chat_completion(
         api_base=config.api_base,
@@ -317,7 +229,7 @@ def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
 
 def archive_task(url: str, platform: str, external_id: str, images: list[Any] | None, entry_id: str):
     try:
-        archive_data = archive_content(url, platform, external_id, images)
+        archive_data = archive_content(url, platform, external_id, images, archive_base_dir=ARCHIVE_DIR)
         if archive_data:
             with sqlite3.connect(DB_PATH) as conn:
                 conn.execute(
@@ -328,82 +240,102 @@ def archive_task(url: str, platform: str, external_id: str, images: list[Any] | 
         print(f"Background archiving failed: {e}")
 
 
-def prepare_video_content(config: AnalyzeRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    content = resolve_content(config.url)
-    info = content.info
-    lines = content.transcript
-    source = content.transcript_source
-    # Use a unified ID for database and archiving
-    entry_id = info.bvid or info.external_id or "local"
+async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
+    async def event_generator():
+        try:
+            # Step 1: Resolve info
+            yield f"data: {json.dumps({'step': 0, 'msg': '正在拉取视频信息...'})}\n\n"
+            content = await run_in_threadpool(resolve_content, config.url)
+            info = content.info
+            entry_id = info.bvid or info.external_id or "local"
+            yield f"data: {json.dumps({'step': 1, 'msg': f'解析成功: {info.title}', 'video': asdict(info)})}\n\n"
 
-    if content.requires_asr:
-        if not config.allow_asr:
-            raise VideoSummaryError("该内容没有可直接读取的字幕/文本，且当前关闭了本地 ASR。")
+            # Step 2: Subtitles/ASR
+            lines = content.transcript
+            source = content.transcript_source
+            if content.requires_asr:
+                if not config.allow_asr:
+                    raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
+                yield f"data: {json.dumps({'step': 1, 'msg': '未找到字幕，启动本地 ASR 转写...'})}\n\n"
+                transcribe_url = content.media_url or content.source_url
+                
+                # ASR 耗时较长，必须在线程池运行
+                def run_asr_logic():
+                    # 尊重用户配置的目录或使用临时目录
+                    if config.work_dir.strip():
+                        work_dir = Path(config.work_dir).expanduser()
+                        work_dir.mkdir(parents=True, exist_ok=True)
+                        return transcribe_video_url(
+                            transcribe_url,
+                            work_dir=str(work_dir),
+                            keep_files=config.keep_files,
+                            model=config.asr_model,
+                            language=config.asr_language,
+                        )
+                    else:
+                        with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                            return transcribe_video_url(
+                                transcribe_url,
+                                work_dir=temp_dir,
+                                keep_files=config.keep_files,
+                                model=config.asr_model,
+                                language=config.asr_language,
+                            )
+                
+                lines = await run_in_threadpool(run_asr_logic)
+                source = "asr"
+            
+            if not lines:
+                raise VideoSummaryError("转写结果为空或不可用")
 
-        transcribe_url = content.media_url or content.source_url
-        if config.work_dir.strip():
-            work_dir = str(Path(config.work_dir).expanduser())
-            Path(work_dir).mkdir(parents=True, exist_ok=True)
-            lines = transcribe_video_url(
-                transcribe_url,
-                work_dir=work_dir,
-                keep_files=config.keep_files,
-                model=config.asr_model,
-                language=config.asr_language,
-            )
-        else:
-            with tempfile.TemporaryDirectory(prefix="video-summarizer-web-") as temp_dir:
-                lines = transcribe_video_url(
-                    transcribe_url,
-                    work_dir=temp_dir,
-                    keep_files=config.keep_files,
-                    model=config.asr_model,
-                    language=config.asr_language,
-                )
-        source = "asr"
+            yield f"data: {json.dumps({'step': 2, 'msg': f'获取到 {len(lines)} 条文本内容'})}\n\n"
 
-    if not lines:
-        raise VideoSummaryError("没有可用于总结的文本内容。")
+            # Step 3: Summarize
+            yield f"data: {json.dumps({'step': 3, 'msg': '正在生成结构化总结...'})}\n\n"
+            plain_text = transcript_lines_to_text(lines)
+            timestamped_text = transcript_lines_to_timestamped_text(lines)
+            
+            if config.use_llm and config.api_key.strip():
+                summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
+                mode = "llm"
+            else:
+                summary = await run_in_threadpool(summarize_locally, info, lines)
+                mode = "local"
+            yield f"data: {json.dumps({'step': 4, 'msg': '摘要生成完成'})}\n\n"
 
-    plain_text = transcript_lines_to_text(lines)
-    timestamped_text = transcript_lines_to_timestamped_text(lines)
+            # Final Payload
+            payload = {
+                "video": {
+                    **asdict(info),
+                    "id": entry_id,
+                    "author": info.author or info.owner,
+                    "platform": content.platform,
+                    "source_url": content.source_url,
+                    "embed_url": content.embed_url,
+                    "images": content.images or [],
+                    "source": source,
+                },
+                "transcript": {
+                    "plain_text": plain_text,
+                    "timestamped_text": timestamped_text,
+                    "line_count": len(lines),
+                    "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
+                },
+                "summary": {**summary, "mode": mode},
+            }
+            save_analysis(payload)
+            
+            if config.allow_archive:
+                background_tasks.add_task(archive_task, config.url, content.platform, entry_id, content.images, entry_id)
 
-    if config.use_llm and config.api_key.strip():
-        summary = summarize_with_llm(info, plain_text, config)
-        mode = "llm"
-    else:
-        summary = summarize_locally(info, lines)
-        mode = "local"
+            yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
 
-    if config.allow_archive:
-        background_tasks.add_task(
-            archive_task, 
-            config.url, 
-            content.platform, 
-            entry_id, 
-            content.images, 
-            entry_id
-        )
+        except VideoSummaryError as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': f'系统错误: {str(e)}'})}\n\n"
 
-    return {
-        "video": {
-            **asdict(info),
-            "id": entry_id,
-            "author": info.author or info.owner,
-            "platform": content.platform,
-            "source_url": content.source_url,
-            "embed_url": content.embed_url,
-            "images": content.images or [],
-            "source": source,
-        },
-        "transcript": {
-            "plain_text": plain_text,
-            "timestamped_text": timestamped_text,
-            "line_count": len(lines),
-            "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
-        },
-        "summary": {**summary, "mode": mode},
-    }
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 def init_db():
@@ -492,85 +424,6 @@ def get_config() -> dict[str, str]:
     return {"env_api_key": os.getenv("DeepSeek-API_KEY", "")}
 
 
-async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
-    async def event_generator():
-        try:
-            # Step 1: Resolve info
-            yield f"data: {json.dumps({'step': 0, 'msg': '正在拉取视频信息...'})}\n\n"
-            content = await run_in_threadpool(resolve_content, config.url)
-            info = content.info
-            entry_id = info.bvid or info.external_id or "local"
-            yield f"data: {json.dumps({'step': 1, 'msg': f'解析成功: {info.title}', 'video': asdict(info)})}\n\n"
-
-            # Step 2: Subtitles/ASR
-            lines = content.transcript
-            source = content.transcript_source
-            if content.requires_asr:
-                if not config.allow_asr:
-                    raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
-                yield f"data: {json.dumps({'step': 1, 'msg': '未找到字幕，启动本地 ASR 转写...'})}\n\n"
-                transcribe_url = content.media_url or content.source_url
-                
-                # ASR 耗时较长，必须在线程池运行
-                async def run_asr():
-                    with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
-                        return transcribe_video_url(
-                            transcribe_url,
-                            work_dir=temp_dir,
-                            keep_files=config.keep_files,
-                            model=config.asr_model,
-                            language=config.asr_language,
-                        )
-                lines = await run_in_threadpool(run_asr)
-                source = "asr"
-            yield f"data: {json.dumps({'step': 2, 'msg': f'获取到 {len(lines)} 条文本内容'})}\n\n"
-
-            # Step 3: Summarize
-            yield f"data: {json.dumps({'step': 3, 'msg': '正在生成结构化总结...'})}\n\n"
-            plain_text = transcript_lines_to_text(lines)
-            timestamped_text = transcript_lines_to_timestamped_text(lines)
-            
-            if config.use_llm and config.api_key.strip():
-                summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
-                mode = "llm"
-            else:
-                summary = await run_in_threadpool(summarize_locally, info, lines)
-                mode = "local"
-            yield f"data: {json.dumps({'step': 4, 'msg': '摘要生成完成'})}\n\n"
-
-            # Final Payload
-            payload = {
-                "video": {
-                    **asdict(info),
-                    "id": entry_id,
-                    "author": info.author or info.owner,
-                    "platform": content.platform,
-                    "source_url": content.source_url,
-                    "embed_url": content.embed_url,
-                    "images": content.images or [],
-                    "source": source,
-                },
-                "transcript": {
-                    "plain_text": plain_text,
-                    "timestamped_text": timestamped_text,
-                    "line_count": len(lines),
-                    "lines": [asdict(l) if hasattr(l, "__dict__") else l for l in lines],
-                },
-                "summary": {**summary, "mode": mode},
-            }
-            save_analysis(payload)
-            
-            if config.allow_archive:
-                background_tasks.add_task(archive_task, config.url, content.platform, entry_id, content.images, entry_id)
-
-            yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
-
-        except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
-
-
 @app.post("/api/analyze")
 async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
     return await prepare_video_content_stream(request, background_tasks)
@@ -580,17 +433,17 @@ async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
 def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int = 24, offset: int = 0) -> dict[str, Any]:
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
-        
+
         # Build query
         query = "SELECT id, title, owner, description, pic, duration, source_url, embed_url, source, summary, created_at FROM analyses"
         conditions = []
         params = []
-        
+
         if q:
             conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ?)")
             like_q = f"%{q}%"
             params.extend([like_q, like_q, like_q])
-            
+
         if source:
             if source.lower() == "bilibili":
                 conditions.append("(source_url LIKE '%bilibili.com%' OR source_url LIKE '%b23.tv%')")
@@ -601,23 +454,23 @@ def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int
             else:
                 conditions.append("source = ?")
                 params.append(source)
-                
+
         if date_range == "30days":
             conditions.append("created_at >= datetime('now', '-30 days')")
-            
+
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
-            
+
         # Get total count
         count_query = f"SELECT COUNT(*) FROM ({query})"
         total = conn.execute(count_query, params).fetchone()[0]
-        
+
         # Add ordering and pagination
         query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
-        
+
         rows = conn.execute(query, params).fetchall()
-        
+
         results = []
         for r in rows:
             summary_data = {}
@@ -626,7 +479,7 @@ def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int
                     summary_data = json.loads(r["summary"])
             except Exception:
                 pass
-                
+
             results.append({
                 "id": r["id"],
                 "title": r["title"],
@@ -640,7 +493,7 @@ def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int
                 "created_at": r["created_at"],
                 "keywords": summary_data.get("keywords") or [],
             })
-            
+
         return {"total": total, "items": results}
 
 
@@ -651,14 +504,14 @@ def get_analysis_detail(id: str) -> dict[str, Any]:
         row = conn.execute("SELECT * FROM analyses WHERE id = ?", (id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="未找到该分析记录")
-            
+
         summary_data = {}
         try:
             if row["summary"]:
                 summary_data = json.loads(row["summary"])
         except Exception:
             pass
-            
+
         lines_data = []
         try:
             if row["lines_json"]:
@@ -704,7 +557,7 @@ def delete_analysis(id: str) -> dict[str, str]:
         cursor = conn.execute("DELETE FROM analyses WHERE id = ?", (id,))
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="未找到该分析记录")
-        return {"status": "ok", "message": "删除成功"}
+        return {"status": "ok"}
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

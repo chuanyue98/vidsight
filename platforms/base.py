@@ -14,6 +14,8 @@ class ContentInfo:
     author: str | None = None
     owner: str | None = None
     description: str | None = None
+    pic: str | None = None
+    duration: int | None = None
     page_no: int = 1
     page_title: str | None = None
     bvid: str | None = None
@@ -44,6 +46,8 @@ def content_info_from_video(info: VideoInfo, content_type: str = "video") -> Con
         author=info.owner,
         owner=info.owner,
         description=info.description,
+        pic=info.pic,
+        duration=info.duration,
         page_no=info.page_no,
         page_title=info.page_title,
         bvid=info.bvid,

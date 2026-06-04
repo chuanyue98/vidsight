@@ -410,14 +410,18 @@ def download_audio(url: str, work_dir: Path) -> Path:
     return max(candidates, key=lambda path: path.stat().st_size)
 
 
-def archive_content(url: str, platform: str, external_id: str, images: list[str] | None = None) -> dict[str, Any]:
-    """Archive original content (video, danmaku, images) to web/static/archives/."""
+def archive_content(url: str, platform: str, external_id: str, images: list[str] | None = None, archive_base_dir: Path | None = None) -> dict[str, Any]:
+    """Archive original content (video, danmaku, images)."""
     # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
     if not safe_id:
         safe_id = "unknown"
         
-    archive_dir = Path("web/static/archives") / safe_id
+    if archive_base_dir is None:
+        # 默认使用项目根目录下的路径
+        archive_base_dir = Path(__file__).resolve().parent.parent / "web" / "static" / "archives"
+        
+    archive_dir = archive_base_dir / safe_id
     archive_dir.mkdir(parents=True, exist_ok=True)
     results = {"files": [], "platform": platform}
 
