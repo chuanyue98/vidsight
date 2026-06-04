@@ -533,11 +533,33 @@ function renderWorkbench(data, procTime = "0.0") {
   } else {
       player.style.display = "block";
       localPlayerContainer.style.display = "none";
-      // Ensure YouTube embed has API enabled
-      if (embedUrl.includes("youtube.com") && !embedUrl.includes("enablejsapi=1")) {
-          embedUrl += (embedUrl.includes("?") ? "&" : "?") + "enablejsapi=1";
+      
+      // Handle Douyin's strict iframe anti-hotlinking
+      if (video.platform === "douyin") {
+          player.style.display = "none";
+          localPlayerContainer.style.display = "flex";
+          localPlayerContainer.style.alignItems = "center";
+          localPlayerContainer.style.justifyContent = "center";
+          localPlayerContainer.style.flexDirection = "column";
+          localPlayerContainer.style.background = "var(--ink-2)";
+          localPlayerContainer.style.borderRadius = "8px";
+          localPlayerContainer.style.border = "1px solid var(--line)";
+          localPlayerContainer.innerHTML = `
+            <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
+            <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
+                抖音已限制第三方网页直接播放。<br>
+                <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                    若需在 Vidsight 内直接观看此视频，请在左侧设置中开启 <strong>“本地归档”</strong>，然后重新解析。
+                </span>
+            </div>
+          `;
+      } else {
+          // Ensure YouTube embed has API enabled
+          if (embedUrl.includes("youtube.com") && !embedUrl.includes("enablejsapi=1")) {
+              embedUrl += (embedUrl.includes("?") ? "&" : "?") + "enablejsapi=1";
+          }
+          player.src = embedUrl;
       }
-      player.src = embedUrl;
   }
 
   // Render Images from Archive or Video object
