@@ -51,6 +51,92 @@ class TextHTMLParser(HTMLParser):
         return clean_text("\n".join(part.strip() for part in self.parts if part.strip()))
 
 
+class SectionHTMLParser(HTMLParser):
+    """Split article HTML into sections keyed by their headings (h1–h4)."""
+
+    HEADING_TAGS = {"h1", "h2", "h3", "h4"}
+    BLOCK_TAGS = TextHTMLParser.BLOCK_TAGS
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sections: list[tuple[str | None, str]] = []
+        self.current_title: str | None = None
+        self.current_parts: list[str] = []
+        self.heading_buf: list[str] = []
+        self.skip_depth = 0
+        self.in_heading = False
+
+    def _flush(self) -> None:
+        text = clean_text("\n".join(part.strip() for part in self.current_parts if part.strip()))
+        if self.current_title or text:
+            self.sections.append((self.current_title, text))
+        self.current_parts = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style"}:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag in self.HEADING_TAGS:
+            self._flush()
+            self.in_heading = True
+            self.heading_buf = []
+            return
+        if tag in self.BLOCK_TAGS:
+            self.current_parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"} and self.skip_depth:
+            self.skip_depth -= 1
+            return
+        if self.skip_depth:
+            return
+        if tag in self.HEADING_TAGS and self.in_heading:
+            self.current_title = clean_text(" ".join(self.heading_buf)).strip() or None
+            self.in_heading = False
+            return
+        if tag in self.BLOCK_TAGS:
+            self.current_parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_depth:
+            return
+        if self.in_heading:
+            self.heading_buf.append(data)
+        else:
+            self.current_parts.append(data)
+
+    def result(self) -> list[dict[str, str]]:
+        self._flush()
+        return [
+            {"title": title or "", "text": text}
+            for title, text in self.sections
+            if (title or text)
+        ]
+
+
+def html_to_sections(content_html: str) -> list[dict[str, str]]:
+    parser = SectionHTMLParser()
+    parser.feed(content_html)
+    return parser.result()
+
+
+def extract_images(content_html: str) -> list[str]:
+    """Pull image URLs from article HTML, preferring full-res `data-original`."""
+    images: list[str] = []
+    seen: set[str] = set()
+    for tag in re.findall(r"<img[^>]+>", content_html):
+        match_obj = re.search(r'data-original="([^"]+)"', tag) or re.search(r'src="([^"]+)"', tag)
+        if not match_obj:
+            continue
+        src = match_obj.group(1).strip()
+        if src and src.startswith("http") and src not in seen:
+            seen.add(src)
+            images.append(src)
+    return images
+
+
 def match(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
     return (
@@ -173,9 +259,11 @@ def extract_answer(state: dict, url: str) -> ContentItem:
     title = clean_text(answer.get("question", {}).get("title") or "知乎回答")
     content_html = answer.get("content") or ""
     content_text = html_to_text(content_html)
-    
+    sections = html_to_sections(content_html)
+    images = extract_images(content_html)
+
     author = answer.get("author", {}).get("name")
-    
+
     info = ContentInfo(
         title=title,
         content_type="answer",
@@ -184,15 +272,16 @@ def extract_answer(state: dict, url: str) -> ContentItem:
         owner=author,
         description=None,
         embed_url=url,
-        metadata={"answer_id": answer_id},
+        metadata={"answer_id": answer_id, "sections": sections},
     )
-    
+
     return ContentItem(
         platform="zhihu",
         info=info,
         source_url=url,
         media_url=url,
         embed_url=url,
+        images=images or None,
         transcript=[SubtitleLine(start=0, end=0, text=content_text)],
         transcript_source="text",
     )
@@ -211,9 +300,11 @@ def extract_article(state: dict, url: str) -> ContentItem:
     title = clean_text(article.get("title") or "知乎专栏")
     content_html = article.get("content") or ""
     content_text = html_to_text(content_html)
-    
+    sections = html_to_sections(content_html)
+    images = extract_images(content_html)
+
     author = article.get("author", {}).get("name")
-    
+
     info = ContentInfo(
         title=title,
         content_type="article",
@@ -222,15 +313,16 @@ def extract_article(state: dict, url: str) -> ContentItem:
         owner=author,
         description=None,
         embed_url=url,
-        metadata={"article_id": article_id},
+        metadata={"article_id": article_id, "sections": sections},
     )
-    
+
     return ContentItem(
         platform="zhihu",
         info=info,
         source_url=url,
         media_url=url,
         embed_url=url,
+        images=images or None,
         transcript=[SubtitleLine(start=0, end=0, text=content_text)],
         transcript_source="text",
     )

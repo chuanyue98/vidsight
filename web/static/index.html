@@ -217,7 +217,7 @@
 
             <div class="workbench-grid">
                 <div class="col-scroll">
-                    <div class="vs-player">
+                    <div class="vs-player" id="wb-player-wrap">
                         <iframe id="wb-player" style="position: absolute; inset: 0; width: 100%; height: 100%; border: 0;" src="about:blank" allowfullscreen></iframe>
                     </div>
                     <div class="vs-card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
@@ -231,7 +231,7 @@
                         </div>
                         <h1 id="wb-title" style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;">...</h1>
                         <div style="display: flex; gap: 14px; flex-wrap: wrap;">
-                            <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+                            <span class="vs-mono" id="wb-duration-wrap" style="font-size: 11px; color: var(--fg-muted);">
                                 <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">schedule</span>
                                 <span id="wb-duration">--:--</span>
                             </span>
@@ -245,7 +245,7 @@
                     <div class="vs-card" style="padding: 14px 14px 10px; margin-top: 14px;">
                         <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
                             <span class="material-symbols-outlined mi-sm" style="color: var(--fg-muted);">list</span>
-                            <span class="vs-eyebrow">章节 · <span id="wb-chap-count">0</span></span>
+                            <span class="vs-eyebrow"><span id="wb-chap-label">章节</span> · <span id="wb-chap-count">0</span></span>
                         </div>
                         <div id="wb-chapters-list" style="display: flex; flex-direction: column; gap: 2px;"></div>
                     </div>
@@ -261,7 +261,7 @@
                                 </span>
                             </div>
                             <div class="vs-statstrip" style="margin-top: 26px;">
-                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">--:--</span></div>
+                                <div class="vs-stat" id="wb-stat-duration-wrap"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">--:--</span></div>
                                 <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">0<span class="u">段</span></span></div>
                                 <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">0<span class="u">条</span></span></div>
                                 <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>

@@ -33,6 +33,7 @@ from platforms.base import ContentInfo
 from core import (
     VideoSummaryError,
     summarize,
+    build_document_outline,
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
     transcribe_video_url,
@@ -68,7 +69,7 @@ class AnalyzeRequest(BaseModel):
     api_key: str = ""
     model: str = DEFAULT_MODEL
     temperature: float = 0.2
-    max_tokens: int = 1800
+    max_tokens: int = 4096
     max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
     chunk_chars: int = DEFAULT_CHUNK_CHARS
     asr_model: str = DEFAULT_ASR_MODEL
@@ -101,10 +102,53 @@ def extract_json_object(text: str) -> dict[str, Any]:
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
     start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end <= start:
+    if start == -1:
         raise ValueError("no json object found")
-    return json.loads(cleaned[start : end + 1])
+    end = cleaned.rfind("}")
+    if end > start:
+        try:
+            return json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError:
+            pass
+    # The response was likely truncated (e.g. token limit) — try to repair it.
+    return json.loads(_repair_truncated_json(cleaned[start:]))
+
+
+def _repair_truncated_json(fragment: str) -> str:
+    """Best-effort close of a truncated JSON object: balance open braces/brackets,
+    terminating an unfinished string and dropping a dangling key/comma."""
+    out: list[str] = []
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for ch in fragment:
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+        out.append(ch)
+    if in_string:
+        out.append('"')
+    repaired = "".join(out)
+    # Drop a trailing incomplete `"key":` or stray comma before closing.
+    repaired = re.sub(r",\s*$", "", repaired)
+    repaired = re.sub(r'[,{]\s*"[^"]*"\s*:?\s*$', lambda m: m.group(0)[0] if m.group(0)[0] == "{" else "", repaired)
+    repaired = re.sub(r",\s*$", "", repaired)
+    for closer in reversed(stack):
+        repaired += closer
+    return repaired
 
 
 def openai_chat_completion(
@@ -154,6 +198,14 @@ def chunk_text(text: str, chunk_chars: int) -> list[str]:
     return chunks
 
 
+# Content types that are text documents (no timeline) rather than timed media.
+DOCUMENT_TYPES = {"article", "answer", "note", "post"}
+
+
+def is_document(info: ContentInfo) -> bool:
+    return (info.content_type or "video") in DOCUMENT_TYPES
+
+
 def summarize_with_llm(
     info: ContentInfo,
     transcript_text: str,
@@ -168,7 +220,37 @@ def summarize_with_llm(
 
     additional_req = f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
 
-    merged_prompt = f"""请为以下视频内容生成结构化总结。
+    if is_document(info):
+        kind_label = "图文内容"
+        merged_prompt = f"""请为以下图文内容生成结构化总结。
+标题：{info.title}
+作者：{info.author or info.owner}
+描述：{info.description or "无"}
+
+正文内容：
+{full_transcript}
+
+请严格按以下 JSON 格式输出，不要包含任何额外文字：
+{{
+  "title": "内容标题",
+  "overview": "500字以内的核心内容综述",
+  "key_points": ["核心要点1", "核心要点2", ...],
+  "chapter_outline": [{{ "timestamp": "", "title": "小节标题", "summary": "小节简述" }}, ...],
+  "keywords": ["关键词1", "关键词2", ...],
+  "action_items": ["待办事项或建议1", ...]
+}}
+
+要求：
+1. 语言必须为中文。
+2. `overview` 需包含文章的主旨、背景及核心结论。
+3. `key_points` 提取 5-10 个关键细节。
+4. `chapter_outline` 按正文的逻辑小节划分，每个小节给出标题和简述；`timestamp` 一律留空字符串，不要编造时间。
+5. `keywords` 提供 5-8 个标签。
+6. `action_items` 基于内容给出 3-5 条实际操作建议或深入思考。{additional_req}
+"""
+    else:
+        kind_label = "视频"
+        merged_prompt = f"""请为以下视频内容生成结构化总结。
 视频标题：{info.title}
 作者：{info.author or info.owner}
 描述：{info.description or "无"}
@@ -201,7 +283,7 @@ def summarize_with_llm(
         messages=[
             {
                 "role": "system",
-                "content": "你是一个严谨的中文视频总结助手。只输出严格 JSON。",
+                "content": f"你是一个严谨的中文{kind_label}总结助手。只输出严格 JSON。",
             },
             {"role": "user", "content": merged_prompt},
         ],
@@ -211,9 +293,16 @@ def summarize_with_llm(
     try:
         return extract_json_object(content)
     except Exception:
+        # Couldn't parse JSON even after repair — surface a clean message, not the raw blob.
+        looks_like_json = content.lstrip().startswith("{")
+        overview = (
+            "摘要生成失败：模型未返回有效 JSON（可能被 max_tokens 截断，可调高后重试）。"
+            if looks_like_json
+            else content
+        )
         return {
             "title": info.title,
-            "overview": content,
+            "overview": overview,
             "key_points": [],
             "chapter_outline": [],
             "keywords": [],
@@ -224,13 +313,22 @@ def summarize_with_llm(
 
 def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     local = summarize(lines, 8, video_duration=info.duration)
+    if is_document(info):
+        full_text = "\n".join(line.text for line in lines)
+        sections = (info.metadata or {}).get("sections")
+        chapter_outline = [
+            {"timestamp": "", "title": s["title"], "summary": s["summary"]}
+            for s in build_document_outline(full_text, sections)
+        ]
+    else:
+        chapter_outline = [
+            {"timestamp": ts, "title": title, "summary": ""} for ts, title in local["outline"]
+        ]
     return {
         "title": info.title,
         "overview": "未配置 LLM 或未提供 API Key，已使用本地抽取式摘要。",
         "key_points": local["bullets"],
-        "chapter_outline": [
-            {"timestamp": ts, "title": title, "summary": ""} for ts, title in local["outline"]
-        ],
+        "chapter_outline": chapter_outline,
         "keywords": local["keywords"],
         "action_items": [],
         "summary_text": "\n".join(f"- {bullet}" for bullet in local["bullets"]),

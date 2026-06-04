@@ -766,6 +766,44 @@ def build_outline(lines: list[SubtitleLine], video_duration: int | None = None) 
     return outline
 
 
+def build_document_outline(
+    text: str,
+    sections: list[dict[str, Any]] | None = None,
+    max_sections: int = 8,
+) -> list[dict[str, str]]:
+    """Build a table-of-contents style outline for text documents (no timeline).
+
+    Prefers explicit headings (``sections`` with a ``title``) and falls back to
+    chunking the full text into roughly equal parts when there are no headings.
+    Each entry is ``{"title": ..., "summary": ...}``.
+    """
+    titled = [s for s in (sections or []) if (s.get("title") or "").strip()]
+    if len(titled) >= 2:
+        outline: list[dict[str, str]] = []
+        for section in titled[:max_sections]:
+            body = section.get("text") or ""
+            sentences = split_sentences(body)
+            summary = sentences[0] if sentences else ""
+            outline.append({"title": section["title"].strip(), "summary": summary})
+        return outline
+
+    # Fallback: no usable headings — chunk the body into even sections.
+    sentences = split_sentences(text)
+    if len(sentences) < 4:
+        return []
+    count = min(max_sections, max(2, len(sentences) // 5))
+    size = math.ceil(len(sentences) / count)
+    outline = []
+    for start in range(0, len(sentences), size):
+        chunk = sentences[start : start + size]
+        if not chunk:
+            continue
+        best_idx = max(sentence_scores(chunk), key=lambda item: item[1])[0]
+        title = chunk[0][:24]
+        outline.append({"title": title, "summary": chunk[best_idx]})
+    return outline
+
+
 def format_time(seconds: float) -> str:
     seconds = int(seconds)
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
