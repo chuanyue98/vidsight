@@ -5,14 +5,20 @@ from datetime import timedelta
 
 def to_srt(lines: list[dict[str, Any]]) -> str:
     """Convert subtitle lines to SRT format."""
+    if not lines:
+        return ""
+
     def format_time(seconds: float) -> str:
-        td = timedelta(seconds=seconds)
-        total_seconds = int(td.total_seconds())
-        hours = total_seconds // 3600
-        minutes = (total_seconds % 3600) // 60
-        secs = total_seconds % 60
-        millis = int((seconds - int(seconds)) * 1000)
-        return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
+        try:
+            td = timedelta(seconds=float(seconds or 0))
+            total_seconds = int(td.total_seconds())
+            hours = total_seconds // 3600
+            minutes = (total_seconds % 3600) // 60
+            secs = total_seconds % 60
+            millis = int((float(seconds or 0) - int(float(seconds or 0))) * 1000)
+            return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
+        except Exception:
+            return "00:00:00,000"
 
     srt_output = []
     for i, line in enumerate(lines, 1):
@@ -24,47 +30,53 @@ def to_srt(lines: list[dict[str, Any]]) -> str:
 
 def to_markdown(data: dict[str, Any]) -> str:
     """Convert analysis data to a structured Markdown report."""
-    video = data.get("video", {})
-    summary = data.get("summary", {})
+    if not data:
+        return "# No Data"
+    
+    video = data.get("video") or {}
+    summary = data.get("summary") or {}
     
     md = []
-    md.append(f"# {video.get('title', 'Video Summary')}\n")
+    md.append(f"# {video.get('title') or 'Video Summary'}\n")
     
     if video.get("pic"):
         md.append(f"![Cover]({video.get('pic')})\n")
         
-    md.append(f"**Author:** {video.get('owner', 'Unknown')}")
-    md.append(f"**Source:** [{video.get('source', 'Link')}]({video.get('source_url', '#')})")
+    md.append(f"**Author:** {video.get('owner') or 'Unknown'}")
+    md.append(f"**Source:** [{video.get('source') or 'Link'}]({video.get('source_url') or '#'})")
     if video.get("duration"):
         md.append(f"**Duration:** {video.get('duration')}s")
     md.append("\n---\n")
     
     md.append("## 📝 Overview")
-    md.append(summary.get("overview", "No overview provided."))
+    md.append(summary.get("overview") or "No overview provided.")
     md.append("")
     
     md.append("## 💡 Key Highlights")
-    for point in summary.get("key_points", []):
+    for point in summary.get("key_points") or []:
         md.append(f"- {point}")
     md.append("")
     
     md.append("## 📑 Chapter Outline")
-    for chap in summary.get("chapter_outline", []):
-        ts = chap.get("timestamp", "00:00")
-        title = chap.get("title", "Untitled")
-        summ = chap.get("summary", "")
+    for chap in summary.get("chapter_outline") or []:
+        ts = chap.get("timestamp") or "00:00"
+        title = chap.get("title") or "Untitled"
+        summ = chap.get("summary") or ""
         md.append(f"### [{ts}] {title}")
         if summ:
             md.append(summ)
         md.append("")
         
     md.append("## 🏷️ Keywords")
-    md.append(", ".join([f"`{k}`" for k in summary.get("keywords", [])]))
+    kw = summary.get("keywords") or []
+    if kw:
+        md.append(", ".join([f"`{k}`" for k in kw]))
     md.append("")
     
-    if summary.get("action_items"):
+    items = summary.get("action_items") or []
+    if items:
         md.append("## 🚀 Action Items")
-        for item in summary.get("action_items", []):
+        for item in items:
             md.append(f"- {item}")
         md.append("")
 
