@@ -625,9 +625,12 @@ function renderSummaryView(summary, video, procTime, transcript) {
             const div = document.createElement("div");
             div.className = "vs-chap";
             div.innerHTML = `
-              <span class="t">${c.timestamp || '00:00'}</span>
-              <div><div class="ti">${escapeHtml(c.title)}</div><div class="desc">${escapeHtml(c.summary || "")}</div></div>
-              <span class="dur">+</span>
+                <span class="t">${c.timestamp || '00:00'}</span>
+                <div>
+                    <div class="ti">${escapeHtml(c.title || "章节")}</div>
+                    <div class="desc">${escapeHtml(c.summary || "")}</div>
+                </div>
+                <span class="dur">+</span>
             `;
             div.addEventListener("click", () => seekTo(parseTimestamp(c.timestamp)));
             chapList.appendChild(div);

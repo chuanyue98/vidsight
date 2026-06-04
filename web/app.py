@@ -228,7 +228,7 @@ def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
         "overview": "未配置 LLM 或未提供 API Key，已使用本地抽取式摘要。",
         "key_points": local["bullets"],
         "chapter_outline": [
-            {"title": timestamp, "summary": text} for timestamp, text in local["outline"]
+            {"timestamp": ts, "title": title, "summary": ""} for ts, title in local["outline"]
         ],
         "keywords": local["keywords"],
         "action_items": [],
