@@ -69,7 +69,7 @@ uv sync
 - `web/static/`：Flow UI 静态资源：
   - `index.html`：单页应用结构。
   - `style.css` & `tokens.css`：核心设计系统样式。
-  - `app.v2.js`：现代化的前端交互逻辑与状态管理。
+  - `app.js`：现代化的前端交互逻辑与状态管理。
 - `core/`：共享核心逻辑，包含转写、总结算法和 CLI 流程。
 - `platforms/`：多平台内容适配器，负责元数据提取。
 
