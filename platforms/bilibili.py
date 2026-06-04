@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .base import ContentItem, content_info_from_video
-from summarize_video import (
+from core import (
     MissingSubtitleError,
     canonical_bilibili_url,
     get_bilibili_info,

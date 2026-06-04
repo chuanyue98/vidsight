@@ -5,7 +5,7 @@ import subprocess
 import urllib.parse
 
 from .base import ContentInfo, ContentItem
-from summarize_video import VideoSummaryError, yt_dlp_command
+from core import VideoSummaryError, yt_dlp_command
 
 
 def match(url: str) -> bool:

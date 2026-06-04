@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from platforms.base import ContentInfo
-from summarize_video import (
+from core import (
     VideoSummaryError,
     summarize,
     transcript_lines_to_text,
@@ -38,6 +38,9 @@ from platforms import resolve_content
 
 
 app = FastAPI(title="Video Summarizer")
+PACKAGE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = PACKAGE_DIR / "static"
+DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
@@ -371,9 +374,6 @@ def prepare_video_content(config: AnalyzeRequest) -> dict[str, Any]:
     }
 
 
-DB_PATH = "library.db"
-
-
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""
@@ -439,7 +439,7 @@ def save_analysis(payload: dict[str, Any]):
 
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
-    return FileResponse("static/index.html")
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/api/config")
@@ -572,4 +572,4 @@ def delete_analysis(id: str) -> dict[str, str]:
         return {"status": "ok", "message": "删除成功"}
 
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

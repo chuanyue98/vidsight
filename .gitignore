@@ -2,10 +2,14 @@
 .uv-cache/
 __pycache__/
 *.pyc
+.pytest_cache/
+.reasonix/
 .env
 video-summarizer-work/
 vidsight-work/
 *.tmp
+*.db
+*.png
 .DS_Store
 
 # Local database and cookies

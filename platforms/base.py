@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from summarize_video import SubtitleLine, VideoInfo
+from core import SubtitleLine, VideoInfo
 
 
 @dataclass

@@ -9,34 +9,36 @@
 - 展示完整原文转写
 - 用可配置 LLM 做全文总结
 - 保存 LLM 配置到浏览器本地
+- 深色石墨主题的媒体库与分析工作台，支持桌面端和移动端自适应
 
 内部会把不同平台统一成通用内容对象，包含平台、类型、标题、作者、正文/转写、图片、媒体地址和元数据。
 
 ## 使用
 
 ```bash
-./summarize 'https://www.bilibili.com/video/BV...'
+./vidsight summarize 'https://www.bilibili.com/video/BV...'
 ```
 
 如果已经运行过 `./install_local_deps.sh`，推荐直接用项目脚本：
 
 ```bash
-./summarize 'https://www.bilibili.com/video/BV...'
+./vidsight summarize 'https://www.bilibili.com/video/BV...'
 ./serve
 ```
 
-CLI 也保留：
+CLI：
 
 ```bash
-./summarize --asr-model small 'https://www.bilibili.com/video/BV...'
-./summarize --output summary.md 'https://www.bilibili.com/video/BV...'
-./summarize --no-asr 'https://www.bilibili.com/video/BV...'
-./summarize 'https://v.douyin.com/...'
-./summarize 'https://www.xiaohongshu.com/discovery/item/...'
-./summarize 'http://xhslink.com/o/...'
-VIDSIGHT_COOKIE_FILE=/path/to/cookies.txt ./summarize 'https://zhuanlan.zhihu.com/p/...'
-./summarize 'https://www.youtube.com/watch?v=...'
-./summarize --transcript-file transcript.txt
+./vidsight summarize --asr-model small 'https://www.bilibili.com/video/BV...'
+./vidsight summarize --output summary.md 'https://www.bilibili.com/video/BV...'
+./vidsight summarize --no-asr 'https://www.bilibili.com/video/BV...'
+./vidsight summarize 'https://v.douyin.com/...'
+./vidsight summarize 'https://www.xiaohongshu.com/discovery/item/...'
+./vidsight summarize 'http://xhslink.com/o/...'
+VIDSIGHT_COOKIE_FILE=/path/to/cookies.txt ./vidsight summarize 'https://zhuanlan.zhihu.com/p/...'
+./vidsight summarize 'https://www.youtube.com/watch?v=...'
+./vidsight summarize --transcript-file transcript.txt
+./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
 ```
 
 ## 免费本地依赖
@@ -73,13 +75,20 @@ UV_CACHE_DIR=.uv-cache uv sync
 
 ## 项目结构
 
-项目前端与后端逻辑已完全解耦：
+项目保留两个用户入口：CLI 端和网页端。两端共享 `core/` 和 `platforms/` 里的平台解析、字幕/转写和摘要逻辑。
 
-- `app.py`：后端服务，基于 FastAPI 构建。提供视频分析 API (`/api/analyze`)、环境配置 API (`/api/config`)，并通过 FastAPI 的 `StaticFiles` 托管前端静态资源。
-- `static/`：前端静态资源目录：
+- `./vidsight`：统一 CLI 入口，支持 `summarize` 和 `download` 子命令。
+- `./serve`：网页端启动入口，内部启动 `web.app:app`。
+- `cli/`：命令行入口，包括总结和下载命令。
+- `web/app.py`：FastAPI 网页端，提供 `/api/analyze`、`/api/config` 和历史记录 API。
+- `web/static/`：网页端静态资源：
   - `index.html`：单页 Web 应用的 HTML 结构。
-  - `style.css`：UI 样式设计（现代极简，支持响应式布局）。
-  - `app.js`：前端 JavaScript 交互逻辑（API 请求、本地存储配置预填、播放器与转写文本渲染等）。
+  - `style.css`：UI 样式。
+  - `app.js`：前端交互逻辑。
+- `core/`：共享核心逻辑，包括字幕处理、本地 ASR、抽取式摘要和 CLI 主流程。
+- `platforms/`：多平台内容适配器。
+
+新代码应优先放到对应的 `cli/`、`web/`、`core/`、`platforms/` 目录里。
 
 ## 网页入口
 
@@ -90,6 +99,14 @@ UV_CACHE_DIR=.uv-cache uv sync
 ```
 
 打开 `http://127.0.0.1:8000`。
+
+如果浏览器仍显示旧样式，使用 `Ctrl + Shift + R` 强制刷新静态资源缓存。
+
+网页端资源位于 `web/static/`：
+
+- `index.html` 负责页面结构和 Tailwind 配置。
+- `style.css` 负责深色石墨主题、响应式布局和组件视觉。
+- `app.js` 负责媒体库、分析请求、历史记录和结果渲染。
 
 LLM 配置说明：
 

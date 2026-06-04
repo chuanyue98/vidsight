@@ -14,11 +14,11 @@
             theme: {
                 extend: {
                     "colors": {
-                        "primary": "#6366f1",
-                        "primary-fixed": "rgba(99, 102, 241, 0.15)",
-                        "on-primary-fixed-variant": "#a5b4fc",
-                        "secondary-container": "rgba(20, 184, 166, 0.15)",
-                        "on-secondary-container": "#2dd4bf",
+                        "primary": "#c59b5b",
+                        "primary-fixed": "rgba(197, 155, 91, 0.16)",
+                        "on-primary-fixed-variant": "#ecd2a2",
+                        "secondary-container": "rgba(120, 147, 173, 0.14)",
+                        "on-secondary-container": "#aebdca",
                         "error-container": "rgba(239, 68, 68, 0.15)",
                         "on-error-container": "#f87171",
                         "error": "#ef4444"
@@ -56,20 +56,20 @@
         }
     </script>
 </head>
-<body class="bg-[#07080e] text-[#f3f4f6] font-body-md overflow-hidden relative min-h-screen">
+<body class="bg-[#07080e] text-[#f3f4f6] font-body-md overflow-hidden relative min-h-screen app-shell">
 
 <!-- Background Glow Orbs -->
 <div class="glow-orb glow-orb-violet"></div>
 <div class="glow-orb glow-orb-teal"></div>
 
 <!-- TopAppBar -->
-<header class="fixed top-0 left-0 w-full z-50 flex justify-between items-center px-lg h-16 glass-header">
+<header class="fixed top-0 left-0 w-full z-50 flex justify-between items-center px-lg h-16 glass-header app-header">
     <div class="flex items-center gap-md">
         <div class="flex items-center gap-sm cursor-pointer" onclick="showView('library')">
             <div class="w-8 h-8 bg-gradient-to-tr from-violet-600 to-indigo-600 rounded-lg flex items-center justify-center shadow-lg shadow-indigo-500/20">
                 <span class="material-symbols-outlined text-white text-body-md" style="font-variation-settings: 'FILL' 1;">psychology</span>
             </div>
-            <span class="font-headline-md text-xl font-bold tracking-tight text-white">Vidsight</span>
+            <span class="font-headline-md text-xl font-bold tracking-tight text-white brand-wordmark">Vidsight</span>
         </div>
         <div class="ml-xl hidden md:flex items-center gap-lg">
             <nav class="flex gap-md h-16 items-center">
@@ -94,7 +94,7 @@
 </header>
 
 <!-- SideNavBar -->
-<aside class="fixed left-0 top-0 h-screen w-[260px] flex flex-col py-lg z-40 glass-sidebar pt-20">
+<aside class="fixed left-0 top-0 h-screen w-[260px] flex flex-col py-lg z-40 glass-sidebar pt-20 app-sidebar">
     <div class="px-sm space-y-xs flex-grow">
         <!-- New Analysis Button -->
         <button onclick="showView('analyzer', true)" class="w-full mb-md py-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 text-white rounded-lg flex items-center justify-center gap-sm font-bold shadow-lg shadow-indigo-500/20 hover:brightness-110 active:scale-95 transition-all text-sm">
@@ -134,15 +134,19 @@
 </aside>
 
 <!-- Main Content -->
-<main class="ml-[260px] pt-16 h-screen flex flex-col bg-transparent overflow-y-auto relative z-10">
+<main class="ml-[260px] pt-16 h-screen flex flex-col bg-transparent overflow-y-auto relative z-10 app-main">
     <div class="max-w-[1280px] mx-auto w-full px-lg py-xl flex-grow">
         
         <!-- ==================== LIBRARY VIEW ==================== -->
         <div id="library-view" class="space-y-xl">
             <!-- Page Header & Filters -->
-            <div>
+            <div class="page-hero">
                 <div class="flex flex-col md:flex-row md:items-end justify-between gap-lg">
                     <div>
+                        <div class="eyebrow-pill mb-sm">
+                            <span class="material-symbols-outlined text-[16px]">radar</span>
+                            AI Video Intelligence Hub
+                        </div>
                         <h1 class="text-3xl font-bold tracking-tight text-white mb-xs font-headline-lg">视频智能库</h1>
                         <p class="text-slate-400 text-sm">管理和回顾您以前分析过的视频与总结记录。</p>
                     </div>
@@ -159,6 +163,21 @@
                     </div>
                 </div>
                 
+                <div class="hero-metrics">
+                    <div>
+                        <span>跨平台采集</span>
+                        <strong>B站 / 抖音 / ASR</strong>
+                    </div>
+                    <div>
+                        <span>结构化输出</span>
+                        <strong>摘要 / 章节 / 关键词</strong>
+                    </div>
+                    <div>
+                        <span>本地缓存</span>
+                        <strong>历史记录可追溯</strong>
+                    </div>
+                </div>
+
                 <!-- Filter Row -->
                 <div class="mt-lg flex flex-wrap items-center gap-md">
                     <!-- Date Filter -->
@@ -205,7 +224,11 @@
         <!-- ==================== ANALYZER WORKSPACE VIEW ==================== -->
         <div id="analyzer-view" class="hidden space-y-xl">
             <!-- Header -->
-            <div>
+            <div class="page-hero analyzer-hero">
+                <div class="eyebrow-pill mb-sm">
+                    <span class="material-symbols-outlined text-[16px]">bolt</span>
+                    Analyst Workspace
+                </div>
                 <h1 class="text-3xl font-bold tracking-tight text-white mb-xs font-headline-lg">视频智能分析工作台</h1>
                 <p class="text-slate-400 text-sm">提供跨平台（B站、抖音）视频链接的字幕抓取、音视频本地转写及 AI 总结。</p>
             </div>

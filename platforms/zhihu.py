@@ -11,7 +11,7 @@ import http.cookiejar
 from html.parser import HTMLParser
 
 from .base import ContentInfo, ContentItem
-from summarize_video import SubtitleLine, VideoSummaryError, clean_text
+from core import SubtitleLine, VideoSummaryError, clean_text
 
 
 COOKIE_FILE_ENV = "VIDSIGHT_COOKIE_FILE"

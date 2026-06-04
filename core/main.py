@@ -26,10 +26,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
-sys.modules.setdefault("summarize_video", sys.modules[__name__])
-
-
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -647,16 +643,17 @@ def render_summary(info: Any | None, result: dict[str, Any], source: str) -> str
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
+        prog="vidsight summarize",
         description="Summarize supported video links using subtitles or local Whisper ASR.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=textwrap.dedent(
             """\
             Examples:
-              python3 summarize_video.py 'https://www.bilibili.com/video/BV...'
-              python3 summarize_video.py 'https://v.douyin.com/...'
-              python3 summarize_video.py --bullets 8 --output summary.md 'https://www.bilibili.com/video/BV...?p=2'
-              python3 summarize_video.py --asr-model small 'https://www.bilibili.com/video/BV...'
-              python3 summarize_video.py --transcript-file transcript.txt
+              vidsight summarize 'https://www.bilibili.com/video/BV...'
+              vidsight summarize 'https://v.douyin.com/...'
+              vidsight summarize --bullets 8 --output summary.md 'https://www.bilibili.com/video/BV...?p=2'
+              vidsight summarize --asr-model small 'https://www.bilibili.com/video/BV...'
+              vidsight summarize --transcript-file transcript.txt
             """
         ),
     )

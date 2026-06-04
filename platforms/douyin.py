@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .base import ContentItem, content_info_from_video
-from summarize_video import get_douyin_info, is_douyin_url, video_embed_url
+from core import get_douyin_info, is_douyin_url, video_embed_url
 
 
 def match(url: str) -> bool:

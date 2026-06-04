@@ -25,5 +25,5 @@ UV_CACHE_DIR=.uv-cache uv sync
 echo
 echo "Installed local dependencies with uv."
 echo "Run with:"
-echo "  ./summarize 'https://www.bilibili.com/video/BV...'"
+echo "  ./vidsight summarize 'https://www.bilibili.com/video/BV...'"
 echo "  ./serve"

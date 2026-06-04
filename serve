@@ -13,4 +13,4 @@ else
   exit 1
 fi
 
-UV_CACHE_DIR=.uv-cache "$UV_BIN" run uvicorn app:app --host 127.0.0.1 --port 8000 "$@"
+UV_CACHE_DIR=.uv-cache "$UV_BIN" run uvicorn web.app:app --host 127.0.0.1 --port 8000 "$@"

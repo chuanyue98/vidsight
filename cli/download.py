@@ -3,12 +3,12 @@ import argparse
 import sys
 from pathlib import Path
 from platforms import resolve_content
-from summarize_video import (
+from core import (
     run_command,
     yt_dlp_command,
 )
 
-def download_video(url: str, output_dir: str = "."):
+def download_content(url: str, output_dir: str = "."):
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     
@@ -42,10 +42,15 @@ def download_video(url: str, output_dir: str = "."):
         print(f"\n错误: {e}")
         sys.exit(1)
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="独立视频下载工具 (支持抖音/B站)")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vidsight download", description="独立视频下载工具 (支持抖音/B站)")
     parser.add_argument("url", help="视频链接 (抖音分享链接或 B 站 URL)")
     parser.add_argument("-o", "--output", default=".", help="输出目录 (默认为当前目录)")
-    
-    args = parser.parse_args()
-    download_video(args.url, args.output)
+
+    args = parser.parse_args(argv)
+    download_content(args.url, args.output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

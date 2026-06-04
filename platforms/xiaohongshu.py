@@ -5,7 +5,7 @@ import re
 import urllib.parse
 
 from .base import ContentInfo, ContentItem
-from summarize_video import SubtitleLine, VideoSummaryError, clean_text, fetch_text
+from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
 
 
 def match(url: str) -> bool:
