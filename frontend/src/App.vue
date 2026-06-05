@@ -246,7 +246,7 @@
                 <div class="col-scroll col-right">
                     <!-- Summary Mode View -->
                     <div id="wb-summary-col" style="display: block;">
-                        <div style="display: flex; flex-direction: column; gap: 26; padding-bottom: 32px;">
+                        <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
                             <div class="vs-receipt">
                                 <span class="vs-tag ok dot">总结完成</span>
                                 <span class="seq">

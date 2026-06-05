@@ -47,9 +47,9 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
     data = try_fetch_tweet_result(status_id)
     article_url = article_url or article_url_from_data(data)
     fxtwitter_item = None
-    if not data or article_url:
+    if not data:
         fxtwitter_item = content_item_from_fxtwitter(fetch_fxtwitter_result(url), status_id)
-        if fxtwitter_item and (not data or fxtwitter_item.info.content_type == "article"):
+        if fxtwitter_item:
             return fxtwitter_item
 
     article_meta = fetch_article_metadata(article_url) if article_url else {}

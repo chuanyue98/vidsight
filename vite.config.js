@@ -9,14 +9,7 @@ export default defineConfig(({ command }) => {
     plugins: [vue()],
     build: {
       outDir: "web/static",
-      emptyOutDir: false,
-      rollupOptions: {
-        output: {
-          entryFileNames: "assets/[name].js",
-          chunkFileNames: "assets/[name].js",
-          assetFileNames: "assets/[name][extname]"
-        }
-      }
+      emptyOutDir: false
     },
     server: {
       proxy: {
