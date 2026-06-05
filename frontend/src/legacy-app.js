@@ -80,6 +80,8 @@ const showScreen = (name) => {
     const el = $(`screen-${s}`);
     if (el) el.classList.toggle('hidden', s !== name);
   });
+  $("btn-sidebar-lib")?.classList.toggle("active", name === "library");
+  $("btn-sidebar-settings")?.classList.remove("active");
   if (name === 'home') loadLibrary();
   if (name === 'library') loadLibraryFull();
 };
@@ -87,6 +89,7 @@ const showScreen = (name) => {
 const toggleSettings = (show) => {
     const el = $("settings-modal");
     if (el) el.classList.toggle("hidden", !show);
+    $("btn-sidebar-settings")?.classList.toggle("active", !!show);
 };
 
 // --- Data Layer ---

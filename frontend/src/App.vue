@@ -30,8 +30,8 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
         </div>
 
         <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
-            <div class="vs-btn ghost icon" id="btn-sidebar-lib"><span class="material-symbols-outlined mi-md">video_library</span></div>
-            <div class="vs-btn ghost icon" id="btn-sidebar-settings"><span class="material-symbols-outlined mi-md">settings</span></div>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" type="button" aria-label="内容库" data-tip="内容库"><span class="material-symbols-outlined mi-md">video_library</span></button>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" type="button" aria-label="设置" data-tip="设置"><span class="material-symbols-outlined mi-md">settings</span></button>
             <div style="flex: 1;"></div>
             <div class="vs-mono" style="font-size: 10px; color: var(--fg-disabled);">V2.4.2</div>
             </div>

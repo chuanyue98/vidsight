@@ -138,6 +138,46 @@ input, textarea { font-family: inherit; }
 .vs-btn.ghost:hover { background: var(--bg-hover); color: var(--fg-2); }
 .vs-btn.sm { padding: 4px 8px; font-size: 11.5px; gap: 4px; }
 .vs-btn.icon { padding: 6px; }
+.vs-side-tool {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.vs-side-tool.active {
+  background: var(--accent-tint);
+  color: var(--accent-hi);
+  border-color: var(--accent-line);
+}
+.vs-side-tool::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) translateY(2px);
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: var(--ink-10);
+  color: var(--ink-1);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out);
+  z-index: 20;
+}
+.theme-light .vs-side-tool::after {
+  background: #242016;
+  color: #fffaf0;
+}
+.vs-side-tool:hover::after,
+.vs-side-tool:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
 
 /* ── Tag ───────────────────────────────────────────────────────────── */
 .vs-tag {
@@ -623,12 +663,12 @@ input, textarea { font-family: inherit; }
 /* ── Home hero ─────────────────────────────────────────────────────── */
 .vs-home {
   flex: 1; min-width: 0;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  padding: 40px 48px;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  padding: clamp(56px, 12vh, 112px) 48px 40px;
   background: var(--ink-1);
   overflow-y: auto;
 }
-.vs-home .inner { width: 100%; max-width: 620px; }
+.vs-home .inner { width: 100%; max-width: 720px; }
 .vs-home h1 {
   font-family: var(--font-display);
   font-size: 34px; font-weight: 600; letter-spacing: -0.025em;
@@ -700,7 +740,7 @@ input, textarea { font-family: inherit; }
 }
 
 /* recent strip */
-.vs-recent { margin-top: 34px; }
+.vs-recent { margin-top: 28px; }
 .vs-recent .grid {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px;
 }
