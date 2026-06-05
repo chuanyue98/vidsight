@@ -1,4 +1,13 @@
 import {
+    clearAllAnalyses,
+    createAnalyzePayload,
+    deleteAnalyses,
+    fetchAnalysisStream,
+    getAnalysisDetail,
+    listAnalyses,
+    uploadLocalAnalysis,
+} from "./lib/api.js";
+import {
     contentTypeLabel,
     displayTitle,
     escapeHtml,
@@ -9,6 +18,7 @@ import {
     isDocumentItem,
     platformLabel,
 } from "./lib/content.js";
+import { debugLog, debugWarn, reportError } from "./lib/debug.js";
 
 // --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
@@ -41,7 +51,7 @@ const debounce = (fn, delay) => {
 
 // --- UI Feedback ---
 function notify(msg, type = "info") {
-    console.log(`[Notify] ${type}: ${msg}`);
+    debugLog(`[Notify] ${type}: ${msg}`);
     const root = $("toast-root");
     if (!root) return;
     const toast = document.createElement("div");
@@ -98,7 +108,7 @@ function confirmDialog({ title = "确认操作", message = "此操作不可撤�
 
 // --- View Management ---
 const showScreen = (name) => {
-  console.log("[View] Switching to:", name);
+  debugLog("[View] Switching to:", name);
   ['home', 'processing', 'workbench', 'library'].forEach(s => {
     const el = $(`screen-${s}`);
     if (el) el.classList.toggle('hidden', s !== name);
@@ -118,9 +128,7 @@ const toggleSettings = (show) => {
 // --- Data Layer ---
 async function loadLibrary() {
   try {
-    const response = await fetch(`/api/analyses?limit=20`);
-    if (!response.ok) return;
-    const data = await response.json();
+    const data = await listAnalyses({ limit: 20 });
     libraryItems = data.items || [];
     libraryTotal = data.total || 0;
     
@@ -175,7 +183,7 @@ async function loadLibrary() {
             });
         }
     }
-  } catch (e) { console.error("Library sync failed", e); }
+  } catch (e) { reportError("Library sync failed", e); }
 }
 
 // --- Analysis Workflow ---
@@ -183,7 +191,10 @@ function addLog(k, s) {
   const logBox = $("proc-log");
   if (!logBox) return;
   const div = document.createElement("div");
-  div.innerHTML = `<span class="${k}">${s}</span>`;
+  const span = document.createElement("span");
+  span.className = k;
+  span.textContent = s;
+  div.appendChild(span);
   logBox.appendChild(div);
   logBox.scrollTop = logBox.scrollHeight;
 }
@@ -330,14 +341,14 @@ async function readStream(res, runId) {
                 try {
                     data = JSON.parse(trimmed.slice(6));
                 } catch(e) {
-                    console.warn("[Stream] Failed to parse JSON line:", trimmed);
+                    debugWarn("[Stream] Failed to parse JSON line:", trimmed);
                     continue;
                 }
                 
                 if (data.error) throw new Error(data.error);
                 
                 if (data.msg) {
-                    addLog('ar', `→ ${escapeHtml(data.msg)}`);
+                    addLog('ar', `→ ${data.msg}`);
                 }
                 
                 if (typeof data.step === 'number') {
@@ -382,39 +393,11 @@ async function startParse() {
   const procRequest = beginProcessingRequest();
   resetProcessingUi(`$ vidsight parse ${url}`);
   
-  const payload = {
-    url,
-    api_base: localStorage.getItem("api_base") || "https://api.deepseek.com/v1",
-    api_key: localStorage.getItem("api_key") || "",
-    model: localStorage.getItem("model") || "deepseek-chat",
-    temperature: parseFloat(localStorage.getItem("temperature") || "0.2"),
-    asr_model: localStorage.getItem("asr_model") || "base",
-    asr_language: localStorage.getItem("asr_language") || "Chinese",
-    zhihu_cookies: localStorage.getItem("zhihu_cookies") || "",
-    use_llm: localStorage.getItem("use_llm") !== "false",
-    allow_asr: localStorage.getItem("allow_asr") !== "false",
-    allow_archive: localStorage.getItem("allow_archive") === "true",
-  };
+  const payload = createAnalyzePayload(url);
 
   try {
     addLog('ar', '→ opening analysis stream...');
-    const res = await fetch("/api/analyze", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload),
-      signal: procRequest.signal,
-    });
-
-    if (!res.ok) {
-        let errMsg = "API Error";
-        try {
-            const err = await res.json();
-            errMsg = err.detail || errMsg;
-        } catch(e) {
-            errMsg = await res.text() || errMsg;
-        }
-        throw new Error(errMsg);
-    }
+    const res = await fetchAnalysisStream(payload, procRequest.signal);
 
     const finalData = await readStream(res, procRequest.runId);
     if (!isActiveProcessingRun(procRequest.runId)) return;
@@ -445,34 +428,9 @@ async function handleFileUpload(file) {
     const procRequest = beginProcessingRequest();
     resetProcessingUi(`$ vidsight upload ${file.name}`);
 
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("api_base", localStorage.getItem("api_base") || "https://api.deepseek.com/v1");
-    formData.append("api_key", localStorage.getItem("api_key") || "");
-    formData.append("model", localStorage.getItem("model") || "deepseek-chat");
-    formData.append("temperature", localStorage.getItem("temperature") || "0.2");
-    formData.append("asr_model", localStorage.getItem("asr_model") || "base");
-    formData.append("asr_language", localStorage.getItem("asr_language") || "Chinese");
-    formData.append("use_llm", localStorage.getItem("use_llm") !== "false");
-
     try {
         addLog('ar', '→ uploading and starting analysis...');
-        const res = await fetch("/api/analyze/local", {
-            method: "POST",
-            body: formData,
-            signal: procRequest.signal,
-        });
-
-        if (!res.ok) {
-            let errMsg = "Upload Error";
-            try {
-                const err = await res.json();
-                errMsg = err.detail || errMsg;
-            } catch(e) {
-                errMsg = await res.text() || errMsg;
-            }
-            throw new Error(errMsg);
-        }
+        const res = await uploadLocalAnalysis(file, procRequest.signal);
 
         const finalData = await readStream(res, procRequest.runId);
         if (!isActiveProcessingRun(procRequest.runId)) return;
@@ -501,7 +459,7 @@ const seekTo = (seconds) => {
     const iframe = $("wb-player");
     const localVideo = $("local-video");
 
-    console.log("[Player] Seeking to:", seconds);
+    debugLog("[Player] Seeking to:", seconds);
 
     // 优先处理本地播放器
     if (localVideo && localVideo.offsetParent !== null) {
@@ -541,7 +499,7 @@ const parseTimestamp = (ts) => {
 function switchWorkbenchTab(tabId) {
     const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
     tabs.forEach(t => t.classList.toggle("active", t.getAttribute("data-tab") === tabId));
-    console.log("[Workbench] Switch to tab:", tabId);
+    debugLog("[Workbench] Switch to tab:", tabId);
     
     const summaryCol = $("wb-summary-col");
     const readingCol = $("wb-reading-col");
@@ -750,7 +708,7 @@ function renderWorkbench(data, procTime = "0.0") {
       if (localPlayerContainer) localPlayerContainer.style.display = "none";
   } else if (archive && archive.files && archive.files.some(f => f.type === "video")) {
       const videoFile = archive.files.find(f => f.type === "video");
-      console.log("[Archive] Loading local video:", videoFile.path);
+      debugLog("[Archive] Loading local video:", videoFile.path);
       player.style.display = "none";
       localPlayerContainer.style.display = "block";
       // Use escapeHtml for the path just in case
@@ -999,17 +957,12 @@ function updateProgress(currentTime) {
 
 async function viewDetail(id) {
     try {
-        console.log("[Data] Fetching detail for:", id);
-        const res = await fetch(`/api/analyses/${id}`);
-        if (!res.ok) {
-            const err = await res.json();
-            throw new Error(err.detail || "数据获取失败");
-        }
-        const data = await res.json();
+        debugLog("[Data] Fetching detail for:", id);
+        const data = await getAnalysisDetail(id);
         renderWorkbench(data);
         showScreen('workbench');
     } catch(e) {
-        console.error("View detail failed:", e);
+        reportError("View detail failed:", e);
         notify("无法加载记录: " + e.message, "error");
     }
 }
@@ -1020,19 +973,16 @@ async function loadLibraryFull() {
     const platform = $("lib-filter-platform").value;
     const date = $("lib-filter-date").value;
 
-    const params = new URLSearchParams();
-    if (q) params.append("q", q);
-    if (platform) params.append("source", platform);
-    if (date) params.append("date_range", date);
-    params.append("limit", 100);
-
     try {
-        const res = await fetch(`/api/analyses?${params.toString()}`);
-        if (!res.ok) throw new Error("加载失败");
-        const data = await res.json();
+        const data = await listAnalyses({
+            q,
+            source: platform,
+            date_range: date,
+            limit: 100,
+        });
         renderLibraryGrid(data.items);
     } catch(e) {
-        console.error("Load library full failed:", e);
+        reportError("Load library full failed:", e);
         notify("无法加载内容库", "error");
     }
 }
@@ -1142,20 +1092,14 @@ async function deleteSelected() {
     if (!confirmed) return;
     
     try {
-        const res = await fetch("/api/analyses", {
-            method: "DELETE",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({ids: Array.from(selectedIds)})
-        });
-        if (!res.ok) throw new Error(await res.text() || "删除失败");
-        
+        await deleteAnalyses(Array.from(selectedIds));
         notify("删除成功", "success");
         selectedIds.clear();
         updateSelectedCount();
         loadLibraryFull();
         loadLibrary(); // Update sidebar too
     } catch(e) {
-        console.error("Delete selected failed:", e);
+        reportError("Delete selected failed:", e);
         notify("删除失败: " + e.message, "error");
     }
 }
@@ -1168,14 +1112,12 @@ async function clearAll() {
     });
     if (!confirmed) return;
     try {
-        const res = await fetch("/api/analyses/all/clear", { method: "DELETE" });
-        if (!res.ok) throw new Error(await res.text() || "清空失败");
-        
+        await clearAllAnalyses();
         notify("记录已清空", "success");
         loadLibraryFull();
         loadLibrary();
     } catch(e) {
-        console.error("Clear all failed:", e);
+        reportError("Clear all failed:", e);
         notify("操作失败: " + e.message, "error");
     }
 }
@@ -1185,7 +1127,7 @@ async function copyToClipboard(text) {
         await navigator.clipboard.writeText(text);
         notify("已复制到剪贴板", "success");
     } catch (err) {
-        console.error('Failed to copy: ', err);
+        reportError('Failed to copy: ', err);
         notify("复制失败，请手动选择文字复制", "error");
     }
 }
@@ -1197,7 +1139,7 @@ function initApp() {
   if (appInitialized) return;
   appInitialized = true;
 
-  console.log("[App] Load Complete");
+  debugLog("[App] Load Complete");
   loadLibrary();
   
   // Navigation

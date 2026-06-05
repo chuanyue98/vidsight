@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import shutil
+import tempfile
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable
+
+from starlette.background import BackgroundTasks
+from starlette.concurrency import run_in_threadpool
+
+from core import (
+    SubtitleLine,
+    VideoSummaryError,
+    archive_content,
+    download_video_and_audio,
+    transcribe_audio,
+    transcribe_local_file,
+    transcript_lines_to_text,
+    transcript_lines_to_timestamped_text,
+)
+from platforms.base import ContentInfo, ContentItem
+from web.schemas import AnalyzeRequest
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AnalysisDependencies:
+    resolve_content: Callable[[str, str | None], ContentItem]
+    summarize_with_llm: Callable[[ContentInfo, str, AnalyzeRequest], dict[str, Any]]
+    summarize_locally: Callable[[ContentInfo, list[Any]], dict[str, Any]]
+    save_analysis: Callable[[dict[str, Any]], None]
+    update_archive: Callable[[str, dict[str, Any], Path], None]
+
+
+class AnalysisService:
+    def __init__(
+        self,
+        *,
+        db_path: Path,
+        archive_dir: Path,
+        dependencies: AnalysisDependencies,
+    ) -> None:
+        self.db_path = db_path
+        self.archive_dir = archive_dir
+        self.deps = dependencies
+
+    async def analyze_url(
+        self,
+        config: AnalyzeRequest,
+        background_tasks: BackgroundTasks,
+    ) -> AsyncIterator[dict[str, Any]]:
+        cached_video_path: str | None = None
+        archive_scheduled = False
+        try:
+            yield {"step": 0, "msg": "正在拉取视频信息..."}
+            content = await run_in_threadpool(
+                self.deps.resolve_content,
+                config.url,
+                config.zhihu_cookies,
+            )
+            info = content.info
+            entry_id = info.bvid or info.external_id or "local"
+            yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
+
+            lines = content.transcript
+            source = content.transcript_source
+            if content.requires_asr:
+                if not config.allow_asr:
+                    raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
+                yield {"step": 1, "msg": "未找到字幕，启动本地 ASR 转写..."}
+                lines, cached_video_path = await self._transcribe_remote_content(
+                    content,
+                    entry_id,
+                    config,
+                )
+                source = "asr"
+
+            if not lines:
+                raise VideoSummaryError("转写结果为空或不可用")
+            yield {"step": 2, "msg": f"获取到 {len(lines)} 条文本内容"}
+            yield {"step": 3, "msg": "正在生成结构化总结..."}
+            payload = await self._summarize_and_save(
+                info=info,
+                lines=lines,
+                source=source,
+                config=config,
+                video_extra={
+                    "id": entry_id,
+                    "author": info.author or info.owner,
+                    "platform": content.platform,
+                    "source_url": content.source_url,
+                    "embed_url": content.embed_url,
+                    "media_url": content.media_url,
+                    "images": content.images or [],
+                },
+                transcript_extra={"blocks": content.blocks or []},
+            )
+            yield {"step": 4, "msg": "摘要生成完成"}
+
+            if config.allow_archive:
+                background_tasks.add_task(
+                    self.archive_task,
+                    content.source_url,
+                    content.platform,
+                    entry_id,
+                    content.images,
+                    entry_id,
+                    cached_video_path,
+                )
+                archive_scheduled = True
+
+            yield {"done": True, "payload": payload}
+        except VideoSummaryError as exc:
+            yield {"error": str(exc)}
+        except Exception as exc:
+            logger.exception("URL analysis failed")
+            yield {"error": f"系统错误: {exc}"}
+        finally:
+            if not archive_scheduled:
+                self.cleanup_asr_temp_parent(cached_video_path)
+
+    async def analyze_local_file(
+        self,
+        *,
+        file_path: Path,
+        filename: str,
+        config: AnalyzeRequest,
+        digest: hashlib._Hash,
+    ) -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield {"step": 1, "msg": "上传完成，启动本地 ASR 转写..."}
+
+            entry_id = f"local_{digest.hexdigest()[:16]}"
+            info = ContentInfo(
+                title=filename,
+                owner="本地上传",
+                description=f"上传时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+                pic=None,
+                duration=None,
+                external_id=entry_id,
+            )
+
+            def run_asr_logic() -> list[SubtitleLine]:
+                with tempfile.TemporaryDirectory(prefix="vidsight-asr-local-") as temp_dir:
+                    return transcribe_local_file(
+                        file_path,
+                        work_dir=Path(temp_dir),
+                        model=config.asr_model,
+                        language=config.asr_language,
+                    )
+
+            lines = await run_in_threadpool(run_asr_logic)
+            if not lines:
+                raise VideoSummaryError("转写结果为空或不可用")
+            yield {"step": 2, "msg": f"获取到 {len(lines)} 条文本内容"}
+            yield {"step": 3, "msg": "正在生成结构化总结..."}
+            payload = await self._summarize_and_save(
+                info=info,
+                lines=lines,
+                source="asr",
+                config=config,
+                video_extra={
+                    "id": entry_id,
+                    "platform": "local",
+                    "source_url": filename,
+                    "embed_url": "",
+                },
+                transcript_extra={},
+            )
+            yield {"step": 4, "msg": "摘要生成完成"}
+            yield {"done": True, "payload": payload}
+        except Exception as exc:
+            logger.exception("Local file analysis failed")
+            yield {"error": f"本地解析错误: {exc}"}
+
+    async def _transcribe_remote_content(
+        self,
+        content: ContentItem,
+        entry_id: str,
+        config: AnalyzeRequest,
+    ) -> tuple[list[SubtitleLine], str | None]:
+        cached_video_path: str | None = None
+        transcribe_url = content.media_url or content.source_url
+
+        def run_asr_logic() -> list[SubtitleLine]:
+            nonlocal cached_video_path
+
+            safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+            archived_video = self.archive_dir / safe_id / "video.mp4"
+            if archived_video.exists() and archived_video.is_file():
+                with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                    return transcribe_local_file(
+                        archived_video,
+                        Path(temp_dir),
+                        config.asr_model,
+                        config.asr_language,
+                    )
+
+            actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else None
+
+            def do_download_and_transcribe(work_path: Path) -> list[SubtitleLine]:
+                nonlocal cached_video_path
+                video_path, audio_path = download_video_and_audio(transcribe_url, work_path)
+                cached_video_path = str(video_path)
+                return transcribe_audio(audio_path, work_path, config.asr_model, config.asr_language)
+
+            if actual_work_dir:
+                actual_work_dir.mkdir(parents=True, exist_ok=True)
+                return do_download_and_transcribe(actual_work_dir)
+
+            temp_dir_str = tempfile.mkdtemp(prefix="vidsight-asr-")
+            try:
+                return do_download_and_transcribe(Path(temp_dir_str))
+            except Exception:
+                shutil.rmtree(temp_dir_str, ignore_errors=True)
+                raise
+
+        lines = await run_in_threadpool(run_asr_logic)
+        return lines, cached_video_path
+
+    async def _summarize_and_save(
+        self,
+        *,
+        info: ContentInfo,
+        lines: list[Any] | None,
+        source: str | None,
+        config: AnalyzeRequest,
+        video_extra: dict[str, Any],
+        transcript_extra: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not lines:
+            raise VideoSummaryError("转写结果为空或不可用")
+
+        yieldable_line_count = len(lines)
+        plain_text = transcript_lines_to_text(lines)
+        timestamped_text = transcript_lines_to_timestamped_text(lines)
+
+        actual_duration = int(max(line.end for line in lines))
+        if info.duration is None or actual_duration > info.duration:
+            info.duration = actual_duration
+
+        if config.use_llm and config.api_key.strip():
+            summary = await run_in_threadpool(self.deps.summarize_with_llm, info, plain_text, config)
+            mode = "llm"
+        else:
+            summary = await run_in_threadpool(self.deps.summarize_locally, info, lines)
+            mode = "local"
+
+        payload = {
+            "video": {
+                **asdict(info),
+                **video_extra,
+                "source": source,
+            },
+            "transcript": {
+                "plain_text": plain_text,
+                "timestamped_text": timestamped_text,
+                "line_count": yieldable_line_count,
+                "lines": [asdict(line) if hasattr(line, "__dict__") else line for line in lines],
+                **transcript_extra,
+            },
+            "summary": {**summary, "mode": mode},
+        }
+        await run_in_threadpool(self.deps.save_analysis, payload)
+        return payload
+
+    def archive_task(
+        self,
+        url: str,
+        platform: str,
+        external_id: str,
+        images: list[Any] | None,
+        entry_id: str,
+        existing_video_path: str | None = None,
+    ) -> None:
+        try:
+            existing_video = Path(existing_video_path) if existing_video_path else None
+            archive_data = archive_content(
+                url,
+                platform,
+                external_id,
+                images,
+                archive_base_dir=self.archive_dir,
+                existing_video=existing_video,
+            )
+            if archive_data:
+                self.deps.update_archive(entry_id, archive_data, self.db_path)
+        except Exception:
+            logger.exception("Background archiving failed")
+        finally:
+            self.cleanup_asr_temp_parent(existing_video_path)
+
+    @staticmethod
+    def cleanup_asr_temp_parent(existing_video_path: str | None) -> None:
+        if not existing_video_path:
+            return
+        parent_dir = Path(existing_video_path).parent
+        if "vidsight-asr-" in parent_dir.name:
+            shutil.rmtree(parent_dir, ignore_errors=True)
+
+
+def sse_message(event: dict[str, Any]) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"

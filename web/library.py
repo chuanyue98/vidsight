@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import shutil
@@ -10,6 +11,9 @@ from typing import Any
 
 class AnalysisNotFound(LookupError):
     pass
+
+
+logger = logging.getLogger(__name__)
 
 
 def init_db(db_path: Path) -> None:
@@ -310,7 +314,7 @@ def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
                 try:
                     shutil.rmtree(item)
                 except Exception as e:
-                    print(f"Failed to clear archive {item}: {e}")
+                    logger.exception("Failed to clear archive %s", item)
 
     with sqlite3.connect(db_path) as conn:
         cursor = conn.execute("DELETE FROM analyses")
@@ -380,7 +384,7 @@ def delete_archive(entry_id: str, archive_dir: Path) -> None:
         try:
             shutil.rmtree(path)
         except Exception as e:
-            print(f"Failed to delete archive {path}: {e}")
+            logger.exception("Failed to delete archive %s", path)
 
 
 def _loads_json(value: str | None, default: Any) -> Any:

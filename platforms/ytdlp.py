@@ -5,7 +5,7 @@ import subprocess
 import urllib.parse
 
 from .base import ContentInfo, ContentItem
-from core import VideoSummaryError, yt_dlp_command
+from core import VideoSummaryError, build_ytdlp_metadata_command
 
 
 def match(url: str) -> bool:
@@ -15,19 +15,7 @@ def match(url: str) -> bool:
 
 def extract(url: str) -> ContentItem:
     user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-    command = [
-        *yt_dlp_command(),
-        "--dump-single-json",
-        "--skip-download",
-        "--no-playlist",
-        "--user-agent", user_agent,
-    ]
-    if "bilibili.com" in url or "b23.tv" in url:
-        command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-    elif "x.com" in url or "twitter.com" in url:
-        command.extend(["--add-header", "Referer:https://x.com/"])
-    
-    command.append(url)
+    command = build_ytdlp_metadata_command(url, user_agent=user_agent)
     try:
         result = subprocess.run(
             command,
