@@ -1102,7 +1102,12 @@ async function copyToClipboard(text) {
 }
 
 // --- Init ---
-window.addEventListener("load", () => {
+let appInitialized = false;
+
+function initApp() {
+  if (appInitialized) return;
+  appInitialized = true;
+
   console.log("[App] Load Complete");
   loadLibrary();
   
@@ -1213,7 +1218,13 @@ window.addEventListener("load", () => {
   }
 
   showScreen('home');
-});
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initApp, { once: true });
+} else {
+  initApp();
+}
 
 // Global exports
 window.viewDetail = viewDetail;
