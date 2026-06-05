@@ -973,7 +973,7 @@ function renderLibraryGrid(items) {
     items.forEach(item => {
         if (!item) return;
         const card = document.createElement("div");
-        card.className = "vs-recent-card";
+        card.className = "vs-recent-card lib-card";
         card.style.cursor = "pointer";
         card.style.position = "relative";
 
@@ -986,7 +986,7 @@ function renderLibraryGrid(items) {
 
         card.innerHTML = `
             <div class="thumb">
-                ${picUrl ? `<img src="${picUrl}" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />` : `<div style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">${sourceLabel}</div>`}
+                ${picUrl ? `<img class="lib-thumb-img" src="${picUrl}" alt="" loading="lazy" />` : `<div class="lib-thumb-placeholder">${sourceLabel}</div>`}
                 <span class="pill">${escapeHtml(pillLabel)}</span>
                 <div class="lib-checkbox-wrapper ${isBatchMode ? '' : 'hidden'}" style="position:absolute; top:8px; left:8px; z-index:10;">
                     <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
