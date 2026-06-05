@@ -1,3 +1,7 @@
+<script setup>
+const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
+</script>
+
 <template>
 <div class="app-root">
     
@@ -5,7 +9,7 @@
     <aside id="sidebar" class="vs-side" style="width: 244px; flex-shrink: 0;">
         <div class="brand-row">
             <div class="vs-mark" id="btn-brand-home">
-                <div class="vs-mark-triangle"></div>
+                <img :src="appIconUrl" alt="" class="vs-app-icon" />
             </div>
             <div class="vs-wordmark" id="btn-wordmark-home">vidsight<span class="dot">.</span><span class="frag">lib</span></div>
         </div>
