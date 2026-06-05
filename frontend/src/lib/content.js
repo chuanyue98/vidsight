@@ -1,0 +1,67 @@
+export const DOCUMENT_TYPES = ["article", "answer", "note", "post"];
+
+export const PLATFORM_LABELS = {
+  bilibili: "B站",
+  douyin: "抖音",
+  xiaohongshu: "小红书",
+  twitter: "X",
+  zhihu: "知乎",
+  weixin: "微信",
+  local: "本地",
+  asr: "本地",
+};
+
+export const CONTENT_TYPE_LABELS = {
+  article: "文章",
+  answer: "回答",
+  note: "笔记",
+  post: "动态",
+  video: "视频",
+};
+
+export const escapeHtml = (t) =>
+  !t
+    ? ""
+    : String(t).replace(/[&<>"']/g, (m) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[m]);
+
+export const formatDuration = (s) => {
+  s = Math.floor(s);
+  if (!s) return "0:00";
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+    : `${m}:${String(sec).padStart(2, "0")}`;
+};
+
+export const formatDate = (d) => {
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return d;
+  return dt.toLocaleDateString("zh-CN", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
+
+export const platformLabel = (item) =>
+  PLATFORM_LABELS[item?.platform] || PLATFORM_LABELS[item?.source] || item?.platform || item?.source || "未知";
+
+export const contentTypeLabel = (item) => CONTENT_TYPE_LABELS[item?.content_type] || "视频";
+
+export const isDocument = (video) => !!video && DOCUMENT_TYPES.includes(video.content_type);
+
+export const isDocumentItem = (item) => !!item && DOCUMENT_TYPES.includes(item.content_type);
+
+export const firstImage = (item) =>
+  item?.pic || (Array.isArray(item?.images) && item.images.length > 0 ? item.images[0] : "");
+
+export const displayTitle = (item) => item?.title || item?.description || "未命名记录";

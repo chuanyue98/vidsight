@@ -1,3 +1,15 @@
+import {
+    contentTypeLabel,
+    displayTitle,
+    escapeHtml,
+    firstImage,
+    formatDate,
+    formatDuration,
+    isDocument,
+    isDocumentItem,
+    platformLabel,
+} from "./lib/content.js";
+
 // --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
 
@@ -18,30 +30,7 @@ let procRunId = 0;
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive"];
 
-// Content types that are text documents (no timeline) rather than timed media.
-const DOCUMENT_TYPES = ["article", "answer", "note", "post"];
-const isDocument = (video) => !!video && DOCUMENT_TYPES.includes(video.content_type);
-const PLATFORM_LABELS = {
-    bilibili: "B站",
-    douyin: "抖音",
-    xiaohongshu: "小红书",
-    twitter: "X",
-    zhihu: "知乎",
-    weixin: "微信",
-    local: "本地",
-    asr: "本地",
-};
-const CONTENT_TYPE_LABELS = {
-    article: "文章",
-    answer: "回答",
-    note: "笔记",
-    post: "动态",
-    video: "视频",
-};
-
 // --- Formatting & Helpers ---
-const escapeHtml = (t) => !t ? "" : String(t).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-
 const debounce = (fn, delay) => {
     let timeout;
     return (...args) => {
@@ -49,25 +38,6 @@ const debounce = (fn, delay) => {
         timeout = setTimeout(() => fn(...args), delay);
     };
 };
-
-const formatDuration = (s) => {
-  s = Math.floor(s);
-  if (!s) return "0:00";
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
-};
-
-const formatDate = (d) => {
-    const dt = new Date(d);
-    if (isNaN(dt.getTime())) return d;
-    return dt.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-};
-
-const platformLabel = (item) => PLATFORM_LABELS[item?.platform] || PLATFORM_LABELS[item?.source] || item?.platform || item?.source || "未知";
-const contentTypeLabel = (item) => CONTENT_TYPE_LABELS[item?.content_type] || "视频";
-const isDocumentItem = (item) => !!item && DOCUMENT_TYPES.includes(item.content_type);
-const firstImage = (item) => item?.pic || (Array.isArray(item?.images) && item.images.length > 0 ? item.images[0] : "");
-const displayTitle = (item) => item?.title || item?.description || "未命名记录";
 
 // --- UI Feedback ---
 function notify(msg, type = "info") {

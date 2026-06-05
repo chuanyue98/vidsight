@@ -9,6 +9,7 @@ from dataclasses import asdict
 # Import the app module
 import web.app
 from web.app import app, init_db
+from web.library import delete_archive
 from platforms.base import ContentInfo, ContentItem
 from core import SubtitleLine
 
@@ -41,6 +42,35 @@ def test_merge_legacy_archive_item_merges_existing_directory(tmp_path):
     assert (target / "video.mp4").read_bytes() == b"legacy-video"
     assert (target / "image_0.jpg").read_bytes() == b"existing-image"
     assert not (source / "video.mp4").exists()
+
+
+def test_delete_archive_ignores_empty_safe_id(tmp_path):
+    archive_root = tmp_path / "archives"
+    archive_root.mkdir()
+    (archive_root / "keep.txt").write_text("keep", encoding="utf-8")
+
+    delete_archive("!!!", archive_root)
+
+    assert archive_root.exists()
+    assert (archive_root / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_cleanup_asr_temp_parent_only_removes_managed_temp_dir(tmp_path):
+    user_dir = tmp_path / "work"
+    user_dir.mkdir()
+    user_video = user_dir / "video.mp4"
+    user_video.write_bytes(b"user")
+
+    temp_dir = tmp_path / "vidsight-asr-test"
+    temp_dir.mkdir()
+    temp_video = temp_dir / "video.mp4"
+    temp_video.write_bytes(b"temp")
+
+    web.app.cleanup_asr_temp_parent(str(user_video))
+    web.app.cleanup_asr_temp_parent(str(temp_video))
+
+    assert user_dir.exists()
+    assert not temp_dir.exists()
 
 
 @pytest.fixture
