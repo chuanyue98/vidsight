@@ -186,6 +186,12 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
 
             <div style="display: flex; align-items: center; gap: 12px;">
                 <span id="proc-footer-msg" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">正在处理，请稍候…</span>
+                <button id="proc-copy-log-btn" class="vs-btn sm hidden" type="button">
+                    <span class="material-symbols-outlined mi-sm">content_copy</span>复制日志
+                </button>
+                <button id="proc-retry-btn" class="vs-btn sm hidden" type="button">
+                    <span class="material-symbols-outlined mi-sm">refresh</span>重试
+                </button>
                 <button id="proc-done-btn" class="vs-btn lg" disabled style="margin-left: auto; opacity: 0.55;">
                     <span class="vs-spin" id="proc-btn-spinner" style="border-top-color: currentColor;"></span>
                     <span id="proc-btn-text">解析中…</span>
@@ -205,10 +211,15 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                 </div>
                 <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
                     <button class="vs-btn" id="btn-wb-copy"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
-                    <button class="vs-btn" id="btn-wb-export-md"><span class="material-symbols-outlined mi-sm">description</span>导出 MD</button>
-                    <button class="vs-btn" id="btn-wb-export-srt"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕</button>
+                    <button class="vs-btn primary" id="btn-wb-chat"><span class="material-symbols-outlined mi-sm">bolt</span>问答</button>
                     <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;"></div>
-                    <button class="vs-btn ghost icon"><span class="material-symbols-outlined">more_vert</span></button>
+                    <div class="vs-action-menu" id="wb-action-menu">
+                        <button class="vs-btn ghost icon" id="btn-wb-more" type="button" aria-label="更多操作" aria-expanded="false"><span class="material-symbols-outlined">more_vert</span></button>
+                        <div class="vs-menu-pop hidden" id="wb-more-menu">
+                            <button type="button" id="btn-wb-export-md"><span class="material-symbols-outlined mi-sm">description</span>导出 Markdown</button>
+                            <button type="button" id="btn-wb-export-srt"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -379,6 +390,24 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                     <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save">
                         保存配置
                     </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-root" class="vs-toast-root" aria-live="polite" aria-atomic="true"></div>
+
+    <div id="confirm-modal" class="vs-confirm hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div class="vs-confirm-card">
+            <div class="vs-confirm-icon">
+                <span class="material-symbols-outlined">warning</span>
+            </div>
+            <div class="vs-confirm-body">
+                <h2 id="confirm-title">确认操作</h2>
+                <p id="confirm-message">此操作不可撤销。</p>
+                <div class="vs-confirm-actions">
+                    <button class="vs-btn" id="confirm-cancel" type="button">取消</button>
+                    <button class="vs-btn danger" id="confirm-ok" type="button">确认</button>
                 </div>
             </div>
         </div>
