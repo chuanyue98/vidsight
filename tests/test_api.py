@@ -26,6 +26,23 @@ def test_db(tmp_path):
 def anyio_backend():
     return "asyncio"
 
+
+def test_merge_legacy_archive_item_merges_existing_directory(tmp_path):
+    source = tmp_path / "legacy" / "item"
+    target = tmp_path / "data" / "item"
+    source.mkdir(parents=True)
+    target.mkdir(parents=True)
+    (source / "video.mp4").write_bytes(b"legacy-video")
+    (source / "image_0.jpg").write_bytes(b"legacy-image")
+    (target / "image_0.jpg").write_bytes(b"existing-image")
+
+    web.app.merge_legacy_archive_item(source, target)
+
+    assert (target / "video.mp4").read_bytes() == b"legacy-video"
+    assert (target / "image_0.jpg").read_bytes() == b"existing-image"
+    assert not (source / "video.mp4").exists()
+
+
 @pytest.fixture
 async def client(test_db):
     transport = httpx.ASGITransport(app=app)

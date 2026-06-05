@@ -569,14 +569,27 @@ def prepare_archive_dir() -> None:
     if not LEGACY_ARCHIVE_DIR.exists() or LEGACY_ARCHIVE_DIR.resolve() == ARCHIVE_DIR.resolve():
         return
     for item in LEGACY_ARCHIVE_DIR.iterdir():
-        target = ARCHIVE_DIR / item.name
-        if target.exists():
-            continue
-        shutil.move(str(item), str(target))
+        merge_legacy_archive_item(item, ARCHIVE_DIR / item.name)
     try:
         LEGACY_ARCHIVE_DIR.rmdir()
     except OSError:
         pass
+
+
+def merge_legacy_archive_item(source: Path, target: Path) -> None:
+    if source.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+        for child in source.iterdir():
+            merge_legacy_archive_item(child, target / child.name)
+        try:
+            source.rmdir()
+        except OSError:
+            pass
+        return
+
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(target))
 
 
 prepare_archive_dir()
