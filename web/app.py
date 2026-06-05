@@ -100,15 +100,21 @@ def archive_task(url: str, platform: str, external_id: str, images: list[Any] | 
     except Exception as e:
         print(f"Background archiving failed: {e}")
     finally:
-        # 清理由 ASR 阶段遗留的临时下载目录（如果存在）
-        if existing_video_path:
-            parent_dir = Path(existing_video_path).parent
-            if "vidsight-asr-" in parent_dir.name:
-                shutil.rmtree(parent_dir, ignore_errors=True)
+        cleanup_asr_temp_parent(existing_video_path)
+
+
+def cleanup_asr_temp_parent(existing_video_path: str | None) -> None:
+    if not existing_video_path:
+        return
+    parent_dir = Path(existing_video_path).parent
+    if "vidsight-asr-" in parent_dir.name:
+        shutil.rmtree(parent_dir, ignore_errors=True)
 
 
 async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
     async def event_generator():
+        cached_video_path = None
+        archive_scheduled = False
         try:
             # Step 1: Resolve info
             yield f"data: {json.dumps({'step': 0, 'msg': '正在拉取视频信息...'})}\n\n"
@@ -120,8 +126,6 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             # Step 2: Subtitles/ASR
             lines = content.transcript
             source = content.transcript_source
-            cached_video_path = None
-            
             if content.requires_asr:
                 if not config.allow_asr:
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
@@ -160,10 +164,7 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
                         # 手动管理临时目录，如果需要归档，则不要在 ASR 结束后立即删除
                         temp_dir_str = tempfile.mkdtemp(prefix="vidsight-asr-")
                         try:
-                            result_lines = do_download_and_transcribe(Path(temp_dir_str))
-                            if not config.allow_archive:
-                                shutil.rmtree(temp_dir_str, ignore_errors=True)
-                            return result_lines
+                            return do_download_and_transcribe(Path(temp_dir_str))
                         except Exception:
                             shutil.rmtree(temp_dir_str, ignore_errors=True)
                             raise
@@ -221,6 +222,7 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
 
             if config.allow_archive:
                 background_tasks.add_task(archive_task, content.source_url, content.platform, entry_id, content.images, entry_id, cached_video_path)
+                archive_scheduled = True
             
             yield f"data: {json.dumps({'done': True, 'payload': payload})}\n\n"
 
@@ -228,6 +230,9 @@ async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks:
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'error': f'系统错误: {str(e)}'})}\n\n"
+        finally:
+            if not archive_scheduled:
+                cleanup_asr_temp_parent(cached_video_path)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 

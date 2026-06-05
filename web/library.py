@@ -373,6 +373,8 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
 
 def delete_archive(entry_id: str, archive_dir: Path) -> None:
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+    if not safe_id:
+        return
     path = archive_dir / safe_id
     if path.exists() and path.is_dir():
         try:
