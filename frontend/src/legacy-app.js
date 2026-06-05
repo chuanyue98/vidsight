@@ -11,6 +11,9 @@ let autoScrollEnabled = true;
 let isBatchMode = false;
 let selectedIds = new Set();
 let currentVideoId = null;
+let procAbortController = null;
+let lastParseAction = null;
+let procRunId = 0;
 
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive"];
@@ -69,8 +72,58 @@ const displayTitle = (item) => item?.title || item?.description || "未命名记
 // --- UI Feedback ---
 function notify(msg, type = "info") {
     console.log(`[Notify] ${type}: ${msg}`);
-    // Basic toast or alert
-    alert(msg);
+    const root = $("toast-root");
+    if (!root) return;
+    const toast = document.createElement("div");
+    const icon = type === "success" ? "check_circle" : type === "error" ? "error" : type === "warning" ? "warning" : "info";
+    toast.className = `vs-toast ${type}`;
+    toast.innerHTML = `
+      <span class="material-symbols-outlined">${icon}</span>
+      <div class="msg">${escapeHtml(msg)}</div>
+      <button class="close" type="button" aria-label="关闭通知"><span class="material-symbols-outlined" style="font-size:16px;">close</span></button>
+    `;
+    const close = () => toast.remove();
+    toast.querySelector(".close").onclick = close;
+    root.appendChild(toast);
+    setTimeout(close, type === "error" ? 7000 : 3600);
+}
+
+function confirmDialog({ title = "确认操作", message = "此操作不可撤销。", okText = "确认", danger = true } = {}) {
+    const modal = $("confirm-modal");
+    if (!modal) return Promise.resolve(false);
+    const titleEl = $("confirm-title");
+    const msgEl = $("confirm-message");
+    const cancelBtn = $("confirm-cancel");
+    const okBtn = $("confirm-ok");
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (okBtn) {
+        okBtn.textContent = okText;
+        okBtn.classList.toggle("danger", danger);
+    }
+    modal.classList.remove("hidden");
+
+    return new Promise(resolve => {
+        const finish = (value) => {
+            modal.classList.add("hidden");
+            cancelBtn?.removeEventListener("click", onCancel);
+            okBtn?.removeEventListener("click", onOk);
+            modal.removeEventListener("click", onBackdrop);
+            document.removeEventListener("keydown", onKeydown);
+            resolve(value);
+        };
+        const onCancel = () => finish(false);
+        const onOk = () => finish(true);
+        const onBackdrop = (e) => { if (e.target === modal) finish(false); };
+        const onKeydown = (e) => {
+            if (e.key === "Escape") finish(false);
+        };
+        cancelBtn?.addEventListener("click", onCancel);
+        okBtn?.addEventListener("click", onOk);
+        modal.addEventListener("click", onBackdrop);
+        document.addEventListener("keydown", onKeydown);
+        okBtn?.focus();
+    });
 }
 
 // --- View Management ---
@@ -166,12 +219,94 @@ function addLog(k, s) {
 }
 
 const STEPS = [
-    { label: '拉取视频信息' },
-    { label: '下载字幕轨' },
-    { label: '分段与章节' },
-    { label: '生成总结' },
-    { label: '提取亮点' }
+    { label: '拉取视频信息', detail: '正在识别平台并读取标题、作者和封面。' },
+    { label: '下载字幕轨', detail: '正在获取字幕；没有字幕时会按配置尝试本地转写。' },
+    { label: '分段与章节', detail: '正在整理时间线、章节和可跳转片段。' },
+    { label: '生成总结', detail: '正在调用模型生成摘要、关键词和结构化结果。' },
+    { label: '提取亮点', detail: '正在提取关键观点和可复用片段。' }
 ];
+
+function beginProcessingRequest() {
+  if (procAbortController) {
+      procAbortController.abort();
+  }
+  procAbortController = new AbortController();
+  procRunId += 1;
+  return { runId: procRunId, signal: procAbortController.signal };
+}
+
+function isActiveProcessingRun(runId) {
+  return runId === procRunId;
+}
+
+function resetProcessingUi(commandLabel) {
+  showScreen('processing');
+  const logBox = $("proc-log");
+  if (logBox) logBox.innerHTML = "";
+  addLog('pl', commandLabel);
+
+  const doneBtn = $("proc-done-btn");
+  if (doneBtn) {
+      doneBtn.disabled = true;
+      doneBtn.style.opacity = "0.55";
+      doneBtn.onclick = null;
+  }
+  const btnText = $("proc-btn-text");
+  if (btnText) btnText.textContent = "解析中…";
+  const btnSpin = $("proc-btn-spinner");
+  if (btnSpin) btnSpin.style.display = "";
+  $("proc-copy-log-btn")?.classList.add("hidden");
+  $("proc-retry-btn")?.classList.add("hidden");
+  if ($("proc-footer-msg")) $("proc-footer-msg").textContent = STEPS[0].detail;
+  if ($("proc-status-title")) $("proc-status-title").textContent = "解析中";
+  if ($("proc-status-tag")) $("proc-status-tag").textContent = "RUNNING";
+  if ($("proc-percent")) $("proc-percent").textContent = "0%";
+  if ($("proc-steps-done")) $("proc-steps-done").textContent = "0";
+  if ($("proc-tokens")) $("proc-tokens").textContent = "—";
+  if ($("proc-title")) $("proc-title").textContent = "...";
+  if ($("proc-platform-label")) $("proc-platform-label").textContent = "...";
+  if ($("proc-source-label")) $("proc-source-label").textContent = "...";
+  if ($("proc-duration-label")) $("proc-duration-label").textContent = "--:--";
+
+  procStartTime = Date.now();
+  if (procInterval) clearInterval(procInterval);
+  procInterval = setInterval(() => {
+    const elapsed = ((Date.now() - procStartTime) / 1000).toFixed(1);
+    const el = $("proc-elapsed");
+    if (el) el.textContent = elapsed;
+  }, 100);
+
+  renderSteps(0, 0);
+  const pb = $("proc-progress-bar");
+  if (pb) pb.style.width = "5%";
+}
+
+function finishProcessingUi(state, message, finalData, finalDuration) {
+  clearInterval(procInterval);
+  procAbortController = null;
+  const doneBtn = $("proc-done-btn");
+  const btnText = $("proc-btn-text");
+  const btnSpin = $("proc-btn-spinner");
+  if (btnSpin) btnSpin.style.display = "none";
+  if (doneBtn) {
+      doneBtn.disabled = false;
+      doneBtn.style.opacity = "1";
+  }
+  if ($("proc-footer-msg")) $("proc-footer-msg").textContent = message;
+  if ($("proc-status-title")) $("proc-status-title").textContent = state === "done" ? "解析完成" : state === "cancelled" ? "已取消" : "解析失败";
+  if ($("proc-status-tag")) $("proc-status-tag").textContent = state === "done" ? "DONE" : state === "cancelled" ? "CANCELLED" : "ERROR";
+
+  if (state === "done") {
+      if (btnText) btnText.textContent = "查看结果";
+      if (doneBtn) doneBtn.onclick = () => { renderWorkbench(finalData, finalDuration); showScreen('workbench'); };
+      return;
+  }
+
+  $("proc-copy-log-btn")?.classList.remove("hidden");
+  $("proc-retry-btn")?.classList.toggle("hidden", !lastParseAction);
+  if (btnText) btnText.textContent = "返回首页";
+  if (doneBtn) doneBtn.onclick = () => showScreen('home');
+}
 
 function renderSteps(activeIdx, doneCount) {
   const container = $("proc-stepper");
@@ -193,7 +328,7 @@ function renderSteps(activeIdx, doneCount) {
   }).join("");
 }
 
-async function readStream(res) {
+async function readStream(res, runId) {
     if (!res.body) {
         throw new Error("未收到有效的响应流");
     }
@@ -205,6 +340,11 @@ async function readStream(res) {
 
     try {
         while (true) {
+            if (!isActiveProcessingRun(runId)) {
+                const err = new Error("请求已被新的解析替换");
+                err.name = "AbortError";
+                throw err;
+            }
             const { value, done } = await reader.read();
             if (done) break;
             
@@ -234,12 +374,17 @@ async function readStream(res) {
                     renderSteps(data.step, data.step);
                     if (pb) pb.style.width = `${(data.step + 1) * 20}%`;
                     const stepCount = $("proc-steps-done");
-                    if (stepCount) stepCount.textContent = data.step;
+                    if (stepCount) stepCount.textContent = Math.min(data.step + 1, STEPS.length);
+                    if ($("proc-percent")) $("proc-percent").textContent = `${Math.min((data.step + 1) * 20, 95)}%`;
+                    if ($("proc-footer-msg")) $("proc-footer-msg").textContent = STEPS[data.step]?.detail || "正在处理解析结果。";
+                    if ($("proc-status-title")) $("proc-status-title").textContent = STEPS[data.step]?.label || "解析中";
+                    if ($("proc-status-tag")) $("proc-status-tag").textContent = `STEP ${Math.min(data.step + 1, STEPS.length)}/${STEPS.length}`;
                 }
 
                 if (data.video) {
                     if ($("proc-title")) $("proc-title").textContent = data.video.title;
                     if ($("proc-platform-label")) $("proc-platform-label").textContent = data.video.platform || "VIDEO";
+                    if ($("proc-source-label")) $("proc-source-label").textContent = data.video.owner || data.video.source || data.video.id || "";
                     if ($("proc-duration-label")) $("proc-duration-label").textContent = formatDuration(data.video.duration);
                 }
 
@@ -257,24 +402,15 @@ async function readStream(res) {
 async function startParse() {
   const input = $("home-url-input");
   const url = input ? input.value.trim() : "";
-  if (!url) return alert("请输入 URL");
-  
-  showScreen('processing');
-  const logBox = $("proc-log");
-  if (logBox) logBox.innerHTML = "";
-  addLog('pl', `$ vidsight parse ${url}`);
-  
-  procStartTime = Date.now();
-  if (procInterval) clearInterval(procInterval);
-  procInterval = setInterval(() => {
-    const elapsed = ((Date.now() - procStartTime) / 1000).toFixed(1);
-    const el = $("proc-elapsed");
-    if (el) el.textContent = elapsed;
-  }, 100);
-  
-  renderSteps(0, 0);
-  const pb = $("proc-progress-bar");
-  if (pb) pb.style.width = "5%";
+  if (!url) return notify("请输入 URL", "warning");
+
+  lastParseAction = () => {
+    const currentInput = $("home-url-input");
+    if (currentInput) currentInput.value = url;
+    startParse();
+  };
+  const procRequest = beginProcessingRequest();
+  resetProcessingUi(`$ vidsight parse ${url}`);
   
   const payload = {
     url,
@@ -296,6 +432,7 @@ async function startParse() {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
+      signal: procRequest.signal,
     });
 
     if (!res.ok) {
@@ -309,7 +446,8 @@ async function startParse() {
         throw new Error(errMsg);
     }
 
-    const finalData = await readStream(res);
+    const finalData = await readStream(res, procRequest.runId);
+    if (!isActiveProcessingRun(procRequest.runId)) return;
     if (!finalData) throw new Error("未收到有效解析结果");
 
     const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
@@ -317,49 +455,25 @@ async function startParse() {
     
     addLog('ok', `✓ analysis complete in ${finalDuration}s`);
     renderSteps(-1, 5);
+    const pb = $("proc-progress-bar");
     if (pb) pb.style.width = "100%";
-    
-    const doneBtn = $("proc-done-btn");
-    if (doneBtn) {
-        doneBtn.disabled = false; doneBtn.style.opacity = "1";
-        const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "查看结果";
-        const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
-        doneBtn.onclick = () => { renderWorkbench(finalData, finalDuration); showScreen('workbench'); };
-    }
+    if ($("proc-percent")) $("proc-percent").textContent = "100%";
+    finishProcessingUi("done", "解析完成，可以查看结果。", finalData, finalDuration);
   } catch (e) {
-    clearInterval(procInterval);
+    if (!isActiveProcessingRun(procRequest.runId)) return;
+    const aborted = e.name === "AbortError";
     addLog('err', `Error: ${e.message}`);
-    notify("解析失败: " + e.message, "error");
-    // 不自动返回 home，让用户看清楚错误日志
-    const doneBtn = $("proc-done-btn");
-    if (doneBtn) {
-        doneBtn.disabled = false; doneBtn.style.opacity = "1";
-        const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "返回首页";
-        const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
-        doneBtn.onclick = () => showScreen('home');
-    }
+    notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
+    finishProcessingUi(aborted ? "cancelled" : "error", aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。");
   }
 }
 
 async function handleFileUpload(file) {
     if (!file) return;
-    
-    showScreen('processing');
-    const logBox = $("proc-log");
-    if (logBox) logBox.innerHTML = "";
-    addLog('pl', `$ vidsight upload ${file.name}`);
-    
-    procStartTime = Date.now();
-    if (procInterval) clearInterval(procInterval);
-    procInterval = setInterval(() => {
-        const elapsed = ((Date.now() - procStartTime) / 1000).toFixed(1);
-        const el = $("proc-elapsed");
-        if (el) el.textContent = elapsed;
-    }, 100);
 
-    renderSteps(0, 0);
-    const pb = $("proc-progress-bar");
-    if (pb) pb.style.width = "5%";
+    lastParseAction = () => handleFileUpload(file);
+    const procRequest = beginProcessingRequest();
+    resetProcessingUi(`$ vidsight upload ${file.name}`);
 
     const formData = new FormData();
     formData.append("file", file);
@@ -376,6 +490,7 @@ async function handleFileUpload(file) {
         const res = await fetch("/api/analyze/local", {
             method: "POST",
             body: formData,
+            signal: procRequest.signal,
         });
 
         if (!res.ok) {
@@ -389,7 +504,8 @@ async function handleFileUpload(file) {
             throw new Error(errMsg);
         }
 
-        const finalData = await readStream(res);
+        const finalData = await readStream(res, procRequest.runId);
+        if (!isActiveProcessingRun(procRequest.runId)) return;
         if (!finalData) throw new Error("未收到有效解析结果");
 
         const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
@@ -397,26 +513,16 @@ async function handleFileUpload(file) {
         
         addLog('ok', `✓ upload analysis complete in ${finalDuration}s`);
         renderSteps(-1, 5);
+        const pb = $("proc-progress-bar");
         if (pb) pb.style.width = "100%";
-        
-        const doneBtn = $("proc-done-btn");
-        if (doneBtn) {
-            doneBtn.disabled = false; doneBtn.style.opacity = "1";
-            const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "查看结果";
-            const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
-            doneBtn.onclick = () => { renderWorkbench(finalData, finalDuration); showScreen('workbench'); };
-        }
+        if ($("proc-percent")) $("proc-percent").textContent = "100%";
+        finishProcessingUi("done", "解析完成，可以查看结果。", finalData, finalDuration);
     } catch (e) {
-        clearInterval(procInterval);
+        if (!isActiveProcessingRun(procRequest.runId)) return;
+        const aborted = e.name === "AbortError";
         addLog('err', `Error: ${e.message}`);
-        notify("解析失败: " + e.message, "error");
-        const doneBtn = $("proc-done-btn");
-        if (doneBtn) {
-            doneBtn.disabled = false; doneBtn.style.opacity = "1";
-            const btnText = $("proc-btn-text"); if (btnText) btnText.textContent = "返回首页";
-            const btnSpin = $("proc-btn-spinner"); if (btnSpin) btnSpin.style.display = "none";
-            doneBtn.onclick = () => showScreen('home');
-        }
+        notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
+        finishProcessingUi(aborted ? "cancelled" : "error", aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。");
     }
 }
 
@@ -1058,7 +1164,12 @@ function toggleBatchMode() {
 
 async function deleteSelected() {
     if (selectedIds.size === 0) return;
-    if (!confirm(`确定要删除选中的 ${selectedIds.size} 项吗？此操作不可撤销。`)) return;
+    const confirmed = await confirmDialog({
+        title: "删除选中记录",
+        message: `将永久删除选中的 ${selectedIds.size} 项分析记录，此操作不可撤销。`,
+        okText: "删除"
+    });
+    if (!confirmed) return;
     
     try {
         const res = await fetch("/api/analyses", {
@@ -1068,7 +1179,7 @@ async function deleteSelected() {
         });
         if (!res.ok) throw new Error(await res.text() || "删除失败");
         
-        notify("删除成功");
+        notify("删除成功", "success");
         selectedIds.clear();
         updateSelectedCount();
         loadLibraryFull();
@@ -1080,12 +1191,17 @@ async function deleteSelected() {
 }
 
 async function clearAll() {
-    if (!confirm("确定要清空所有记录吗？此操作将永久删除所有分析结果！")) return;
+    const confirmed = await confirmDialog({
+        title: "清空所有记录",
+        message: "将永久删除所有分析结果，此操作不可撤销。",
+        okText: "清空"
+    });
+    if (!confirmed) return;
     try {
         const res = await fetch("/api/analyses/all/clear", { method: "DELETE" });
         if (!res.ok) throw new Error(await res.text() || "清空失败");
         
-        notify("记录已清空");
+        notify("记录已清空", "success");
         loadLibraryFull();
         loadLibrary();
     } catch(e) {
@@ -1097,7 +1213,7 @@ async function clearAll() {
 async function copyToClipboard(text) {
     try {
         await navigator.clipboard.writeText(text);
-        notify("已复制到剪贴板");
+        notify("已复制到剪贴板", "success");
     } catch (err) {
         console.error('Failed to copy: ', err);
         notify("复制失败，请手动选择文字复制", "error");
@@ -1120,7 +1236,22 @@ function initApp() {
   if ($("btn-sidebar-lib")) $("btn-sidebar-lib").onclick = () => showScreen('library');
   if ($("btn-brand-home")) $("btn-brand-home").onclick = () => showScreen('home');
   if ($("btn-wordmark-home")) $("btn-wordmark-home").onclick = () => showScreen('home');
-  if ($("btn-proc-cancel")) $("btn-proc-cancel").onclick = () => showScreen('home');
+  if ($("btn-proc-cancel")) $("btn-proc-cancel").onclick = () => {
+      if (procAbortController) {
+          addLog('ar', '→ cancelling analysis...');
+          procAbortController.abort();
+      } else {
+          showScreen('home');
+      }
+  };
+  if ($("proc-copy-log-btn")) $("proc-copy-log-btn").onclick = () => {
+      const text = $("proc-log")?.textContent?.trim() || "";
+      if (!text) return notify("暂无日志可复制", "warning");
+      copyToClipboard(text);
+  };
+  if ($("proc-retry-btn")) $("proc-retry-btn").onclick = () => {
+      if (lastParseAction) lastParseAction();
+  };
   if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
 
   // Library Actions
@@ -1136,12 +1267,37 @@ function initApp() {
       const overview = $("wb-overview").textContent;
       copyToClipboard(overview);
   };
+
+  if ($("btn-wb-chat")) $("btn-wb-chat").onclick = () => {
+      const drawer = $("chat-drawer");
+      if (drawer) drawer.style.display = 'flex';
+      $("chat-input")?.focus();
+  };
+
+  if ($("btn-wb-more")) $("btn-wb-more").onclick = (e) => {
+      e.stopPropagation();
+      const menu = $("wb-more-menu");
+      const isHidden = menu?.classList.contains("hidden");
+      menu?.classList.toggle("hidden", !isHidden);
+      $("btn-wb-more")?.setAttribute("aria-expanded", isHidden ? "true" : "false");
+  };
+
+  document.addEventListener("click", (e) => {
+      if (!$("wb-action-menu")?.contains(e.target)) {
+          $("wb-more-menu")?.classList.add("hidden");
+          $("btn-wb-more")?.setAttribute("aria-expanded", "false");
+      }
+  });
   
   if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = () => {
+      $("wb-more-menu")?.classList.add("hidden");
+      $("btn-wb-more")?.setAttribute("aria-expanded", "false");
       if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/markdown`, '_blank');
   };
   
   if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = () => {
+      $("wb-more-menu")?.classList.add("hidden");
+      $("btn-wb-more")?.setAttribute("aria-expanded", "false");
       if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/srt`, '_blank');
   };
 
@@ -1154,7 +1310,7 @@ function initApp() {
           if (el) localStorage.setItem(k, el.type === 'checkbox' ? el.checked : el.value);
       });
       toggleSettings(false);
-      notify("配置已保存");
+      notify("配置已保存", "success");
   };
 
   // Source Chips
