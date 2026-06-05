@@ -2,7 +2,7 @@ const debugEnabled = () => {
   try {
     return import.meta.env.DEV || localStorage.getItem("vidsight_debug") === "true";
   } catch {
-    return import.meta.env.DEV;
+    return false;
   }
 };
 

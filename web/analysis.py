@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
 import shutil
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
@@ -132,7 +131,7 @@ class AnalysisService:
         file_path: Path,
         filename: str,
         config: AnalyzeRequest,
-        digest: hashlib._Hash,
+        digest: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         try:
             yield {"step": 1, "msg": "上传完成，启动本地 ASR 转写..."}
@@ -263,7 +262,7 @@ class AnalysisService:
                 "plain_text": plain_text,
                 "timestamped_text": timestamped_text,
                 "line_count": yieldable_line_count,
-                "lines": [asdict(line) if hasattr(line, "__dict__") else line for line in lines],
+                "lines": [asdict(line) if is_dataclass(line) else line for line in lines],
                 **transcript_extra,
             },
             "summary": {**summary, "mode": mode},
