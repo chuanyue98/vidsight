@@ -52,8 +52,19 @@ app = FastAPI(title="Video Summarizer")
 PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
 PROJECT_ROOT = PACKAGE_DIR.parent
-ARCHIVE_DIR = STATIC_DIR / "archives"
 DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
+
+
+def project_path_from_env(value: str | None, default: Path) -> Path:
+    path = Path(value).expanduser() if value else default
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+ARCHIVE_DIR = project_path_from_env(
+    os.environ.get("VIDSIGHT_ARCHIVE_DIR"),
+    PROJECT_ROOT / "data" / "archives",
+)
+LEGACY_ARCHIVE_DIR = STATIC_DIR / "archives"
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
@@ -551,6 +562,24 @@ def init_db():
 
 
 init_db()
+
+
+def prepare_archive_dir() -> None:
+    ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    if not LEGACY_ARCHIVE_DIR.exists() or LEGACY_ARCHIVE_DIR.resolve() == ARCHIVE_DIR.resolve():
+        return
+    for item in LEGACY_ARCHIVE_DIR.iterdir():
+        target = ARCHIVE_DIR / item.name
+        if target.exists():
+            continue
+        shutil.move(str(item), str(target))
+    try:
+        LEGACY_ARCHIVE_DIR.rmdir()
+    except OSError:
+        pass
+
+
+prepare_archive_dir()
 
 
 def infer_platform(source_url: str | None, stored_source: str | None = None) -> str:
@@ -1072,4 +1101,5 @@ async def export_srt(id: str):
     )
 
 
+app.mount("/static/archives", StaticFiles(directory=ARCHIVE_DIR), name="archives")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

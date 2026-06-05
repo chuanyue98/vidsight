@@ -19,5 +19,6 @@ library.db
 download/
 
 # Media Archives and Caches
+data/archives/
 web/static/archives/
 .cache/

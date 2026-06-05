@@ -475,8 +475,12 @@ def archive_content(
         safe_id = "unknown"
 
     if archive_base_dir is None:
-        # 默认使用项目根目录下的路径
-        archive_base_dir = Path(__file__).resolve().parent.parent / "web" / "static" / "archives"
+        # 默认使用项目根目录下的数据目录；URL 仍保持 /static/archives/...
+        project_root = Path(__file__).resolve().parent.parent
+        configured_dir = os.environ.get("VIDSIGHT_ARCHIVE_DIR")
+        archive_base_dir = Path(configured_dir).expanduser() if configured_dir else project_root / "data" / "archives"
+        if not archive_base_dir.is_absolute():
+            archive_base_dir = project_root / archive_base_dir
 
     archive_dir = archive_base_dir / safe_id
     archive_dir.mkdir(parents=True, exist_ok=True)

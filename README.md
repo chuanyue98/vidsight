@@ -43,6 +43,8 @@ npm run build
 
 前端入口由 `frontend/src/main.js` 挂载 Vue 壳层，并动态加载 `frontend/src/legacy-app.js` 中的既有交互逻辑。修改交互初始化时应保持其可在模块加载后立即执行，避免依赖一次性的 `window.load` 事件。
 
+本地归档文件默认保存到 `data/archives/`，并由后端挂载为 `/static/archives/...` 供前端访问。可通过 `VIDSIGHT_ARCHIVE_DIR=/path/to/archives` 改到外部磁盘；旧的 `web/static/archives/` 会在服务启动时迁移到新目录。
+
 > **知乎内容说明**：知乎对未登录请求会返回 HTTP 403，因此解析知乎文章/回答需要在「设置 → Zhihu Cookies」中粘贴你的登录 Cookie。多行 Netscape Cookie 文件或扁平的 `name=value; name2=value2` 字符串均可。开启「本地归档」后，文章内的图片会下载到本地，即使原始链接失效也能完整重现图文。
 
 ### 命令行 (CLI)
@@ -108,7 +110,8 @@ PYTHONPATH=. uv run pytest
   - `src/App.vue`：单页应用结构。
   - `src/style.css` & `src/tokens.css`：核心设计系统样式。
   - `src/legacy-app.js`：现有前端交互逻辑与状态管理。
-- `web/static/`：前端构建产物与本地归档静态资源。
+- `web/static/`：前端构建产物，由 FastAPI 托管。
+- `data/archives/`：本地归档数据目录，对外映射为 `/static/archives/...`。
 - `core/`：共享核心逻辑，包含转写、总结算法和 CLI 流程。
 - `platforms/`：多平台内容适配器，负责元数据提取。
 

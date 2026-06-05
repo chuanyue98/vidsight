@@ -1,6 +1,7 @@
 {
   "scripts": {
     "dev": "vite --host 127.0.0.1",
+    "prebuild": "node -e \"require('fs').rmSync('web/static/assets', { recursive: true, force: true })\"",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1"
   },
