@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -70,6 +71,57 @@ STOPWORDS = {
     "今天",
     "大家",
 }
+
+_WHISPER_MODELS: dict[tuple[str, str, str], Any] = {}
+_WHISPER_MODELS_LOCK = threading.Lock()
+
+
+def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
+    args = ["--user-agent", user_agent]
+    if "bilibili.com" in url or "b23.tv" in url:
+        args.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+    elif "douyin.com" in url:
+        args.extend(["--add-header", "Referer:https://www.douyin.com/"])
+    elif "x.com" in url or "twitter.com" in url:
+        args.extend(["--add-header", "Referer:https://x.com/"])
+    return args
+
+
+def should_write_danmaku(url: str) -> bool:
+    return "bilibili.com" in url or "b23.tv" in url
+
+
+def build_ytdlp_download_command(
+    url: str,
+    *,
+    output_template: str,
+    format_selector: str,
+    write_danmaku: bool = False,
+) -> list[str]:
+    command = [
+        *yt_dlp_command(),
+        "--no-playlist",
+        *ytdlp_request_args(url),
+        "-f",
+        format_selector,
+        "-o",
+        output_template,
+    ]
+    if write_danmaku:
+        command.extend(["--write-subs", "--sub-langs", "danmaku"])
+    command.append(url)
+    return command
+
+
+def build_ytdlp_metadata_command(url: str, user_agent: str = USER_AGENT) -> list[str]:
+    return [
+        *yt_dlp_command(),
+        "--dump-single-json",
+        "--skip-download",
+        "--no-playlist",
+        *ytdlp_request_args(url, user_agent=user_agent),
+        url,
+    ]
 
 
 def fetch_text(url: str, referer: str | None = None, headers: dict[str, str] | None = None) -> str:
@@ -360,25 +412,11 @@ def require_command(name: str, install_hint: str) -> str:
 def download_audio(url: str, work_dir: Path) -> Path:
     url = normalize_url(url)
     output_template = str(work_dir / "audio.%(ext)s")
-    command = [
-        *yt_dlp_command(),
-        "--no-playlist",
-        "--user-agent", USER_AGENT,
-    ]
-    if "bilibili.com" in url or "b23.tv" in url:
-        command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-    elif "douyin.com" in url:
-        command.extend(["--add-header", "Referer:https://www.douyin.com/"])
-    elif "x.com" in url or "twitter.com" in url:
-        command.extend(["--add-header", "Referer:https://x.com/"])
-
-    command.extend([
-        "-f",
-        "bestaudio/best",
-        "-o",
-        output_template,
+    command = build_ytdlp_download_command(
         url,
-    ])
+        output_template=output_template,
+        format_selector="bestaudio/best",
+    )
     run_command(command, "下载音频失败")
 
     candidates = [
@@ -397,24 +435,12 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
     # Use different templates to avoid collisions
     video_template = str(work_dir / "video.%(ext)s")
 
-    command = [
-        *yt_dlp_command(),
-        "--no-playlist",
-        "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
-        "--user-agent", USER_AGENT,
-        "-o", video_template,
+    command = build_ytdlp_download_command(
         url,
-    ]
-    if "bilibili.com" in url or "b23.tv" in url:
-        command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-        command.append("--write-subs")
-        command.append("--sub-langs")
-        command.append("danmaku")
-    elif "douyin.com" in url:
-        command.extend(["--add-header", "Referer:https://www.douyin.com/"])
-    elif "x.com" in url or "twitter.com" in url:
-        command.extend(["--add-header", "Referer:https://x.com/"])
-
+        output_template=video_template,
+        format_selector="bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
+        write_danmaku=should_write_danmaku(url),
+    )
     run_command(command, "下载视频失败")
 
     video_path = work_dir / "video.mp4"
@@ -471,25 +497,12 @@ def archive_content(
                 for subs in existing_dir.glob("*.danmaku.xml"):
                     shutil.copy2(subs, archive_dir / subs.name)
             else:
-                command = [
-                    *yt_dlp_command(),
-                    "--no-playlist",
-                    "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
-                    "--user-agent", USER_AGENT,
-                    "-o", str(video_out),
-                ]
-                if "bilibili.com" in url or "b23.tv" in url:
-                    command.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-                    # 尝试下载弹幕 (xml)
-                    command.append("--write-subs")
-                    command.append("--sub-langs")
-                    command.append("danmaku")
-                elif "douyin.com" in url:
-                    command.extend(["--add-header", "Referer:https://www.douyin.com/"])
-                elif "x.com" in url or "twitter.com" in url:
-                    command.extend(["--add-header", "Referer:https://x.com/"])
-
-                command.append(url)
+                command = build_ytdlp_download_command(
+                    url,
+                    output_template=str(video_out),
+                    format_selector="bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
+                    write_danmaku=should_write_danmaku(url),
+                )
                 run_command(command, "归档视频失败")
 
             if video_out.exists():
@@ -546,16 +559,10 @@ def yt_dlp_command() -> list[str]:
 
 
 def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str) -> list[SubtitleLine]:
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as exc:
-        raise VideoSummaryError(
-            "缺少 Python 包 `faster-whisper`。\n安装参考:\n  ./install_local_deps.sh\n或手动执行: uv sync"
-        ) from exc
+    whisper = get_whisper_model(model)
 
     # 使用 condition_on_previous_text=False 来减少 ASR 幻觉循环
     # 启用 vad_filter 防止 Whisper 在无声片段产生长达数分钟的幻觉时间戳
-    whisper = WhisperModel(model, device="cpu", compute_type="int8")
     segments, _ = whisper.transcribe(
         str(audio_path),
         language=normalize_asr_language(language),
@@ -576,6 +583,31 @@ def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str
     transcript_path = work_dir / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
     return lines
+
+
+def get_whisper_model(model: str) -> Any:
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise VideoSummaryError(
+            "缺少 Python 包 `faster-whisper`。\n安装参考:\n  ./install_local_deps.sh\n或手动执行: uv sync"
+        ) from exc
+
+    device = os.environ.get("VIDSIGHT_ASR_DEVICE", "cpu")
+    compute_type = os.environ.get("VIDSIGHT_ASR_COMPUTE_TYPE", "int8")
+    key = (model, device, compute_type)
+    with _WHISPER_MODELS_LOCK:
+        whisper = _WHISPER_MODELS.get(key)
+        if whisper is not None:
+            return whisper
+
+    new_whisper = WhisperModel(model, device=device, compute_type=compute_type)
+    with _WHISPER_MODELS_LOCK:
+        whisper = _WHISPER_MODELS.get(key)
+        if whisper is None:
+            _WHISPER_MODELS[key] = new_whisper
+            return new_whisper
+        return whisper
 
 
 def normalize_asr_language(language: str) -> str | None:
