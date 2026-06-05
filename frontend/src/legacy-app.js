@@ -13,6 +13,7 @@ let selectedIds = new Set();
 let currentVideoId = null;
 let procAbortController = null;
 let lastParseAction = null;
+let procRunId = 0;
 
 // --- Config Keys ---
 const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive"];
@@ -116,7 +117,6 @@ function confirmDialog({ title = "确认操作", message = "此操作不可撤�
         const onBackdrop = (e) => { if (e.target === modal) finish(false); };
         const onKeydown = (e) => {
             if (e.key === "Escape") finish(false);
-            if (e.key === "Enter") finish(true);
         };
         cancelBtn?.addEventListener("click", onCancel);
         okBtn?.addEventListener("click", onOk);
@@ -226,6 +226,19 @@ const STEPS = [
     { label: '提取亮点', detail: '正在提取关键观点和可复用片段。' }
 ];
 
+function beginProcessingRequest() {
+  if (procAbortController) {
+      procAbortController.abort();
+  }
+  procAbortController = new AbortController();
+  procRunId += 1;
+  return { runId: procRunId, signal: procAbortController.signal };
+}
+
+function isActiveProcessingRun(runId) {
+  return runId === procRunId;
+}
+
 function resetProcessingUi(commandLabel) {
   showScreen('processing');
   const logBox = $("proc-log");
@@ -315,7 +328,7 @@ function renderSteps(activeIdx, doneCount) {
   }).join("");
 }
 
-async function readStream(res) {
+async function readStream(res, runId) {
     if (!res.body) {
         throw new Error("未收到有效的响应流");
     }
@@ -327,6 +340,11 @@ async function readStream(res) {
 
     try {
         while (true) {
+            if (!isActiveProcessingRun(runId)) {
+                const err = new Error("请求已被新的解析替换");
+                err.name = "AbortError";
+                throw err;
+            }
             const { value, done } = await reader.read();
             if (done) break;
             
@@ -391,7 +409,7 @@ async function startParse() {
     if (currentInput) currentInput.value = url;
     startParse();
   };
-  procAbortController = new AbortController();
+  const procRequest = beginProcessingRequest();
   resetProcessingUi(`$ vidsight parse ${url}`);
   
   const payload = {
@@ -414,7 +432,7 @@ async function startParse() {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
-      signal: procAbortController.signal,
+      signal: procRequest.signal,
     });
 
     if (!res.ok) {
@@ -428,7 +446,8 @@ async function startParse() {
         throw new Error(errMsg);
     }
 
-    const finalData = await readStream(res);
+    const finalData = await readStream(res, procRequest.runId);
+    if (!isActiveProcessingRun(procRequest.runId)) return;
     if (!finalData) throw new Error("未收到有效解析结果");
 
     const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
@@ -441,6 +460,7 @@ async function startParse() {
     if ($("proc-percent")) $("proc-percent").textContent = "100%";
     finishProcessingUi("done", "解析完成，可以查看结果。", finalData, finalDuration);
   } catch (e) {
+    if (!isActiveProcessingRun(procRequest.runId)) return;
     const aborted = e.name === "AbortError";
     addLog('err', `Error: ${e.message}`);
     notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
@@ -452,7 +472,7 @@ async function handleFileUpload(file) {
     if (!file) return;
 
     lastParseAction = () => handleFileUpload(file);
-    procAbortController = new AbortController();
+    const procRequest = beginProcessingRequest();
     resetProcessingUi(`$ vidsight upload ${file.name}`);
 
     const formData = new FormData();
@@ -470,7 +490,7 @@ async function handleFileUpload(file) {
         const res = await fetch("/api/analyze/local", {
             method: "POST",
             body: formData,
-            signal: procAbortController.signal,
+            signal: procRequest.signal,
         });
 
         if (!res.ok) {
@@ -484,7 +504,8 @@ async function handleFileUpload(file) {
             throw new Error(errMsg);
         }
 
-        const finalData = await readStream(res);
+        const finalData = await readStream(res, procRequest.runId);
+        if (!isActiveProcessingRun(procRequest.runId)) return;
         if (!finalData) throw new Error("未收到有效解析结果");
 
         const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
@@ -497,6 +518,7 @@ async function handleFileUpload(file) {
         if ($("proc-percent")) $("proc-percent").textContent = "100%";
         finishProcessingUi("done", "解析完成，可以查看结果。", finalData, finalDuration);
     } catch (e) {
+        if (!isActiveProcessingRun(procRequest.runId)) return;
         const aborted = e.name === "AbortError";
         addLog('err', `Error: ${e.message}`);
         notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
@@ -1269,11 +1291,13 @@ function initApp() {
   
   if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = () => {
       $("wb-more-menu")?.classList.add("hidden");
+      $("btn-wb-more")?.setAttribute("aria-expanded", "false");
       if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/markdown`, '_blank');
   };
   
   if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = () => {
       $("wb-more-menu")?.classList.add("hidden");
+      $("btn-wb-more")?.setAttribute("aria-expanded", "false");
       if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/srt`, '_blank');
   };
 
