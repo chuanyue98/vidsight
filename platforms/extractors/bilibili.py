@@ -3,10 +3,13 @@ from __future__ import annotations
 import html
 import json
 import re
+import urllib.error
 import urllib.parse
+import urllib.request
 
 from ..base import ContentInfo, ContentItem
 from core import (
+    USER_AGENT,
     MissingSubtitleError,
     SubtitleLine,
     VideoSummaryError,
@@ -14,6 +17,30 @@ from core import (
     fetch_text,
     normalize_url,
 )
+
+
+class _Redirected(Exception):
+    def __init__(self, url: str):
+        self.url = url
+
+
+class _CaptureRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise _Redirected(newurl)
+
+
+def resolve_b23_short_url(url: str) -> str:
+    """Resolve a b23.tv short link to its canonical bilibili URL by reading the
+    first redirect target."""
+    opener = urllib.request.build_opener(_CaptureRedirect)
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with opener.open(request, timeout=15):
+            return url
+    except _Redirected as exc:
+        return exc.url
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"b23.tv 短链解析失败: {exc.reason}") from exc
 
 
 def choose_page(pages: list[dict], requested_page: int | None) -> dict:
@@ -36,6 +63,8 @@ def canonical_bilibili_url(video_id: str, requested_page: int | None) -> str:
 
 def parse_bilibili_url(url: str) -> tuple[str, int | None]:
     url = normalize_url(url)
+    if "b23.tv/" in url:
+        url = resolve_b23_short_url(url)
     parsed = urllib.parse.urlparse(url)
     query = urllib.parse.parse_qs(parsed.query)
     requested_page = None
@@ -153,7 +182,7 @@ def video_embed_url(info: ContentInfo) -> str:
 
 
 def match(url: str) -> bool:
-    return "bilibili.com/video/" in url
+    return "bilibili.com/video/" in url or "b23.tv/" in url
 
 
 def extract(url: str) -> ContentItem:
