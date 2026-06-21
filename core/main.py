@@ -158,17 +158,6 @@ def extract_initial_state(page_html: str) -> dict[str, Any]:
     return json.loads(match.group(1))
 
 
-def choose_page(pages: list[dict[str, Any]], requested_page: int | None) -> dict[str, Any]:
-    if not pages:
-        raise VideoSummaryError("未找到视频分 P 信息。")
-    if requested_page is None:
-        return pages[0]
-    for page in pages:
-        if int(page.get("page", 0)) == requested_page:
-            return page
-    raise VideoSummaryError(f"未找到第 {requested_page} P。")
-
-
 def normalize_url(url: str) -> str:
     """Accept URLs copied from shells where query characters were escaped, 
     or raw share text containing a URL."""
@@ -184,117 +173,8 @@ def normalize_url(url: str) -> str:
     return url
 
 
-def canonical_bilibili_url(video_id: str, requested_page: int | None) -> str:
-    url = f"https://www.bilibili.com/video/{video_id}/"
-    if requested_page is not None:
-        url += "?" + urllib.parse.urlencode({"p": requested_page})
-    return url
-
-
-def parse_bilibili_url(url: str) -> tuple[str, int | None]:
-    url = normalize_url(url)
-    parsed = urllib.parse.urlparse(url)
-    query = urllib.parse.parse_qs(parsed.query)
-    requested_page = None
-    if "p" in query and query["p"]:
-        try:
-            requested_page = int(query["p"][0])
-        except ValueError:
-            pass
-
-    match = re.search(r"/video/(BV[a-zA-Z0-9]+|av\d+)", parsed.path)
-    if not match:
-        raise VideoSummaryError("当前只支持形如 https://www.bilibili.com/video/BV... 的链接。")
-    return match.group(1), requested_page
-
-
 def is_douyin_url(url: str) -> bool:
     return "douyin.com" in url
-
-
-def get_bilibili_info(video_id: str, requested_page: int | None) -> VideoInfo:
-    params = {"bvid": video_id}
-    if video_id.lower().startswith("av"):
-        params = {"aid": video_id[2:]}
-    api = "https://api.bilibili.com/x/web-interface/view?" + urllib.parse.urlencode(params)
-    payload = json.loads(fetch_text(api, referer="https://www.bilibili.com/"))
-    if payload.get("code") != 0:
-        raise VideoSummaryError(f"视频信息接口返回错误: {payload.get('message') or payload.get('code')}")
-
-    video = payload.get("data") or {}
-    pages = video.get("pages") or []
-    page = choose_page(pages, requested_page)
-
-    bvid = video.get("bvid") or video_id
-    owner = None
-    if isinstance(video.get("owner"), dict):
-        owner = video["owner"].get("name")
-
-    return VideoInfo(
-        title=html.unescape(video.get("title") or "未命名视频"),
-        bvid=bvid,
-        aid=video.get("aid"),
-        cid=int(page["cid"]),
-        page_no=int(page.get("page") or 1),
-        page_title=html.unescape(page.get("part") or "") or None,
-        owner=owner,
-        description=html.unescape(video.get("desc") or "") or None,
-        pic=video.get("pic"),
-        duration=page.get("duration") or video.get("duration")
-    )
-
-
-def get_subtitle_url(info: VideoInfo) -> str:
-    api = "https://api.bilibili.com/x/player/v2?" + urllib.parse.urlencode(
-        {"bvid": info.bvid, "cid": info.cid}
-    )
-    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{info.bvid}"))
-    if payload.get("code") != 0:
-        raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
-
-    subtitles = (((payload.get("data") or {}).get("subtitle") or {}).get("subtitles") or [])
-    if not subtitles:
-        raise MissingSubtitleError("该视频没有公开字幕。")
-
-    preferred = None
-    for subtitle in subtitles:
-        lan = str(subtitle.get("lan") or "").lower()
-        if lan in {"zh-cn", "zh-hans", "ai-zh"}:
-            preferred = subtitle
-            break
-    preferred = preferred or subtitles[0]
-    subtitle_url = preferred.get("subtitle_url")
-    if not subtitle_url:
-        raise VideoSummaryError("字幕列表存在，但没有可下载的字幕地址。")
-    if subtitle_url.startswith("//"):
-        subtitle_url = "https:" + subtitle_url
-    return subtitle_url
-
-
-def load_bilibili_subtitles(info: VideoInfo) -> list[SubtitleLine]:
-    subtitle_url = get_subtitle_url(info)
-    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{info.bvid}"))
-    lines = []
-    for item in payload.get("body") or []:
-        text = clean_text(str(item.get("content") or ""))
-        if text:
-            lines.append(
-                SubtitleLine(
-                    start=float(item.get("from") or 0),
-                    end=float(item.get("to") or 0),
-                    text=text,
-                )
-            )
-    if not lines:
-        raise VideoSummaryError("字幕文件为空。")
-    return lines
-
-
-def video_embed_url(info: VideoInfo) -> str:
-    if info.embed_url:
-        return info.embed_url
-    query = urllib.parse.urlencode({"bvid": info.bvid, "page": max(1, info.page_no)})
-    return f"https://player.bilibili.com/player.html?{query}"
 
 
 def transcript_lines_to_text(lines: list[SubtitleLine]) -> str:
@@ -657,7 +537,7 @@ def extract_keywords(text: str, limit: int = 12) -> list[str]:
     bad_edges = set("的一是在有和与或及就都很也从到把被让对为以会能要个")
     candidates: Counter[str] = Counter()
     for block in re.findall(r"[\u4e00-\u9fff]{2,}", text):
-        for size in range(2, min(2, len(block)) + 1):
+        for size in range(2, min(4, len(block)) + 1):
             for idx in range(0, len(block) - size + 1):
                 phrase = block[idx : idx + size]
                 if phrase[0] in bad_edges or phrase[-1] in bad_edges:
