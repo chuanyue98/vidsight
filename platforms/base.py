@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.models import SubtitleLine, VideoInfo
+from core.models import SubtitleLine
 
 
 @dataclass
@@ -16,12 +16,9 @@ class ContentInfo:
     description: str | None = None
     pic: str | None = None
     duration: int | None = None
-    page_no: int = 1
-    page_title: str | None = None
-    bvid: str | None = None
-    aid: int | None = None
-    cid: int | None = None
     embed_url: str | None = None
+    # Platform-specific extras (e.g. bilibili bvid/cid/page, zhihu sections) go
+    # here so the model stays platform-agnostic.
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -37,22 +34,3 @@ class ContentItem:
     transcript: list[SubtitleLine] | None = None
     transcript_source: str | None = None
     requires_asr: bool = False
-
-
-def content_info_from_video(info: VideoInfo, content_type: str = "video") -> ContentInfo:
-    return ContentInfo(
-        title=info.title,
-        content_type=content_type,
-        external_id=info.bvid,
-        author=info.owner,
-        owner=info.owner,
-        description=info.description,
-        pic=info.pic,
-        duration=info.duration,
-        page_no=info.page_no,
-        page_title=info.page_title,
-        bvid=info.bvid,
-        aid=info.aid,
-        cid=info.cid,
-        embed_url=info.embed_url,
-    )

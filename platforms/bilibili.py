@@ -5,11 +5,10 @@ import json
 import re
 import urllib.parse
 
-from .base import ContentItem, content_info_from_video
+from .base import ContentInfo, ContentItem
 from core import (
     MissingSubtitleError,
     SubtitleLine,
-    VideoInfo,
     VideoSummaryError,
     clean_text,
     fetch_text,
@@ -52,7 +51,7 @@ def parse_bilibili_url(url: str) -> tuple[str, int | None]:
     return match.group(1), requested_page
 
 
-def get_bilibili_info(video_id: str, requested_page: int | None) -> VideoInfo:
+def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
     params = {"bvid": video_id}
     if video_id.lower().startswith("av"):
         params = {"aid": video_id[2:]}
@@ -70,25 +69,36 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> VideoInfo:
     if isinstance(video.get("owner"), dict):
         owner = video["owner"].get("name")
 
-    return VideoInfo(
+    # Bilibili-specific identifiers (bvid/aid/cid/page) live in metadata so
+    # ContentInfo stays platform-agnostic; the subtitle/embed helpers read them.
+    return ContentInfo(
         title=html.unescape(video.get("title") or "未命名视频"),
-        bvid=bvid,
-        aid=video.get("aid"),
-        cid=int(page["cid"]),
-        page_no=int(page.get("page") or 1),
-        page_title=html.unescape(page.get("part") or "") or None,
+        content_type="video",
+        external_id=bvid,
+        author=owner,
         owner=owner,
         description=html.unescape(video.get("desc") or "") or None,
         pic=video.get("pic"),
-        duration=page.get("duration") or video.get("duration")
+        duration=page.get("duration") or video.get("duration"),
+        metadata={
+            "bvid": bvid,
+            "aid": video.get("aid"),
+            "cid": int(page["cid"]),
+            "page_no": int(page.get("page") or 1),
+            "page_title": html.unescape(page.get("part") or "") or None,
+        },
     )
 
 
-def get_subtitle_url(info: VideoInfo) -> str:
+def get_subtitle_url(info: ContentInfo) -> str:
+    meta = info.metadata or {}
+    bvid, cid = meta.get("bvid"), meta.get("cid")
+    if not bvid or not cid:
+        raise VideoSummaryError("缺少 Bilibili 视频标识符 (bvid/cid)。")
     api = "https://api.bilibili.com/x/player/v2?" + urllib.parse.urlencode(
-        {"bvid": info.bvid, "cid": info.cid}
+        {"bvid": bvid, "cid": cid}
     )
-    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{info.bvid}"))
+    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{bvid}"))
     if payload.get("code") != 0:
         raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
 
@@ -111,9 +121,10 @@ def get_subtitle_url(info: VideoInfo) -> str:
     return subtitle_url
 
 
-def load_bilibili_subtitles(info: VideoInfo) -> list[SubtitleLine]:
+def load_bilibili_subtitles(info: ContentInfo) -> list[SubtitleLine]:
+    bvid = (info.metadata or {}).get("bvid")
     subtitle_url = get_subtitle_url(info)
-    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{info.bvid}"))
+    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{bvid}"))
     lines = []
     for item in payload.get("body") or []:
         text = clean_text(str(item.get("content") or ""))
@@ -130,10 +141,14 @@ def load_bilibili_subtitles(info: VideoInfo) -> list[SubtitleLine]:
     return lines
 
 
-def video_embed_url(info: VideoInfo) -> str:
+def video_embed_url(info: ContentInfo) -> str:
     if info.embed_url:
         return info.embed_url
-    query = urllib.parse.urlencode({"bvid": info.bvid, "page": max(1, info.page_no)})
+    meta = info.metadata or {}
+    bvid = meta.get("bvid")
+    if not bvid:
+        raise VideoSummaryError("无法生成嵌入链接：缺少 bvid。")
+    query = urllib.parse.urlencode({"bvid": bvid, "page": max(1, meta.get("page_no") or 1)})
     return f"https://player.bilibili.com/player.html?{query}"
 
 
@@ -144,11 +159,10 @@ def match(url: str) -> bool:
 def extract(url: str) -> ContentItem:
     video_id, requested_page = parse_bilibili_url(url)
     source_url = canonical_bilibili_url(video_id, requested_page)
-    video_info = get_bilibili_info(video_id, requested_page)
-    embed_url = video_embed_url(video_info)
-    info = content_info_from_video(video_info)
+    info = get_bilibili_info(video_id, requested_page)
+    embed_url = video_embed_url(info)
     try:
-        lines = load_bilibili_subtitles(video_info)
+        lines = load_bilibili_subtitles(info)
     except MissingSubtitleError:
         return ContentItem(
             platform="bilibili",

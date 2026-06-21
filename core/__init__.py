@@ -5,7 +5,7 @@ main); they are re-exported here so existing ``from core import X`` call sites
 keep working.
 """
 
-from core.models import MissingSubtitleError, SubtitleLine, VideoInfo, VideoSummaryError
+from core.models import MissingSubtitleError, SubtitleLine, VideoSummaryError
 from core.textproc import (
     STOPWORDS,
     build_document_outline,
@@ -51,7 +51,6 @@ __all__ = [
     # models
     "MissingSubtitleError",
     "SubtitleLine",
-    "VideoInfo",
     "VideoSummaryError",
     # textproc
     "STOPWORDS",

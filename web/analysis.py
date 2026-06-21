@@ -65,7 +65,7 @@ class AnalysisService:
                 config.zhihu_cookies,
             )
             info = content.info
-            entry_id = info.bvid or info.external_id or "local"
+            entry_id = info.external_id or "local"
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
 
             lines = content.transcript

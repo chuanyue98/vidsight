@@ -96,7 +96,6 @@ async def test_analyze_mock(client):
         description="Desc",
         pic="http://example.com/pic.jpg",
         duration=120,
-        bvid="BV123",
         external_id="BV123"
     )
     mock_content = ContentItem(

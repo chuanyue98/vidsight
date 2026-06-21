@@ -274,8 +274,9 @@ def render_summary(info: Any | None, result: dict[str, Any], source: str) -> str
     lines = []
     if info:
         lines.append(f"# {info.title}")
-        if info.page_title and info.page_title != info.title:
-            lines.append(f"分 P: {info.page_title}")
+        page_title = (getattr(info, "metadata", None) or {}).get("page_title")
+        if page_title and page_title != info.title:
+            lines.append(f"分 P: {page_title}")
         author = getattr(info, "author", None) or getattr(info, "owner", None)
         if author:
             lines.append(f"作者: {author}")
