@@ -1,0 +1,306 @@
+"""Text cleaning, transcript helpers, and the local extractive summarizer.
+
+Pure, dependency-light routines (stdlib + core.models only) so the rest of the
+codebase can pull them without dragging in HTTP / yt-dlp / Whisper.
+"""
+
+from __future__ import annotations
+
+import html
+import math
+import os
+import re
+from collections import Counter
+from typing import Any
+
+from core.models import SubtitleLine, VideoSummaryError
+
+STOPWORDS = {
+    "一个",
+    "一些",
+    "这个",
+    "那个",
+    "这些",
+    "那些",
+    "我们",
+    "你们",
+    "他们",
+    "它们",
+    "自己",
+    "就是",
+    "然后",
+    "因为",
+    "所以",
+    "但是",
+    "如果",
+    "还是",
+    "可以",
+    "可能",
+    "应该",
+    "其实",
+    "比较",
+    "非常",
+    "进行",
+    "通过",
+    "对于",
+    "关于",
+    "以及",
+    "或者",
+    "没有",
+    "不是",
+    "什么",
+    "这样",
+    "这种",
+    "时候",
+    "今天",
+    "大家",
+}
+
+
+def clean_text(value: str) -> str:
+    value = html.unescape(value)
+    value = re.sub(r"<[^>]+>", "", value)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def normalize_url(url: str) -> str:
+    """Accept URLs copied from shells where query characters were escaped,
+    or raw share text containing a URL."""
+    url = url.strip()
+
+    # 尝试从复杂的分享文本中提取真正的 URL (以 http 开头，直到空格或中文结束)
+    match = re.search(r'https?://[^\s一-龥]+', url)
+    if match:
+        url = match.group(0)
+
+    # 处理从终端复制时可能带有的反斜杠转义
+    url = re.sub(r"\\([?&=/#:])", r"\1", url)
+    return url
+
+
+def is_douyin_url(url: str) -> bool:
+    return "douyin.com" in url
+
+
+def format_time(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def transcript_lines_to_text(lines: list[SubtitleLine]) -> str:
+    return "\n".join(line.text for line in lines).strip()
+
+
+def transcript_lines_to_timestamped_text(lines: list[SubtitleLine]) -> str:
+    rendered = []
+    for line in lines:
+        if line.start or line.end:
+            rendered.append(f"[{format_time(line.start)}-{format_time(line.end)}] {line.text}")
+        else:
+            rendered.append(line.text)
+    return "\n".join(rendered).strip()
+
+
+def load_transcript_file(path: str) -> list[SubtitleLine]:
+    with open(path, "r", encoding="utf-8") as handle:
+        text = clean_text(handle.read())
+    if not text:
+        raise VideoSummaryError("转写文本为空。")
+    return [SubtitleLine(start=0, end=0, text=text)]
+
+
+def split_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
+    sentences = [clean_text(part) for part in parts if clean_text(part)]
+    if len(sentences) <= 1:
+        sentences = [s for s in re.split(r"(?<=[,.，])\s*", text) if clean_text(s)]
+    return sentences
+
+
+def tokenize(text: str) -> list[str]:
+    chinese: list[str] = []
+    for block in re.findall(r"[一-鿿]{2,}", text):
+        chinese.extend(block[idx : idx + 2] for idx in range(0, max(0, len(block) - 1)))
+    latin = re.findall(r"[A-Za-z][A-Za-z0-9_+-]{2,}", text.lower())
+    tokens = chinese + latin
+    return [token for token in tokens if token not in STOPWORDS]
+
+
+def sentence_scores(sentences: list[str]) -> list[tuple[int, float]]:
+    freqs = Counter()
+    for sentence in sentences:
+        freqs.update(tokenize(sentence))
+    if not freqs:
+        return [(idx, 1.0) for idx, _ in enumerate(sentences)]
+
+    max_freq = max(freqs.values())
+    normalized = {token: count / max_freq for token, count in freqs.items()}
+    scored = []
+    for idx, sentence in enumerate(sentences):
+        tokens = tokenize(sentence)
+        if not tokens:
+            score = 0.0
+        else:
+            score = sum(normalized.get(token, 0.0) for token in tokens) / math.sqrt(len(tokens))
+        if 18 <= len(sentence) <= 120:
+            score *= 1.15
+        scored.append((idx, score))
+    return scored
+
+
+def summarize(lines: list[SubtitleLine], bullet_count: int, video_duration: int | None = None) -> dict[str, Any]:
+    transcript = "。".join(line.text.rstrip("。！？!?") for line in lines)
+    sentences = split_sentences(transcript)
+    if not sentences:
+        raise VideoSummaryError("没有足够文本可用于摘要。")
+
+    scored = sentence_scores(sentences)
+    selected_idx = {
+        idx
+        for idx, _ in sorted(scored, key=lambda item: item[1], reverse=True)[
+            : max(1, min(bullet_count, len(scored)))
+        ]
+    }
+    bullets = [sentences[idx] for idx in sorted(selected_idx)]
+
+    keywords = extract_keywords(transcript)
+    outline = build_outline(lines, video_duration=video_duration)
+    return {"bullets": bullets, "keywords": keywords, "outline": outline, "chars": len(transcript)}
+
+
+def extract_keywords(text: str, limit: int = 12) -> list[str]:
+    bad_edges = set("的一是在有和与或及就都很也从到把被让对为以会能要个")
+    candidates: Counter[str] = Counter()
+    for block in re.findall(r"[一-鿿]{2,}", text):
+        for size in range(2, min(4, len(block)) + 1):
+            for idx in range(0, len(block) - size + 1):
+                phrase = block[idx : idx + size]
+                if phrase[0] in bad_edges or phrase[-1] in bad_edges:
+                    continue
+                if phrase in STOPWORDS:
+                    continue
+                candidates[phrase] += 1
+    for word in re.findall(r"[A-Za-z][A-Za-z0-9_+-]{2,}", text):
+        candidates[word] += 1
+
+    ranked = sorted(
+        candidates.items(),
+        key=lambda item: (item[1] * 10 + min(len(item[0]), 4), item[1], len(item[0])),
+        reverse=True,
+    )
+    selected: list[str] = []
+    for phrase, count in ranked:
+        if count == 1 and len(phrase) > 4:
+            continue
+        if count == 1 and len(selected) >= 6:
+            continue
+        if any(phrase in existing or existing in phrase for existing in selected):
+            continue
+        selected.append(phrase)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
+def build_outline(lines: list[SubtitleLine], video_duration: int | None = None) -> list[tuple[str, str]]:
+    if len(lines) < 8 or lines[-1].end <= 0:
+        return []
+    duration = float(video_duration) if video_duration else lines[-1].end
+    bucket_size = max(60, duration / 6)
+    buckets: list[list[SubtitleLine]] = []
+    current: list[SubtitleLine] = []
+    boundary = bucket_size
+    for line in lines:
+        if line.start > boundary and current:
+            buckets.append(current)
+            current = []
+            boundary += bucket_size
+        current.append(line)
+    if current:
+        buckets.append(current)
+
+    outline = []
+    for bucket in buckets[:8]:
+        text = "。".join(line.text for line in bucket)
+        sentences = split_sentences(text)
+        if not sentences:
+            continue
+        best_idx = max(sentence_scores(sentences), key=lambda item: item[1])[0]
+        outline.append((format_time(bucket[0].start), sentences[best_idx]))
+    return outline
+
+
+def build_document_outline(
+    text: str,
+    sections: list[dict[str, Any]] | None = None,
+    max_sections: int = 8,
+) -> list[dict[str, str]]:
+    """Build a table-of-contents style outline for text documents (no timeline).
+
+    Prefers explicit headings (``sections`` with a ``title``) and falls back to
+    chunking the full text into roughly equal parts when there are no headings.
+    Each entry is ``{"title": ..., "summary": ...}``.
+    """
+    titled = [s for s in (sections or []) if (s.get("title") or "").strip()]
+    if len(titled) >= 2:
+        outline: list[dict[str, str]] = []
+        for section in titled[:max_sections]:
+            body = section.get("text") or ""
+            sentences = split_sentences(body)
+            summary = sentences[0] if sentences else ""
+            outline.append({"title": section["title"].strip(), "summary": summary})
+        return outline
+
+    # Fallback: no usable headings — chunk the body into even sections.
+    sentences = split_sentences(text)
+    if len(sentences) < 4:
+        return []
+    count = min(max_sections, max(2, len(sentences) // 5))
+    size = math.ceil(len(sentences) / count)
+    outline = []
+    for start in range(0, len(sentences), size):
+        chunk = sentences[start : start + size]
+        if not chunk:
+            continue
+        best_idx = max(sentence_scores(chunk), key=lambda item: item[1])[0]
+        title = chunk[0][:24]
+        outline.append({"title": title, "summary": chunk[best_idx]})
+    return outline
+
+
+def render_summary(info: Any | None, result: dict[str, Any], source: str) -> str:
+    lines = []
+    if info:
+        lines.append(f"# {info.title}")
+        if info.page_title and info.page_title != info.title:
+            lines.append(f"分 P: {info.page_title}")
+        author = getattr(info, "author", None) or getattr(info, "owner", None)
+        if author:
+            lines.append(f"作者: {author}")
+        content_type = getattr(info, "content_type", None)
+        if content_type:
+            lines.append(f"类型: {content_type}")
+        lines.append("")
+    else:
+        lines.append(f"# {os.path.basename(source)}")
+        lines.append("")
+
+    lines.append("## 快速总结")
+    for bullet in result["bullets"]:
+        lines.append(f"- {bullet}")
+
+    if result["keywords"]:
+        lines.append("")
+        lines.append("## 关键词")
+        lines.append("、".join(result["keywords"]))
+
+    if result["outline"]:
+        lines.append("")
+        lines.append("## 时间线")
+        for timestamp, text in result["outline"]:
+            lines.append(f"- {timestamp} {text}")
+
+    lines.append("")
+    lines.append(f"文本量: {result['chars']} 字符")
+    return "\n".join(lines)

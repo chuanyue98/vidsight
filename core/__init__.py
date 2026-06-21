@@ -1,3 +1,95 @@
+"""Public API for the core package.
+
+Implementation is split across focused modules (textproc / net / asr / archive /
+main); they are re-exported here so existing ``from core import X`` call sites
+keep working.
+"""
+
 from core.models import MissingSubtitleError, SubtitleLine, VideoInfo, VideoSummaryError
-from core.main import *  # noqa: F403
+from core.textproc import (
+    STOPWORDS,
+    build_document_outline,
+    build_outline,
+    clean_text,
+    extract_keywords,
+    format_time,
+    is_douyin_url,
+    load_transcript_file,
+    normalize_url,
+    render_summary,
+    sentence_scores,
+    split_sentences,
+    summarize,
+    tokenize,
+    transcript_lines_to_text,
+    transcript_lines_to_timestamped_text,
+)
+from core.net import (
+    USER_AGENT,
+    build_ytdlp_download_command,
+    build_ytdlp_metadata_command,
+    download_audio,
+    download_video_and_audio,
+    fetch_text,
+    require_command,
+    run_command,
+    should_write_danmaku,
+    yt_dlp_command,
+    ytdlp_request_args,
+)
+from core.asr import (
+    get_whisper_model,
+    normalize_asr_language,
+    transcribe_audio,
+    transcribe_local_file,
+    transcribe_video_url,
+)
+from core.archive import archive_content
 from core.main import main
+
+__all__ = [
+    # models
+    "MissingSubtitleError",
+    "SubtitleLine",
+    "VideoInfo",
+    "VideoSummaryError",
+    # textproc
+    "STOPWORDS",
+    "build_document_outline",
+    "build_outline",
+    "clean_text",
+    "extract_keywords",
+    "format_time",
+    "is_douyin_url",
+    "load_transcript_file",
+    "normalize_url",
+    "render_summary",
+    "sentence_scores",
+    "split_sentences",
+    "summarize",
+    "tokenize",
+    "transcript_lines_to_text",
+    "transcript_lines_to_timestamped_text",
+    # net
+    "USER_AGENT",
+    "build_ytdlp_download_command",
+    "build_ytdlp_metadata_command",
+    "download_audio",
+    "download_video_and_audio",
+    "fetch_text",
+    "require_command",
+    "run_command",
+    "should_write_danmaku",
+    "yt_dlp_command",
+    "ytdlp_request_args",
+    # asr
+    "get_whisper_model",
+    "normalize_asr_language",
+    "transcribe_audio",
+    "transcribe_local_file",
+    "transcribe_video_url",
+    # archive
+    "archive_content",
+    # cli
+    "main",
+]

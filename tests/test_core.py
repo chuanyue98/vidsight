@@ -1,7 +1,7 @@
 import pytest
 import importlib
 from platforms.bilibili import parse_bilibili_url
-from core.main import (
+from core import (
     archive_content,
     normalize_url,
     is_douyin_url,
@@ -109,7 +109,7 @@ def test_summarize_local():
     assert result["chars"] > 0
 
 def test_archive_twitter_article_skips_video_download(tmp_path, monkeypatch):
-    core_main = importlib.import_module("core.main")
+    core_archive = importlib.import_module("core.archive")
 
     def fail_run_command(*args, **kwargs):
         raise AssertionError("Twitter article archive should not download video")
@@ -126,8 +126,8 @@ def test_archive_twitter_article_skips_video_download(tmp_path, monkeypatch):
         def read(self):
             return b"image"
 
-    monkeypatch.setattr(core_main, "run_command", fail_run_command)
-    monkeypatch.setattr(core_main.urllib.request, "urlopen", lambda *args, **kwargs: FakeResponse())
+    monkeypatch.setattr(core_archive, "run_command", fail_run_command)
+    monkeypatch.setattr(core_archive.urllib.request, "urlopen", lambda *args, **kwargs: FakeResponse())
 
     result = archive_content(
         "https://x.com/user/status/12345",
