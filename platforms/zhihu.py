@@ -80,6 +80,20 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     except Exception:
         pass
 
+    # Merge CookieJar cookies (e.g. d_c0 from /udid) into the explicit header,
+    # because urllib's HTTPCookieProcessor skips the jar when a Cookie header
+    # is already present on the request.
+    cookie_dict = {}
+    if "Cookie" in headers:
+        for chunk in headers["Cookie"].split(";"):
+            if "=" in chunk:
+                name, _, value = chunk.partition("=")
+                cookie_dict[name.strip()] = value.strip()
+    for cookie in cj:
+        cookie_dict[cookie.name] = cookie.value
+    if cookie_dict:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookie_dict.items())
+
     # Step 2: Fetch target URL
     request = urllib.request.Request(url, headers=headers)
     try:

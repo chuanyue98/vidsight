@@ -153,16 +153,15 @@ def follow_short_link(url: str) -> str:
     opener = urllib.request.build_opener(_NoRedirect)
     request = urllib.request.Request(url, headers={"User-Agent": MOBILE_UA})
     try:
-        with opener.open(request, timeout=15) as resp:
-            return resp.geturl()
+        with opener.open(request, timeout=15):
+            pass
+    except _RedirectError as exc:
+        return exc.url
     except urllib.error.HTTPError as exc:
-        if exc.code in (301, 302, 303, 307, 308):
-            location = exc.headers.get("Location")
-            if location:
-                return location
         raise VideoSummaryError(f"抖音短链解析失败: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"抖音短链解析失败: {exc.reason}") from exc
+    raise VideoSummaryError("抖音短链解析失败: 未发生重定向")
 
 
 def fetch_detail(aweme_id: str) -> dict:
@@ -187,6 +186,8 @@ def fetch_detail(aweme_id: str) -> dict:
     except json.JSONDecodeError as exc:
         raise VideoSummaryError("抖音详情接口返回的不是有效 JSON。") from exc
 
+    if not isinstance(payload, dict):
+        raise VideoSummaryError("抖音详情接口返回的不是有效对象。")
     detail = payload.get("aweme_detail")
     if not isinstance(detail, dict):
         raise VideoSummaryError("抖音详情接口未返回作品信息（可能已被删除或需要登录）。")
@@ -252,6 +253,11 @@ def first_cover(video: dict) -> str | None:
     return None
 
 
+class _RedirectError(Exception):
+    def __init__(self, url: str):
+        self.url = url
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # noqa: D401
-        return None
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise _RedirectError(newurl)
