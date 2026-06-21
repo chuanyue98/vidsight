@@ -245,7 +245,7 @@ class AnalysisService:
         if info.duration is None or actual_duration > info.duration:
             info.duration = actual_duration
 
-        if config.use_llm and config.api_key.strip():
+        if config.use_llm and config.effective_api_key():
             summary = await run_in_threadpool(self.deps.summarize_with_llm, info, plain_text, config)
             mode = "llm"
         else:

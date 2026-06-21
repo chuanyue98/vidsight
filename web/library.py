@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
 import sqlite3
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +28,19 @@ PLATFORM_DOMAINS = [
 ]
 
 
-def _connect(db_path: Path) -> sqlite3.Connection:
+@contextlib.contextmanager
+def _connect(db_path: Path) -> Iterator[sqlite3.Connection]:
+    # A plain `with sqlite3.connect(...)` commits/rolls back but never closes the
+    # connection, leaking file descriptors. Wrap it so the inner `with conn`
+    # keeps the transaction semantics while `finally` guarantees a close.
     conn = sqlite3.connect(db_path, timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    return conn
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _escape_like(s: str) -> str:

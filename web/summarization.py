@@ -212,7 +212,7 @@ def summarize_with_llm(
 """
     content = openai_chat_completion(
         api_base=config.api_base,
-        api_key=config.api_key,
+        api_key=config.effective_api_key(),
         model=config.model,
         messages=[
             {

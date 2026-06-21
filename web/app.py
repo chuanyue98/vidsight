@@ -144,9 +144,12 @@ async def index() -> FileResponse:
 
 
 @app.get("/api/config")
-async def get_config() -> dict[str, str]:
-    key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY", "")
-    return {"env_api_key": key}
+async def get_config() -> dict[str, bool]:
+    # Never return the key itself — only whether the server has one configured.
+    # The server uses its env key internally as a fallback (see
+    # AnalyzeRequest.effective_api_key); exposing it would leak it to any client.
+    has_key = bool(os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY"))
+    return {"has_env_api_key": has_key}
 
 
 @app.post("/api/analyses/{id}/resummarize")
@@ -174,7 +177,7 @@ async def resummarize(
     )
     config = AnalyzeRequest(url=row["source_url"], api_key=api_key, model=model, temperature=temperature)
 
-    if config.api_key.strip():
+    if config.effective_api_key():
         plain_text = transcript_lines_to_text(lines)
         summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
         mode = "llm"
