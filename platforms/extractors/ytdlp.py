@@ -4,7 +4,7 @@ import json
 import subprocess
 import urllib.parse
 
-from .base import ContentInfo, ContentItem
+from ..base import ContentInfo, ContentItem
 from core import VideoSummaryError, build_ytdlp_metadata_command
 
 

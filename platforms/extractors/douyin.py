@@ -6,10 +6,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import signing
-from .base import ContentInfo, ContentItem
-from .cookies import cookie_header
-from .htmlblocks import blocks_to_text, images_from_blocks
+from .. import signing
+from ..base import ContentInfo, ContentItem
+from ..cookies import cookie_header
+from ..htmlblocks import blocks_to_text, images_from_blocks
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
 
 # Douyin gates content by client. A current mobile Safari UA gets the full

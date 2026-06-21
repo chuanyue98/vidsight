@@ -9,10 +9,10 @@ import urllib.error
 import urllib.request
 import http.cookiejar
 
-from .base import ContentInfo, ContentItem
-from .cookies import GENERIC_ENV as COOKIE_FILE_ENV
-from .cookies import cookie_header, parse_cookie_header  # re-exported for callers
-from .htmlblocks import (
+from ..base import ContentInfo, ContentItem
+from ..cookies import GENERIC_ENV as COOKIE_FILE_ENV
+from ..cookies import cookie_header, parse_cookie_header  # re-exported for callers
+from ..htmlblocks import (
     blocks_to_sections,
     blocks_to_text,
     html_to_blocks,

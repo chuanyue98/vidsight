@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from core import VideoSummaryError
-from platforms import twitter
+from platforms.extractors import twitter
 
 
 def test_match_x_status_url():

@@ -8,7 +8,7 @@ import urllib.request
 from typing import Any
 
 from . import ytdlp
-from .base import ContentInfo, ContentItem
+from ..base import ContentInfo, ContentItem
 from core import SubtitleLine, VideoSummaryError, clean_text
 
 

@@ -4,8 +4,8 @@ import json
 import re
 import urllib.parse
 
-from .base import ContentInfo, ContentItem
-from .cookies import cookie_header
+from ..base import ContentInfo, ContentItem
+from ..cookies import cookie_header
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
 
 

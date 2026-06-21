@@ -5,7 +5,7 @@ import json
 import re
 import urllib.parse
 
-from .base import ContentInfo, ContentItem
+from ..base import ContentInfo, ContentItem
 from core import (
     MissingSubtitleError,
     SubtitleLine,

@@ -6,7 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .base import ContentInfo, ContentItem
+from ..base import ContentInfo, ContentItem
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
 
 API_HEADERS = {

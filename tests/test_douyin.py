@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from platforms import douyin
+from platforms.extractors import douyin
 
 
 def _stub_detail(monkeypatch, detail):
