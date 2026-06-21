@@ -6,7 +6,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import signing
 from .base import ContentInfo, ContentItem
+from .cookies import cookie_header
 from .htmlblocks import blocks_to_text, images_from_blocks
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
 
@@ -164,13 +166,21 @@ def follow_short_link(url: str) -> str:
 
 
 def fetch_detail(aweme_id: str) -> dict:
-    params = urllib.parse.urlencode(
-        {"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"}
+    # signing.sign is a no-op until Douyin's API needs a_bogus and a signer is
+    # registered; the seam keeps that future change to one place.
+    query = signing.sign(
+        "douyin",
+        {"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"},
+        DETAIL_API,
     )
+    headers = {"User-Agent": MOBILE_UA}
+    cookies = cookie_header("douyin")
+    if cookies:
+        headers["Cookie"] = cookies
     raw = fetch_text(
-        f"{DETAIL_API}?{params}",
+        f"{DETAIL_API}?{urllib.parse.urlencode(query)}",
         referer="https://www.douyin.com/",
-        headers={"User-Agent": MOBILE_UA},
+        headers=headers,
     )
     try:
         payload = json.loads(raw)
