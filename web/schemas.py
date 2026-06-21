@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from pydantic import BaseModel
 
 
@@ -30,6 +32,16 @@ class AnalyzeRequest(BaseModel):
     allow_archive: bool = False
     custom_prompt: str = ""
     zhihu_cookies: str = ""
+
+    def effective_api_key(self) -> str:
+        """The client-supplied key, falling back to the server's env key. The
+        server key is never sent to the client (see /api/config); it is only
+        used internally so a server-configured key still enables LLM mode."""
+        return (
+            self.api_key.strip()
+            or os.getenv("DEEPSEEK_API_KEY")
+            or os.getenv("DeepSeek-API_KEY", "")
+        )
 
 
 class DeleteRequest(BaseModel):

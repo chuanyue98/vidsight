@@ -144,8 +144,12 @@ async def index() -> FileResponse:
 
 
 @app.get("/api/config")
-async def get_config() -> dict[str, str]:
-    return {"env_api_key": os.getenv("DeepSeek-API_KEY", "")}
+async def get_config() -> dict[str, bool]:
+    # Never return the key itself — only whether the server has one configured.
+    # The server uses its env key internally as a fallback (see
+    # AnalyzeRequest.effective_api_key); exposing it would leak it to any client.
+    has_key = bool(os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY"))
+    return {"has_env_api_key": has_key}
 
 
 @app.post("/api/analyses/{id}/resummarize")
@@ -173,7 +177,7 @@ async def resummarize(
     )
     config = AnalyzeRequest(url=row["source_url"], api_key=api_key, model=model, temperature=temperature)
 
-    if config.api_key.strip():
+    if config.effective_api_key():
         plain_text = transcript_lines_to_text(lines)
         summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
         mode = "llm"
@@ -306,7 +310,7 @@ async def export_markdown(id: str):
         raise HTTPException(status_code=404, detail="未找到记录")
     content = to_markdown(data)
     # 提取合法的文件名
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', data['video']['title'][:30])
+    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
     filename = f"{safe_title}.md"
     encoded_filename = urllib.parse.quote(filename)
     return StreamingResponse(
@@ -322,7 +326,7 @@ async def export_srt(id: str):
     if not data or not data.get("transcript"):
         raise HTTPException(status_code=404, detail="未找到字幕记录")
     content = to_srt(data["transcript"].get("lines") or [])
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', data['video']['title'][:30])
+    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
     filename = f"{safe_title}.srt"
     encoded_filename = urllib.parse.quote(filename)
     return StreamingResponse(
