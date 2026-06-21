@@ -1,7 +1,22 @@
 from __future__ import annotations
 
-from .base import ContentItem, content_info_from_video
-from core import get_douyin_info, is_douyin_url, video_embed_url
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .base import ContentInfo, ContentItem
+from .htmlblocks import blocks_to_text, images_from_blocks
+from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
+
+# Douyin gates content by client. A current mobile Safari UA gets the full
+# aweme detail; an old/desktop one is served a filtered shell (empty item_list).
+MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
+)
+DETAIL_API = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
 
 
 def match(url: str) -> bool:
@@ -9,13 +24,224 @@ def match(url: str) -> bool:
 
 
 def extract(url: str) -> ContentItem:
-    video_info, play_url = get_douyin_info(url)
-    info = content_info_from_video(video_info)
+    aweme_id, page_url = resolve_aweme(url)
+    detail = fetch_detail(aweme_id)
+
+    title = clean_text(detail.get("desc") or "抖音内容")
+    author = (detail.get("author") or {}).get("nickname")
+    description = clean_text(detail.get("desc") or "") or None
+
+    base_info = dict(
+        title=title,
+        external_id=aweme_id,
+        author=author,
+        owner=author,
+        description=description,
+        embed_url=page_url,
+        metadata={"aweme_id": aweme_id},
+    )
+
+    # Order matters: a long-article post still carries a placeholder `video`
+    # block (its header clip), so detect the article and the image album before
+    # falling back to the timed-video path.
+    article = article_markdown(detail)
+    if article:
+        return build_article(detail, base_info, page_url, article)
+
+    images = image_album_urls(detail.get("images"))
+    if images:
+        return build_image_album(detail, base_info, page_url, images)
+
+    return build_video(detail, base_info, page_url)
+
+
+def build_video(detail: dict, base_info: dict, page_url: str) -> ContentItem:
+    video = detail.get("video") or {}
+    url_list = ((video.get("play_addr") or {}).get("url_list")) or []
+    if not url_list:
+        raise VideoSummaryError("未能获取抖音视频播放地址。")
+    play_url = url_list[0].replace("http://", "https://", 1)
+
+    duration_ms = video.get("duration") or 0
+    info = ContentInfo(
+        content_type="video",
+        pic=first_cover(video),
+        duration=duration_ms // 1000 if duration_ms > 0 else None,
+        **base_info,
+    )
     return ContentItem(
         platform="douyin",
         info=info,
-        source_url=url,
+        source_url=page_url,
         media_url=play_url,
-        embed_url=video_embed_url(video_info),
+        embed_url=play_url,
         requires_asr=True,
     )
+
+
+def build_article(detail: dict, base_info: dict, page_url: str, markdown: str) -> ContentItem:
+    blocks = article_blocks(markdown)
+    content_text = blocks_to_text(blocks) or clean_text(markdown)
+    text = f"{base_info['title']}\n\n{content_text}" if base_info["title"] else content_text
+    info = ContentInfo(
+        content_type="article",
+        pic=first_cover(detail.get("video") or {}),
+        **base_info,
+    )
+    return ContentItem(
+        platform="douyin",
+        info=info,
+        source_url=page_url,
+        media_url=page_url,
+        embed_url=page_url,
+        images=images_from_blocks(blocks) or None,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=text)],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def build_image_album(detail: dict, base_info: dict, page_url: str, images: list[str]) -> ContentItem:
+    desc = base_info.get("description") or ""
+    blocks: list[dict] = [{"type": "image", "src": src} for src in images]
+    for para in desc.split("\n"):
+        para = para.strip()
+        if para:
+            blocks.append({"type": "text", "text": para})
+
+    transcript = None
+    if desc:
+        text = f"{base_info['title']}\n\n{desc}" if base_info["title"] else desc
+        transcript = [SubtitleLine(start=0, end=0, text=text)]
+
+    info = ContentInfo(content_type="note", pic=images[0], **base_info)
+    return ContentItem(
+        platform="douyin",
+        info=info,
+        source_url=page_url,
+        media_url=page_url,
+        embed_url=page_url,
+        images=images,
+        blocks=blocks or None,
+        transcript=transcript,
+        transcript_source="text" if transcript else None,
+        requires_asr=False,
+    )
+
+
+def resolve_aweme(url: str) -> tuple[str, str]:
+    """Return ``(aweme_id, canonical_page_url)`` for any Douyin link form."""
+    target = url
+    if "v.douyin.com" in url:
+        target = follow_short_link(url)
+
+    match_obj = re.search(r"/(?:video|note)/(\d+)", target) or re.search(
+        r"(?:modal_id|aweme_id|item_ids?)=(\d+)", target
+    )
+    if not match_obj:
+        raise VideoSummaryError("未能从抖音链接中解析作品 ID。")
+    aweme_id = match_obj.group(1)
+    return aweme_id, f"https://www.douyin.com/video/{aweme_id}"
+
+
+def follow_short_link(url: str) -> str:
+    """Read the first redirect target of a ``v.douyin.com`` short link without
+    fetching the final page (which 404s for unauthenticated clients)."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, headers={"User-Agent": MOBILE_UA})
+    try:
+        with opener.open(request, timeout=15) as resp:
+            return resp.geturl()
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            location = exc.headers.get("Location")
+            if location:
+                return location
+        raise VideoSummaryError(f"抖音短链解析失败: HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"抖音短链解析失败: {exc.reason}") from exc
+
+
+def fetch_detail(aweme_id: str) -> dict:
+    params = urllib.parse.urlencode(
+        {"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"}
+    )
+    raw = fetch_text(
+        f"{DETAIL_API}?{params}",
+        referer="https://www.douyin.com/",
+        headers={"User-Agent": MOBILE_UA},
+    )
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise VideoSummaryError("抖音详情接口返回的不是有效 JSON。") from exc
+
+    detail = payload.get("aweme_detail")
+    if not isinstance(detail, dict):
+        raise VideoSummaryError("抖音详情接口未返回作品信息（可能已被删除或需要登录）。")
+    return detail
+
+
+def article_markdown(detail: dict) -> str | None:
+    article_info = detail.get("article_info")
+    if not isinstance(article_info, dict):
+        return None
+    raw = article_info.get("article_content")
+    if not raw:
+        return None
+    try:
+        content = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    markdown = content.get("markdown")
+    return markdown if isinstance(markdown, str) and markdown.strip() else None
+
+
+def article_blocks(markdown: str) -> list[dict]:
+    """Convert the article's markdown body into ordered reading blocks."""
+    blocks: list[dict] = []
+    for raw_line in markdown.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        image = re.match(r"!\[[^\]]*\]\(([^)\s]+)", line)
+        if image and image.group(1).startswith("http"):
+            blocks.append({"type": "image", "src": image.group(1)})
+            continue
+        heading = re.match(r"(#{1,4})\s+(.*)", line)
+        if heading:
+            text = clean_text(heading.group(2))
+            if text:
+                blocks.append({"type": "heading", "level": len(heading.group(1)), "text": text})
+            continue
+        text = clean_text(line)
+        if text:
+            blocks.append({"type": "text", "text": text})
+    return blocks
+
+
+def image_album_urls(images: object) -> list[str]:
+    urls: list[str] = []
+    if not isinstance(images, list):
+        return urls
+    for item in images:
+        if not isinstance(item, dict):
+            continue
+        url_list = item.get("url_list") or []
+        if url_list:
+            urls.append(url_list[0].replace("http://", "https://", 1))
+    return urls
+
+
+def first_cover(video: dict) -> str | None:
+    for key in ("cover", "origin_cover", "dynamic_cover"):
+        url_list = ((video.get(key) or {}).get("url_list")) or []
+        if url_list:
+            return url_list[0].replace("http://", "https://", 1)
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # noqa: D401
+        return None
