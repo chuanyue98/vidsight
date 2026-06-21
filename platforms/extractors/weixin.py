@@ -6,8 +6,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .base import ContentInfo, ContentItem
-from .htmlblocks import (
+from ..base import ContentInfo, ContentItem
+from ..htmlblocks import (
     blocks_to_sections,
     blocks_to_text,
     html_to_blocks,

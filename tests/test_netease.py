@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from core import VideoSummaryError
-from platforms import netease
+from platforms.extractors import netease
 
 
 def test_match_url_forms():

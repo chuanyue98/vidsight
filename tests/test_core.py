@@ -1,6 +1,6 @@
 import pytest
 import importlib
-from platforms.bilibili import parse_bilibili_url
+from platforms.extractors.bilibili import parse_bilibili_url
 from core import (
     archive_content,
     normalize_url,

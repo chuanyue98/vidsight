@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from . import bilibili, douyin, netease, twitter, weixin, xiaohongshu, ytdlp, zhihu
+from .extractors import bilibili, douyin, netease, twitter, weixin, xiaohongshu, ytdlp, zhihu
 from .base import ContentItem
 from core import VideoSummaryError, normalize_url
 
