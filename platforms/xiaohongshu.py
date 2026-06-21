@@ -5,6 +5,7 @@ import re
 import urllib.parse
 
 from .base import ContentInfo, ContentItem
+from .cookies import cookie_header
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
 
 
@@ -98,6 +99,9 @@ def fetch_page(url: str) -> tuple[str, str]:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
+    cookies = cookie_header("xiaohongshu")
+    if cookies:
+        headers["Cookie"] = cookies
     request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:

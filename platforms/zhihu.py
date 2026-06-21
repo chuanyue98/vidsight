@@ -10,6 +10,8 @@ import urllib.request
 import http.cookiejar
 
 from .base import ContentInfo, ContentItem
+from .cookies import GENERIC_ENV as COOKIE_FILE_ENV
+from .cookies import cookie_header, parse_cookie_header  # re-exported for callers
 from .htmlblocks import (
     blocks_to_sections,
     blocks_to_text,
@@ -18,8 +20,7 @@ from .htmlblocks import (
 )
 from core import SubtitleLine, VideoSummaryError, clean_text
 
-
-COOKIE_FILE_ENV = "VIDSIGHT_COOKIE_FILE"
+__all__ = ["match", "extract", "parse_cookie_header"]
 
 
 def match(url: str) -> bool:
@@ -54,12 +55,11 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
         "Upgrade-Insecure-Requests": "1",
     }
     
-    # Inject cookies directly into headers if provided.
-    # Accepts either a Netscape cookie file or a "name=value; name2=value2" string.
-    if raw_cookies:
-        cookie_str = parse_cookie_header(raw_cookies)
-        if cookie_str:
-            headers["Cookie"] = cookie_str
+    # Inject cookies from the unified source: the explicit arg, the runtime
+    # store, or a per-platform / generic cookie file (Netscape or flat string).
+    cookie_str = cookie_header("zhihu", raw_cookies)
+    if cookie_str:
+        headers["Cookie"] = cookie_str
 
     # Also load from env-configured cookie file if set
     cookie_file = os.environ.get(COOKIE_FILE_ENV, "").strip()
@@ -79,6 +79,20 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
         opener.open(udid_req, timeout=10)
     except Exception:
         pass
+
+    # Merge CookieJar cookies (e.g. d_c0 from /udid) into the explicit header,
+    # because urllib's HTTPCookieProcessor skips the jar when a Cookie header
+    # is already present on the request.
+    cookie_dict = {}
+    if "Cookie" in headers:
+        for chunk in headers["Cookie"].split(";"):
+            if "=" in chunk:
+                name, _, value = chunk.partition("=")
+                cookie_dict[name.strip()] = value.strip()
+    for cookie in cj:
+        cookie_dict[cookie.name] = cookie.value
+    if cookie_dict:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookie_dict.items())
 
     # Step 2: Fetch target URL
     request = urllib.request.Request(url, headers=headers)
@@ -215,33 +229,6 @@ def extract_article(state: dict, url: str) -> ContentItem:
         transcript=[SubtitleLine(start=0, end=0, text=content_text)],
         transcript_source="text",
     )
-
-
-def parse_cookie_header(raw_cookies: str) -> str:
-    """Build a "name=value; ..." Cookie header from a Netscape cookie file or
-    an already-flat cookie string."""
-    pairs: dict[str, str] = {}
-    for line in raw_cookies.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t") if "\t" in line else line.split()
-        # Netscape format: domain, flag, path, secure, expires, name, value.
-        # Columns 2 (include-subdomains) and 4 (secure) are always TRUE/FALSE —
-        # check them so a spaced flat cookie string isn't misread as Netscape.
-        if len(parts) >= 7 and parts[1].upper() in ("TRUE", "FALSE") and parts[3].upper() in ("TRUE", "FALSE"):
-            name, value = parts[5], parts[6]
-            pairs[name] = value
-            continue
-        # Fall back to flat "name=value; name2=value2" form on this line
-        for chunk in line.split(";"):
-            chunk = chunk.strip()
-            if "=" in chunk:
-                name, _, value = chunk.partition("=")
-                name = name.strip()
-                if name:
-                    pairs[name] = value.strip()
-    return "; ".join(f"{name}={value}" for name, value in pairs.items())
 
 
 def parse_answer_id(url: str) -> str | None:

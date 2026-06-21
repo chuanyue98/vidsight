@@ -6,7 +6,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import signing
 from .base import ContentInfo, ContentItem
+from .cookies import cookie_header
 from .htmlblocks import blocks_to_text, images_from_blocks
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
 
@@ -151,32 +153,41 @@ def follow_short_link(url: str) -> str:
     opener = urllib.request.build_opener(_NoRedirect)
     request = urllib.request.Request(url, headers={"User-Agent": MOBILE_UA})
     try:
-        with opener.open(request, timeout=15) as resp:
-            return resp.geturl()
+        with opener.open(request, timeout=15):
+            pass
+    except _RedirectError as exc:
+        return exc.url
     except urllib.error.HTTPError as exc:
-        if exc.code in (301, 302, 303, 307, 308):
-            location = exc.headers.get("Location")
-            if location:
-                return location
         raise VideoSummaryError(f"抖音短链解析失败: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"抖音短链解析失败: {exc.reason}") from exc
+    raise VideoSummaryError("抖音短链解析失败: 未发生重定向")
 
 
 def fetch_detail(aweme_id: str) -> dict:
-    params = urllib.parse.urlencode(
-        {"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"}
+    # signing.sign is a no-op until Douyin's API needs a_bogus and a signer is
+    # registered; the seam keeps that future change to one place.
+    query = signing.sign(
+        "douyin",
+        {"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"},
+        DETAIL_API,
     )
+    headers = {"User-Agent": MOBILE_UA}
+    cookies = cookie_header("douyin")
+    if cookies:
+        headers["Cookie"] = cookies
     raw = fetch_text(
-        f"{DETAIL_API}?{params}",
+        f"{DETAIL_API}?{urllib.parse.urlencode(query)}",
         referer="https://www.douyin.com/",
-        headers={"User-Agent": MOBILE_UA},
+        headers=headers,
     )
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise VideoSummaryError("抖音详情接口返回的不是有效 JSON。") from exc
 
+    if not isinstance(payload, dict):
+        raise VideoSummaryError("抖音详情接口返回的不是有效对象。")
     detail = payload.get("aweme_detail")
     if not isinstance(detail, dict):
         raise VideoSummaryError("抖音详情接口未返回作品信息（可能已被删除或需要登录）。")
@@ -242,6 +253,11 @@ def first_cover(video: dict) -> str | None:
     return None
 
 
+class _RedirectError(Exception):
+    def __init__(self, url: str):
+        self.url = url
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # noqa: D401
-        return None
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise _RedirectError(newurl)
