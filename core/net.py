@@ -89,6 +89,9 @@ def require_command(name: str, install_hint: str) -> str:
 
 
 def fetch_text(url: str, referer: str | None = None, headers: dict[str, str] | None = None) -> str:
+    # Reject non-HTTP schemes (e.g. file://) to avoid local file reads / SSRF.
+    if not url.startswith(("http://", "https://")):
+        raise VideoSummaryError(f"不支持的 URL 协议: {url}")
     all_headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/json,text/plain,*/*",

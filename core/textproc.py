@@ -128,17 +128,18 @@ def tokenize(text: str) -> list[str]:
 
 
 def sentence_scores(sentences: list[str]) -> list[tuple[int, float]]:
+    # Tokenize once per sentence and reuse, instead of tokenizing again per score.
+    pre_tokenized = [tokenize(sentence) for sentence in sentences]
     freqs = Counter()
-    for sentence in sentences:
-        freqs.update(tokenize(sentence))
+    for tokens in pre_tokenized:
+        freqs.update(tokens)
     if not freqs:
         return [(idx, 1.0) for idx, _ in enumerate(sentences)]
 
     max_freq = max(freqs.values())
     normalized = {token: count / max_freq for token, count in freqs.items()}
     scored = []
-    for idx, sentence in enumerate(sentences):
-        tokens = tokenize(sentence)
+    for idx, (sentence, tokens) in enumerate(zip(sentences, pre_tokenized)):
         if not tokens:
             score = 0.0
         else:

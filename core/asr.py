@@ -54,18 +54,15 @@ def get_whisper_model(model: str) -> Any:
     device = os.environ.get("VIDSIGHT_ASR_DEVICE", "cpu")
     compute_type = os.environ.get("VIDSIGHT_ASR_COMPUTE_TYPE", "int8")
     key = (model, device, compute_type)
+    # Hold the lock across the load: a Whisper model is heavy, so letting two
+    # threads load the same one concurrently risks transient OOM.
     with _WHISPER_MODELS_LOCK:
         whisper = _WHISPER_MODELS.get(key)
         if whisper is not None:
             return whisper
-
-    new_whisper = WhisperModel(model, device=device, compute_type=compute_type)
-    with _WHISPER_MODELS_LOCK:
-        whisper = _WHISPER_MODELS.get(key)
-        if whisper is None:
-            _WHISPER_MODELS[key] = new_whisper
-            return new_whisper
-        return whisper
+        new_whisper = WhisperModel(model, device=device, compute_type=compute_type)
+        _WHISPER_MODELS[key] = new_whisper
+        return new_whisper
 
 
 def normalize_asr_language(language: str) -> str | None:

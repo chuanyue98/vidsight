@@ -87,7 +87,12 @@ def archive_content(
         results["images"] = []
         results["image_map"] = {}
         for i, img_url in enumerate(images):
-            img_ext = Path(urllib.parse.urlparse(img_url).path).suffix or ".jpg"
+            parsed_img_url = urllib.parse.urlparse(img_url)
+            # Only fetch over HTTP(S); a file:// URL would read a local file.
+            if parsed_img_url.scheme not in ("http", "https"):
+                print(f"Skipping unsafe image URL: {img_url}", file=sys.stderr)
+                continue
+            img_ext = Path(parsed_img_url.path).suffix or ".jpg"
             img_name = f"image_{i}{img_ext}"
             img_path = archive_dir / img_name
             local_path = f"/static/archives/{safe_id}/{img_name}"
