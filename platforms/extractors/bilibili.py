@@ -43,6 +43,23 @@ def resolve_b23_short_url(url: str) -> str:
         raise VideoSummaryError(f"b23.tv 短链解析失败: {exc.reason}") from exc
 
 
+def _host(url: str) -> str:
+    try:
+        return (urllib.parse.urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _is_b23(url: str) -> bool:
+    host = _host(url)
+    return host == "b23.tv" or host.endswith(".b23.tv")
+
+
+def _is_bilibili(url: str) -> bool:
+    host = _host(url)
+    return host == "bilibili.com" or host.endswith(".bilibili.com")
+
+
 def choose_page(pages: list[dict], requested_page: int | None) -> dict:
     if not pages:
         raise VideoSummaryError("未找到视频分 P 信息。")
@@ -63,7 +80,9 @@ def canonical_bilibili_url(video_id: str, requested_page: int | None) -> str:
 
 def parse_bilibili_url(url: str) -> tuple[str, int | None]:
     url = normalize_url(url)
-    if "b23.tv/" in url:
+    # Validate the host (not a substring) before making the outbound resolve
+    # request, so a URL like https://attacker.com/b23.tv/ can't trigger SSRF.
+    if _is_b23(url):
         url = resolve_b23_short_url(url)
     parsed = urllib.parse.urlparse(url)
     query = urllib.parse.parse_qs(parsed.query)
@@ -182,7 +201,11 @@ def video_embed_url(info: ContentInfo) -> str:
 
 
 def match(url: str) -> bool:
-    return "bilibili.com/video/" in url or "b23.tv/" in url
+    if _is_b23(url):
+        return True
+    if _is_bilibili(url):
+        return "/video/" in urllib.parse.urlparse(url).path
+    return False
 
 
 def extract(url: str) -> ContentItem:
