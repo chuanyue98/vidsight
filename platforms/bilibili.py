@@ -92,10 +92,13 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
 
 def get_subtitle_url(info: ContentInfo) -> str:
     meta = info.metadata or {}
+    bvid, cid = meta.get("bvid"), meta.get("cid")
+    if not bvid or not cid:
+        raise VideoSummaryError("缺少 Bilibili 视频标识符 (bvid/cid)。")
     api = "https://api.bilibili.com/x/player/v2?" + urllib.parse.urlencode(
-        {"bvid": meta["bvid"], "cid": meta["cid"]}
+        {"bvid": bvid, "cid": cid}
     )
-    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{meta['bvid']}"))
+    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{bvid}"))
     if payload.get("code") != 0:
         raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
 
@@ -119,9 +122,9 @@ def get_subtitle_url(info: ContentInfo) -> str:
 
 
 def load_bilibili_subtitles(info: ContentInfo) -> list[SubtitleLine]:
-    meta = info.metadata or {}
+    bvid = (info.metadata or {}).get("bvid")
     subtitle_url = get_subtitle_url(info)
-    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{meta['bvid']}"))
+    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{bvid}"))
     lines = []
     for item in payload.get("body") or []:
         text = clean_text(str(item.get("content") or ""))
@@ -142,7 +145,10 @@ def video_embed_url(info: ContentInfo) -> str:
     if info.embed_url:
         return info.embed_url
     meta = info.metadata or {}
-    query = urllib.parse.urlencode({"bvid": meta["bvid"], "page": max(1, meta.get("page_no") or 1)})
+    bvid = meta.get("bvid")
+    if not bvid:
+        raise VideoSummaryError("无法生成嵌入链接：缺少 bvid。")
+    query = urllib.parse.urlencode({"bvid": bvid, "page": max(1, meta.get("page_no") or 1)})
     return f"https://player.bilibili.com/player.html?{query}"
 
 
