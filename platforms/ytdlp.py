@@ -44,6 +44,7 @@ def extract(url: str) -> ContentItem:
         author=data.get("uploader") or data.get("channel"),
         owner=data.get("uploader") or data.get("channel"),
         description=data.get("description"),
+        duration=data.get("duration"),
         embed_url=data.get("embed_url") or webpage_url,
         metadata={
             "extractor": data.get("extractor"),

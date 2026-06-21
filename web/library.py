@@ -16,8 +16,29 @@ class AnalysisNotFound(LookupError):
 logger = logging.getLogger(__name__)
 
 
+PLATFORM_DOMAINS = [
+    ("bilibili", ["bilibili.com", "b23.tv"]),
+    ("douyin", ["douyin.com"]),
+    ("xiaohongshu", ["xiaohongshu.com", "xhslink.com"]),
+    ("twitter", ["twitter.com", "x.com"]),
+    ("zhihu", ["zhihu.com"]),
+    ("weixin", ["weixin.qq.com"]),
+]
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=5.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def _escape_like(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def init_db(db_path: Path) -> None:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS analyses (
                 id TEXT PRIMARY KEY,
@@ -86,18 +107,9 @@ def merge_legacy_archive_item(source: Path, target: Path) -> None:
 
 def infer_platform(source_url: str | None, stored_source: str | None = None) -> str:
     url = (source_url or "").lower()
-    if "bilibili.com" in url or "b23.tv" in url:
-        return "bilibili"
-    if "douyin.com" in url:
-        return "douyin"
-    if "xiaohongshu.com" in url or "xhslink.com" in url:
-        return "xiaohongshu"
-    if "twitter.com" in url or "x.com" in url:
-        return "twitter"
-    if "zhihu.com" in url:
-        return "zhihu"
-    if "weixin.qq.com" in url:
-        return "weixin"
+    for platform, domains in PLATFORM_DOMAINS:
+        if any(domain in url for domain in domains):
+            return platform
     if stored_source == "asr":
         return "local"
     return stored_source or "unknown"
@@ -109,7 +121,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
     summary = payload["summary"]
     archive = payload.get("archive")
 
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.execute("""
             INSERT INTO analyses (
                 id, title, owner, description, pic, duration, source_url, embed_url, source,
@@ -160,7 +172,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
 
 
 def update_archive(entry_id: str, archive_data: dict[str, Any], db_path: Path) -> None:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.execute(
             "UPDATE analyses SET archive_json = ? WHERE id = ?",
             (json.dumps(archive_data, ensure_ascii=False), entry_id),
@@ -187,7 +199,7 @@ def update_archive(entry_id: str, archive_data: dict[str, Any], db_path: Path) -
 
 
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM analyses WHERE id = ?", (id,)).fetchone()
         if not row:
@@ -196,7 +208,7 @@ def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
 
 
 def update_analysis_summary(id: str, summary: dict[str, Any], db_path: Path) -> None:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.execute(
             "UPDATE analyses SET summary = ? WHERE id = ?",
             (json.dumps(summary, ensure_ascii=False), id),
@@ -211,7 +223,7 @@ def list_analyses(
     limit: int = 24,
     offset: int = 0,
 ) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         query = """
             SELECT id, title, owner, description, pic, duration, source_url, embed_url,
@@ -222,24 +234,23 @@ def list_analyses(
         params: list[Any] = []
 
         if q:
-            conditions.append("(title LIKE ? OR owner LIKE ? OR description LIKE ? OR plain_text LIKE ?)")
-            like_q = f"%{q}%"
+            conditions.append(
+                "(title LIKE ? ESCAPE '\\' OR owner LIKE ? ESCAPE '\\' "
+                "OR description LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\')"
+            )
+            like_q = f"%{_escape_like(q)}%"
             params.extend([like_q, like_q, like_q, like_q])
 
         if source:
-            if source.lower() == "bilibili":
-                conditions.append("(platform = 'bilibili' OR source_url LIKE '%bilibili.com%' OR source_url LIKE '%b23.tv%')")
-            elif source.lower() == "douyin":
-                conditions.append("(platform = 'douyin' OR source_url LIKE '%douyin.com%')")
-            elif source.lower() == "xiaohongshu":
-                conditions.append("(platform = 'xiaohongshu' OR source_url LIKE '%xiaohongshu.com%' OR source_url LIKE '%xhslink.com%')")
-            elif source.lower() == "twitter":
-                conditions.append("(platform = 'twitter' OR source_url LIKE '%twitter.com%' OR source_url LIKE '%x.com%')")
-            elif source.lower() == "zhihu":
-                conditions.append("(platform = 'zhihu' OR source_url LIKE '%zhihu.com%')")
-            elif source.lower() == "weixin":
-                conditions.append("(platform = 'weixin' OR source_url LIKE '%weixin.qq.com%')")
-            elif source.lower() == "asr":
+            source_lower = source.lower()
+            platform_map = {platform: domains for platform, domains in PLATFORM_DOMAINS}
+            if source_lower in platform_map:
+                domains = platform_map[source_lower]
+                like_clauses = " OR ".join("source_url LIKE ?" for _ in domains)
+                conditions.append(f"(platform = ? OR {like_clauses})")
+                params.append(source_lower)
+                params.extend([f"%{domain}%" for domain in domains])
+            elif source_lower == "asr":
                 conditions.append("source = 'asr'")
             else:
                 conditions.append("(platform = ? OR source = ?)")
@@ -295,7 +306,7 @@ def delete_analyses(ids: list[str], db_path: Path, archive_dir: Path) -> dict[st
 
     total_deleted = 0
     chunk_size = 500
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         for i in range(0, len(ids), chunk_size):
             chunk = ids[i : i + chunk_size]
             placeholders = ",".join(["?"] * len(chunk))
@@ -316,20 +327,20 @@ def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
                 except Exception as e:
                     logger.exception("Failed to clear archive %s", item)
 
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         cursor = conn.execute("DELETE FROM analyses")
         return {"status": "ok", "deleted": cursor.rowcount}
 
 
 def delete_analysis(id: str, db_path: Path) -> None:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         cursor = conn.execute("DELETE FROM analyses WHERE id = ?", (id,))
         if cursor.rowcount == 0:
             raise AnalysisNotFound(id)
 
 
 def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
+    with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM analyses WHERE id = ?", (id,)).fetchone()
         if not row:

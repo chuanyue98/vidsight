@@ -145,7 +145,8 @@ async def index() -> FileResponse:
 
 @app.get("/api/config")
 async def get_config() -> dict[str, str]:
-    return {"env_api_key": os.getenv("DeepSeek-API_KEY", "")}
+    key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY", "")
+    return {"env_api_key": key}
 
 
 @app.post("/api/analyses/{id}/resummarize")
@@ -306,7 +307,7 @@ async def export_markdown(id: str):
         raise HTTPException(status_code=404, detail="未找到记录")
     content = to_markdown(data)
     # 提取合法的文件名
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', data['video']['title'][:30])
+    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
     filename = f"{safe_title}.md"
     encoded_filename = urllib.parse.quote(filename)
     return StreamingResponse(
@@ -322,7 +323,7 @@ async def export_srt(id: str):
     if not data or not data.get("transcript"):
         raise HTTPException(status_code=404, detail="未找到字幕记录")
     content = to_srt(data["transcript"].get("lines") or [])
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', data['video']['title'][:30])
+    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
     filename = f"{safe_title}.srt"
     encoded_filename = urllib.parse.quote(filename)
     return StreamingResponse(

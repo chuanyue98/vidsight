@@ -158,7 +158,7 @@ def summarize_with_llm(
         kind_label = "图文内容"
         merged_prompt = f"""请为以下图文内容生成结构化总结。
 标题：{info.title}
-作者：{info.author or info.owner}
+作者：{info.author or info.owner or "未知"}
 描述：{info.description or "无"}
 
 正文内容：
@@ -186,7 +186,7 @@ def summarize_with_llm(
         kind_label = "视频"
         merged_prompt = f"""请为以下视频内容生成结构化总结。
 视频标题：{info.title}
-作者：{info.author or info.owner}
+作者：{info.author or info.owner or "未知"}
 描述：{info.description or "无"}
 
 转写内容：
