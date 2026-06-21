@@ -1,9 +1,9 @@
 import pytest
 import importlib
+from platforms.bilibili import parse_bilibili_url
 from core.main import (
     archive_content,
     normalize_url,
-    parse_bilibili_url,
     is_douyin_url,
     format_time,
     clean_text,
