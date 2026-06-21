@@ -4,7 +4,6 @@ import html
 import json
 import re
 import urllib.parse
-import urllib.request
 
 from .base import ContentItem, content_info_from_video
 from core import (
