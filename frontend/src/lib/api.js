@@ -99,6 +99,26 @@ export const listAnalyses = (params = {}) => {
 
 export const getAnalysisDetail = (id) => fetchJson(`/api/analyses/${id}`);
 
+export const askQuestion = (id, question, history = []) => {
+  const config = getAnalysisConfig();
+  return fetchJson(
+    `/api/analyses/${id}/ask`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question,
+        history,
+        api_base: config.api_base,
+        api_key: config.api_key,
+        model: config.model,
+        temperature: config.temperature,
+      }),
+    },
+    "问答失败",
+  );
+};
+
 export const deleteAnalyses = (ids) =>
   fetchJson(
     "/api/analyses",

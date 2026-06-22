@@ -44,5 +44,26 @@ class AnalyzeRequest(BaseModel):
         )
 
 
+class AskRequest(BaseModel):
+    """A question about a single stored record (single-record context QA)."""
+
+    question: str
+    history: list[dict[str, str]] = []
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    temperature: float = 0.3
+    max_tokens: int = 2048
+    max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
+    request_timeout: float = 60.0
+
+    def effective_api_key(self) -> str:
+        return (
+            self.api_key.strip()
+            or os.getenv("DEEPSEEK_API_KEY")
+            or os.getenv("DeepSeek-API_KEY", "")
+        )
+
+
 class DeleteRequest(BaseModel):
     ids: list[str]

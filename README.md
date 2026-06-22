@@ -8,8 +8,10 @@ Vidsight 是一个本地运行的多平台内容获取、转写和总结工具�
 - 支持本地音视频上传，通过 `faster-whisper` 做本地 ASR 转写。
 - 支持图文内容，按原文顺序保留标题、段落和图片块。
 - 支持结构化总结、关键词、章节/目录、原文细读，以及字幕（SRT/VTT）、纯文本和 Markdown 导出。
+- 支持基于当前记录的智能问答，依据转写/正文内容回答提问。
+- 原文细读支持逐句点击跳转播放器，并随播放进度高亮当前句。
 - 支持本地归档，把视频、图片、弹幕等原始资源保存到本机。
-- 提供内容库、全局搜索、批量删除和记录详情回看。
+- 提供内容库、全局搜索（FTS5 相关度排序）、批量删除和记录详情回看。
 
 ## 快速开始
 
@@ -121,6 +123,37 @@ Web 设置页可以配置 LLM API Base、API Key、模型、ASR 模型、ASR 语
 - 后端把归档目录挂载为 `/static/archives/...`。
 - 如果设置了 `VIDSIGHT_ARCHIVE_DIR`，服务启动时会使用新的归档目录。
 
+## Docker
+
+一键容器化部署，无需在本机安装 `ffmpeg`、`uv`、Python 或 Node：
+
+```bash
+docker compose up --build
+```
+
+构建完成后访问：
+
+```text
+http://127.0.0.1:8000
+```
+
+镜像基于 `python:3.12-slim`，内置 `ffmpeg`，通过 `uv sync --frozen` 安装锁定依赖，并直接使用已提交的前端产物 `web/static/`。容器内服务等价于 `./serve`，监听 `0.0.0.0:8000`。
+
+数据持久化：
+
+- `docker-compose.yml` 使用命名卷 `vidsight-data` 挂载到容器内 `/app/data`。
+- SQLite 内容库保存为 `/app/data/library.db`（`VIDSIGHT_DB_PATH`）。
+- 本地归档保存到 `/app/data/archives`（`VIDSIGHT_ARCHIVE_DIR`）。
+- 重启或重建容器（`docker compose up --build`）不会丢失内容库和归档。
+
+`faster-whisper` 的 ASR 模型在首次转写时按需下载到容器内。可通过环境变量覆盖默认配置，例如：
+
+```bash
+VIDSIGHT_LOG_LEVEL=DEBUG VIDSIGHT_ASR_COMPUTE_TYPE=int8 docker compose up --build
+```
+
+支持的环境变量见上文「配置」一节（`VIDSIGHT_LOG_LEVEL`、`VIDSIGHT_ASR_DEVICE`、`VIDSIGHT_ASR_COMPUTE_TYPE` 等）。
+
 ## 测试和构建
 
 运行 Python 测试：
@@ -156,7 +189,6 @@ CI 会运行：
 
 ## Roadmap
 
-- 视频问答：基于当前记录上下文做 RAG 问答。
 - 多语言翻译：外语内容转写后生成中文摘要。
-- 离线模型：集成 Ollama 等本地 LLM。
-- Docker：提供一键容器化部署。
+- ~~视频问答：基于当前记录上下文做问答。~~（已完成，工作台「智能问答」抽屉）
+- ~~Docker：提供一键容器化部署。~~（已完成，见上文 [Docker](#docker)）

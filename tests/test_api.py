@@ -181,6 +181,46 @@ async def test_library_items_include_display_metadata(client):
 
 
 @pytest.mark.anyio
+async def test_ask_question(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, owner, source, plain_text, lines_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "BVask",
+            "Ask Test",
+            "Tester",
+            "bilibili",
+            "the sky is blue because of rayleigh scattering",
+            json.dumps([]),
+            json.dumps({"title": "Summary"}),
+        ))
+
+    with patch("web.app.answer_question", return_value="因为瑞利散射。") as mock_ask:
+        resp = await client.post(
+            "/api/analyses/BVask/ask",
+            json={"question": "天空为什么是蓝色的？", "api_key": "test-key"},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["answer"] == "因为瑞利散射。"
+    assert mock_ask.called
+
+    # Empty question is rejected.
+    bad = await client.post("/api/analyses/BVask/ask", json={"question": "  ", "api_key": "test-key"})
+    assert bad.status_code == 400
+
+    # Missing API key is rejected before any model call (force env keys empty
+    # so the server-side fallback doesn't satisfy effective_api_key()).
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        no_key = await client.post("/api/analyses/BVask/ask", json={"question": "hi"})
+    assert no_key.status_code == 400
+
+    # Unknown record returns 404.
+    missing = await client.post("/api/analyses/nope/ask", json={"question": "hi", "api_key": "k"})
+    assert missing.status_code == 404
+
+
+@pytest.mark.anyio
 async def test_export_text_and_vtt(client):
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""

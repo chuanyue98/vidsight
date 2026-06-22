@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from platforms.base import ContentInfo
 from core import (
     SubtitleLine,
+    VideoSummaryError,
     transcript_lines_to_text,
 )
 from core.export import to_markdown, to_srt, to_text, to_vtt
@@ -34,6 +35,7 @@ from platforms import resolve_content
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.schemas import (
     AnalyzeRequest,
+    AskRequest,
     DeleteRequest,
     DEFAULT_API_BASE,
     DEFAULT_ASR_LANGUAGE,
@@ -56,7 +58,7 @@ from web.library import (
     update_analysis_summary as repo_update_analysis_summary,
     update_archive as repo_update_archive,
 )
-from web.summarization import summarize_locally, summarize_with_llm
+from web.summarization import answer_question, summarize_locally, summarize_with_llm
 
 
 logging.basicConfig(
@@ -192,6 +194,32 @@ async def resummarize(
         DB_PATH,
     )
     return {"status": "ok", "summary": summary}
+
+
+@app.post("/api/analyses/{id}/ask")
+async def ask_question(id: str, request: AskRequest):
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="问题不能为空")
+    if not request.effective_api_key():
+        raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
+    try:
+        data = await run_in_threadpool(load_analysis_detail, id)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+
+    context = (data.get("transcript") or {}).get("plain_text") or ""
+    if not context.strip():
+        raise HTTPException(status_code=400, detail="该记录没有可用于问答的文本内容")
+    title = (data.get("video") or {}).get("title") or ""
+
+    try:
+        answer = await run_in_threadpool(
+            answer_question, title, context, question, request.history, request
+        )
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"answer": answer}
 
 
 @app.post("/api/analyze")

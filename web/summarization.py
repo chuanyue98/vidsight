@@ -245,6 +245,47 @@ def summarize_with_llm(
         }
 
 
+def answer_question(
+    title: str,
+    transcript_text: str,
+    question: str,
+    history: list[dict[str, str]],
+    config: Any,
+) -> str:
+    """Answer a question grounded ONLY in a single record's transcript/body.
+
+    `config` must expose api_base/model/temperature/max_tokens/request_timeout,
+    `effective_api_key()` and `max_input_chars` (see web.schemas.AskRequest).
+    """
+    context = (transcript_text or "")[: config.max_input_chars]
+    system = (
+        "你是一个严谨的内容问答助手。只能依据用户提供的内容回答问题；"
+        "如果内容中没有相关信息，请明确说明无法从内容中找到答案，不要编造。"
+        "回答使用简洁的中文。"
+    )
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"以下是《{title or '该内容'}》的转写/正文内容：\n\n{context}"},
+    ]
+    # Carry a short conversation tail so follow-up questions keep context.
+    for turn in (history or [])[-6:]:
+        role = turn.get("role")
+        content = turn.get("content")
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": question})
+
+    return openai_chat_completion(
+        api_base=config.api_base,
+        api_key=config.effective_api_key(),
+        model=config.model,
+        messages=messages,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+        timeout=config.request_timeout,
+    )
+
+
 def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
     local = summarize(lines, 8, video_duration=info.duration)
     if is_document(info):

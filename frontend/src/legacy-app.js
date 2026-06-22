@@ -1,4 +1,5 @@
 import {
+    askQuestion,
     clearAllAnalyses,
     createAnalyzePayload,
     deleteAnalyses,
@@ -29,11 +30,14 @@ let libraryTotal = 0;
 let procStartTime = 0;
 let procInterval = null;
 let readingParagraphs = []; // Cached references for performance
+let readingLines = []; // Per-line {el, start} for fine-grained seek/highlight
 let autoScrollEnabled = true;
 let isBatchMode = false;
 let selectedIds = new Set();
 let currentVideoId = null;
 let procAbortController = null;
+let chatHistory = []; // {role, content} turns for the current record's QA
+let chatBusy = false;
 let lastParseAction = null;
 let procRunId = 0;
 
@@ -532,6 +536,7 @@ function renderReadingMode(transcript) {
 
     container.innerHTML = "";
     readingParagraphs = [];
+    readingLines = [];
 
     // Documents carry ordered blocks (text/heading/image) — render them in place
     // so images stay next to the text they belong with.
@@ -591,15 +596,28 @@ function renderReadingMode(transcript) {
         const startTime = para[0].start;
         const ts = formatDuration(Math.floor(startTime));
         
+        // Each line becomes its own clickable span so the user can jump to any
+        // sentence (finer than the paragraph anchor) and the currently-playing
+        // line can be highlighted as playback advances.
+        const lineHtml = para.map((l, idx) => {
+            const start = typeof l.start === "number" ? l.start : 0;
+            return `<span class="rline" data-start="${start}" title="跳转到 ${formatDuration(Math.floor(start))}">${escapeHtml(l.text)}</span>`;
+        }).join(" ");
+
         div.innerHTML = `
             <div class="time-anchor" data-time="${startTime}">
                 <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
                 ${ts}
             </div>
-            <div class="content">${para.map(l => escapeHtml(l.text)).join(" ")}</div>
+            <div class="content">${lineHtml}</div>
         `;
-        
+
         div.querySelector(".time-anchor").onclick = () => seekTo(startTime);
+        div.querySelectorAll(".rline").forEach((span, idx) => {
+            const start = para[idx] && typeof para[idx].start === "number" ? para[idx].start : startTime;
+            span.onclick = () => seekTo(start);
+            readingLines.push({ el: span, start });
+        });
         container.appendChild(div);
 
         readingParagraphs.push({
@@ -689,6 +707,7 @@ function renderWorkbench(data, procTime = "0.0") {
   }
   
   currentVideoId = video.bvid || video.id;
+  resetChat(); // QA is scoped to the open record; clear prior conversation.
 
   // Documents (articles/notes) have no player or timeline — hide media chrome.
   const docMode = isDocument(video);
@@ -941,19 +960,85 @@ function updateProgress(currentTime) {
     if (activeParaObj && !activeParaObj.el.classList.contains("active")) {
         readingParagraphs.forEach(p => p.el.classList.remove("active"));
         activeParaObj.el.classList.add("active");
-        
+
         if (autoScrollEnabled) {
             const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
             const activeTab = Array.from(tabs).find(t => t.classList.contains("active"));
             const currentTabId = activeTab ? activeTab.getAttribute("data-tab") : '';
-            
+
             if (currentTabId === 'reading' || currentTabId === 'subs') {
                 activeParaObj.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
         }
     }
+
+    // Highlight the exact line currently being spoken (finer than the paragraph).
+    let activeLine = null;
+    for (let i = 0; i < readingLines.length; i++) {
+        if (currentTime >= readingLines[i].start) activeLine = readingLines[i];
+        else break;
+    }
+    if (activeLine && !activeLine.el.classList.contains("line-active")) {
+        readingLines.forEach(l => l.el.classList.remove("line-active"));
+        activeLine.el.classList.add("line-active");
+    }
 }
 
+
+// --- Record QA (single-record context chat) ---
+function resetChat() {
+    chatHistory = [];
+    const box = $("chat-messages");
+    if (box) {
+        box.innerHTML = `<div class="msg"><div class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div><div class="bubble"><div class="who">VIDSIGHT · 刚刚</div><div class="txt">嗨！关于这条记录，你想深入了解什么？</div></div></div>`;
+    }
+}
+
+function appendChatBubble(role, html) {
+    const box = $("chat-messages");
+    if (!box) return null;
+    const msg = document.createElement("div");
+    if (role === "user") {
+        msg.className = "msg user";
+        msg.innerHTML = `<div class="bubble"><div class="who">你</div><div class="txt">${html}</div></div>`;
+    } else {
+        msg.className = "msg";
+        msg.innerHTML = `<div class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div><div class="bubble"><div class="who">VIDSIGHT</div><div class="txt">${html}</div></div>`;
+    }
+    box.appendChild(msg);
+    box.scrollTop = box.scrollHeight;
+    return msg;
+}
+
+async function sendChatMessage() {
+    if (chatBusy) return;
+    const input = $("chat-input");
+    const question = (input?.value || "").trim();
+    if (!question) return;
+    if (!currentVideoId) {
+        appendChatBubble("assistant", "请先打开一条记录再开始提问。");
+        return;
+    }
+
+    chatBusy = true;
+    input.value = "";
+    appendChatBubble("user", escapeHtml(question));
+    const pending = appendChatBubble("assistant", '<span style="color:var(--fg-muted);">思考中…</span>');
+
+    try {
+        const { answer } = await askQuestion(currentVideoId, question, chatHistory);
+        const text = (answer || "").trim() || "(模型未返回内容)";
+        if (pending) pending.querySelector(".txt").innerHTML = escapeHtml(text).replace(/\n/g, "<br>");
+        chatHistory.push({ role: "user", content: question });
+        chatHistory.push({ role: "assistant", content: text });
+    } catch (err) {
+        reportError("[Chat] ask failed", err);
+        if (pending) pending.querySelector(".txt").innerHTML = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;
+    } finally {
+        chatBusy = false;
+        input?.focus();
+    }
+}
 
 async function viewDetail(id) {
     try {
@@ -1168,6 +1253,14 @@ function initApp() {
       if (lastParseAction) lastParseAction();
   };
   if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
+  if ($("btn-chat-send")) $("btn-chat-send").onclick = sendChatMessage;
+  if ($("chat-input")) $("chat-input").onkeydown = (e) => {
+      // Enter sends; Shift+Enter inserts a newline.
+      if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          sendChatMessage();
+      }
+  };
 
   // Library Actions
   if ($("lib-search-input")) $("lib-search-input").oninput = debounce(loadLibraryFull, 300);
