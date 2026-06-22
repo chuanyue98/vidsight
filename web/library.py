@@ -86,6 +86,100 @@ def init_db(db_path: Path) -> None:
             except sqlite3.OperationalError:
                 pass
 
+        _init_fts(conn)
+
+
+# Columns mirrored into the FTS index (in column order). `summary` is included
+# (raw JSON text) so summary keywords/overview are also searchable.
+_FTS_COLUMNS = ("title", "owner", "description", "plain_text", "summary")
+
+
+def _init_fts(conn: sqlite3.Connection) -> None:
+    """Create the FTS5 search index, triggers, and backfill existing rows.
+
+    Uses an external-content FTS5 table keyed by the implicit rowid of
+    `analyses` (the `id` primary key is TEXT, so we rely on the integer
+    rowid for the content linkage). All statements are guarded so that an
+    environment lacking the FTS5 module degrades gracefully to LIKE search.
+    """
+    cols = ", ".join(_FTS_COLUMNS)
+    fts_existed = bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='analyses_fts'"
+        ).fetchone()
+    )
+    try:
+        conn.execute(
+            f"""
+            CREATE VIRTUAL TABLE IF NOT EXISTS analyses_fts USING fts5(
+                {cols},
+                content='analyses',
+                content_rowid='rowid',
+                tokenize='trigram'
+            )
+            """
+        )
+    except sqlite3.OperationalError:
+        # FTS5 / trigram unavailable: skip index entirely; search falls back
+        # to LIKE for all queries.
+        return
+
+    new_cols = ", ".join(f"new.{c}" for c in _FTS_COLUMNS)
+    old_cols = ", ".join(f"old.{c}" for c in _FTS_COLUMNS)
+    try:
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS analyses_fts_ai AFTER INSERT ON analyses BEGIN
+                INSERT INTO analyses_fts(rowid, {cols}) VALUES (new.rowid, {new_cols});
+            END
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS analyses_fts_ad AFTER DELETE ON analyses BEGIN
+                INSERT INTO analyses_fts(analyses_fts, rowid, {cols})
+                VALUES ('delete', old.rowid, {old_cols});
+            END
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS analyses_fts_au AFTER UPDATE ON analyses BEGIN
+                INSERT INTO analyses_fts(analyses_fts, rowid, {cols})
+                VALUES ('delete', old.rowid, {old_cols});
+                INSERT INTO analyses_fts(rowid, {cols}) VALUES (new.rowid, {new_cols});
+            END
+            """
+        )
+    except sqlite3.OperationalError:
+        return
+
+    # Backfill: the FTS index was just created this run (so it holds no entries
+    # yet) but `analyses` already has rows -> rebuild so existing databases
+    # upgrade in place. (count(*) on an external-content FTS proxies the content
+    # table, so we key off whether the virtual table pre-existed instead.)
+    if fts_existed:
+        return
+    try:
+        src_count = conn.execute("SELECT count(*) FROM analyses").fetchone()[0]
+        if src_count > 0:
+            conn.execute(
+                "INSERT INTO analyses_fts(analyses_fts) VALUES ('rebuild')"
+            )
+    except sqlite3.OperationalError:
+        pass
+
+
+def _fts_match_query(q: str) -> str:
+    """Turn arbitrary user input into a safe FTS5 MATCH string.
+
+    The whole input is wrapped as a single quoted phrase so that spaces,
+    punctuation, and FTS operators (e.g. `:`, `"`, `*`, `AND`) are treated
+    literally and can never raise an fts5 syntax error. Embedded double
+    quotes are escaped by doubling per the FTS5 string-literal rules.
+    """
+    return '"' + q.replace('"', '""') + '"'
+
 
 def prepare_archive_dir(archive_dir: Path, legacy_archive_dir: Path) -> None:
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -235,11 +329,21 @@ def list_analyses(
 ) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        query = """
-            SELECT id, title, owner, description, pic, duration, source_url, embed_url,
-                   source, platform, media_url, images_json, summary, content_type, created_at
-            FROM analyses
-        """
+
+        q_stripped = q.strip() if q else ""
+        # Use FTS5 relevance ranking only for queries the trigram tokenizer can
+        # actually match (>= 3 chars). Shorter queries (e.g. 2-char CJK) fall
+        # through to the LIKE path so they keep matching.
+        use_fts = len(q_stripped) >= 3
+        if use_fts:
+            result = _list_analyses_fts(
+                conn, q_stripped, source, date_range, limit, offset
+            )
+            if result is not None:
+                return result
+            # FTS unavailable or errored: fall back to LIKE below.
+
+        query = f"SELECT {', '.join(_LIST_SELECT_COLS)} FROM analyses"
         conditions = []
         params: list[Any] = []
 
@@ -251,30 +355,14 @@ def list_analyses(
             like_q = f"%{_escape_like(q)}%"
             params.extend([like_q, like_q, like_q, like_q])
 
-        if source:
-            source_lower = source.lower()
-            platform_map = {platform: domains for platform, domains in PLATFORM_DOMAINS}
-            if source_lower in platform_map:
-                domains = platform_map[source_lower]
-                like_clauses = " OR ".join("source_url LIKE ?" for _ in domains)
-                conditions.append(f"(platform = ? OR {like_clauses})")
-                params.append(source_lower)
-                params.extend([f"%{domain}%" for domain in domains])
-            elif source_lower == "asr":
-                conditions.append("source = 'asr'")
-            else:
-                conditions.append("(platform = ? OR source = ?)")
-                params.extend([source, source])
+        sf_clause, sf_params = _source_filter("analyses", source)
+        if sf_clause:
+            conditions.append(sf_clause)
+            params.extend(sf_params)
 
-        if date_range:
-            if date_range == "today":
-                conditions.append("created_at >= date('now')")
-            elif date_range == "3days":
-                conditions.append("created_at >= date('now', '-3 days')")
-            elif date_range == "7days":
-                conditions.append("created_at >= date('now', '-7 days')")
-            elif date_range == "30days":
-                conditions.append("created_at >= date('now', '-30 days')")
+        dr_clause = _date_range_filter("analyses", date_range)
+        if dr_clause:
+            conditions.append(dr_clause)
 
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
@@ -284,30 +372,119 @@ def list_analyses(
         params.extend([limit, offset])
 
         rows = conn.execute(query, params).fetchall()
-        results = []
-        for r in rows:
-            summary_data = _loads_json(r["summary"], {})
-            images_data = _loads_json(r["images_json"], [])
-            platform = r["platform"] or infer_platform(r["source_url"], r["source"])
-            results.append({
-                "id": r["id"],
-                "title": r["title"],
-                "owner": r["owner"],
-                "description": r["description"],
-                "pic": r["pic"],
-                "duration": r["duration"],
-                "source_url": r["source_url"],
-                "embed_url": r["embed_url"],
-                "source": r["source"],
-                "platform": platform,
-                "media_url": r["media_url"],
-                "images": images_data,
-                "content_type": r["content_type"] or "video",
-                "created_at": r["created_at"],
-                "keywords": summary_data.get("keywords") or [],
-            })
+        results = [_row_to_item(r) for r in rows]
 
         return {"total": total, "items": results}
+
+
+# Columns selected for the library item shape; shared by the LIKE and FTS paths.
+_LIST_SELECT_COLS = (
+    "id", "title", "owner", "description", "pic", "duration", "source_url",
+    "embed_url", "source", "platform", "media_url", "images_json", "summary",
+    "content_type", "created_at",
+)
+
+
+def _source_filter(alias: str, source: str) -> tuple[str, list[Any]]:
+    """Build the `source`/`platform` filter clause and its params.
+
+    `alias` is the SQL table/alias the columns are qualified against so the
+    same logic works whether selecting from `analyses` directly or joined
+    against the FTS table.
+    """
+    if not source:
+        return "", []
+    source_lower = source.lower()
+    platform_map = {platform: domains for platform, domains in PLATFORM_DOMAINS}
+    if source_lower in platform_map:
+        domains = platform_map[source_lower]
+        like_clauses = " OR ".join(f"{alias}.source_url LIKE ?" for _ in domains)
+        params: list[Any] = [source_lower]
+        params.extend([f"%{domain}%" for domain in domains])
+        return f"({alias}.platform = ? OR {like_clauses})", params
+    if source_lower == "asr":
+        return f"{alias}.source = 'asr'", []
+    return f"({alias}.platform = ? OR {alias}.source = ?)", [source, source]
+
+
+def _date_range_filter(alias: str, date_range: str) -> str:
+    mapping = {
+        "today": "date('now')",
+        "3days": "date('now', '-3 days')",
+        "7days": "date('now', '-7 days')",
+        "30days": "date('now', '-30 days')",
+    }
+    expr = mapping.get(date_range)
+    if not expr:
+        return ""
+    return f"{alias}.created_at >= {expr}"
+
+
+def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
+    summary_data = _loads_json(r["summary"], {})
+    images_data = _loads_json(r["images_json"], [])
+    platform = r["platform"] or infer_platform(r["source_url"], r["source"])
+    return {
+        "id": r["id"],
+        "title": r["title"],
+        "owner": r["owner"],
+        "description": r["description"],
+        "pic": r["pic"],
+        "duration": r["duration"],
+        "source_url": r["source_url"],
+        "embed_url": r["embed_url"],
+        "source": r["source"],
+        "platform": platform,
+        "media_url": r["media_url"],
+        "images": images_data,
+        "content_type": r["content_type"] or "video",
+        "created_at": r["created_at"],
+        "keywords": summary_data.get("keywords") or [],
+    }
+
+
+def _list_analyses_fts(
+    conn: sqlite3.Connection,
+    q: str,
+    source: str,
+    date_range: str,
+    limit: int,
+    offset: int,
+) -> dict[str, Any] | None:
+    """Relevance-ranked search via FTS5 + bm25().
+
+    Returns the same `{"total", "items"}` shape as the LIKE path, ordered by
+    bm25 relevance (best first). Returns ``None`` to signal the caller should
+    fall back to the LIKE path (e.g. the FTS table/module is unavailable or the
+    MATCH query raised an fts5 error despite quoting).
+    """
+    conditions = ["analyses_fts MATCH ?"]
+    params: list[Any] = [_fts_match_query(q)]
+
+    sf_clause, sf_params = _source_filter("a", source)
+    if sf_clause:
+        conditions.append(sf_clause)
+        params.extend(sf_params)
+
+    dr_clause = _date_range_filter("a", date_range)
+    if dr_clause:
+        conditions.append(dr_clause)
+
+    where = " WHERE " + " AND ".join(conditions)
+    base = "FROM analyses_fts JOIN analyses a ON a.rowid = analyses_fts.rowid" + where
+
+    try:
+        total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
+        select_cols = ", ".join(f"a.{c}" for c in _LIST_SELECT_COLS)
+        rows = conn.execute(
+            f"SELECT {select_cols} "
+            f"{base} ORDER BY bm25(analyses_fts), a.created_at DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return None
+
+    return {"total": total, "items": [_row_to_item(r) for r in rows]}
 
 
 def delete_analyses(ids: list[str], db_path: Path, archive_dir: Path) -> dict[str, Any]:
