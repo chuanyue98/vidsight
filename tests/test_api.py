@@ -181,6 +181,36 @@ async def test_library_items_include_display_metadata(client):
 
 
 @pytest.mark.anyio
+async def test_export_text_and_vtt(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, owner, source_url, source, plain_text, lines_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "BVexport",
+            "Export Test",
+            "Tester",
+            "https://www.bilibili.com/video/BVexport",
+            "bilibili",
+            "first line\nsecond line",
+            json.dumps([{"start": 1.5, "end": 4.2, "text": "first line"}]),
+            json.dumps({"title": "Summary"}),
+        ))
+
+    text_resp = await client.get("/api/analyses/BVexport/export/text")
+    assert text_resp.status_code == 200
+    assert text_resp.headers["content-type"].startswith("text/plain")
+    body = text_resp.content.decode("utf-8")
+    assert body.startswith("Export Test")
+    assert "first line\nsecond line" in body
+
+    vtt_resp = await client.get("/api/analyses/BVexport/export/vtt")
+    assert vtt_resp.status_code == 200
+    assert vtt_resp.headers["content-type"].startswith("text/vtt")
+    assert vtt_resp.content.decode("utf-8").startswith("WEBVTT")
+
+
+@pytest.mark.anyio
 async def test_detail_infers_platform_for_legacy_record(client):
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""

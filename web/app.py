@@ -29,7 +29,7 @@ from core import (
     SubtitleLine,
     transcript_lines_to_text,
 )
-from core.export import to_markdown, to_srt
+from core.export import to_markdown, to_srt, to_text, to_vtt
 from platforms import resolve_content
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.schemas import (
@@ -303,21 +303,24 @@ async def delete_analysis(id: str) -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _export_response(content: str, title: str | None, ext: str, media_type: str) -> StreamingResponse:
+    safe_title = re.sub(r'[^a-zA-Z0-9_一-龥-]', '_', (title or 'export')[:30])
+    filename = f"{safe_title}.{ext}"
+    encoded_filename = urllib.parse.quote(filename)
+    return StreamingResponse(
+        iter([content.encode("utf-8")]),
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
+    )
+
+
 @app.get("/api/analyses/{id}/export/markdown")
 async def export_markdown(id: str):
     data = await run_in_threadpool(load_analysis_detail, id)
     if not data:
         raise HTTPException(status_code=404, detail="未找到记录")
     content = to_markdown(data)
-    # 提取合法的文件名
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
-    filename = f"{safe_title}.md"
-    encoded_filename = urllib.parse.quote(filename)
-    return StreamingResponse(
-        iter([content.encode("utf-8")]),
-        media_type="text/markdown",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"}
-    )
+    return _export_response(content, data["video"].get("title"), "md", "text/markdown")
 
 
 @app.get("/api/analyses/{id}/export/srt")
@@ -326,14 +329,25 @@ async def export_srt(id: str):
     if not data or not data.get("transcript"):
         raise HTTPException(status_code=404, detail="未找到字幕记录")
     content = to_srt(data["transcript"].get("lines") or [])
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
-    filename = f"{safe_title}.srt"
-    encoded_filename = urllib.parse.quote(filename)
-    return StreamingResponse(
-        iter([content.encode("utf-8")]),
-        media_type="text/plain",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"}
-    )
+    return _export_response(content, data["video"].get("title"), "srt", "text/plain")
+
+
+@app.get("/api/analyses/{id}/export/vtt")
+async def export_vtt(id: str):
+    data = await run_in_threadpool(load_analysis_detail, id)
+    if not data or not data.get("transcript"):
+        raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u5b57\u5e55\u8bb0\u5f55")
+    content = to_vtt(data["transcript"].get("lines") or [])
+    return _export_response(content, data["video"].get("title"), "vtt", "text/vtt")
+
+
+@app.get("/api/analyses/{id}/export/text")
+async def export_text(id: str):
+    data = await run_in_threadpool(load_analysis_detail, id)
+    if not data or not data.get("transcript"):
+        raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u8bb0\u5f55")
+    content = to_text(data)
+    return _export_response(content, data["video"].get("title"), "txt", "text/plain")
 
 
 app.mount("/static/archives", StaticFiles(directory=ARCHIVE_DIR, check_dir=False), name="archives")

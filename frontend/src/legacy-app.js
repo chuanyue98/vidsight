@@ -1027,6 +1027,9 @@ function renderLibraryGrid(items) {
                     <button class="lib-action-btn" title="导出字幕" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/srt', '_blank')">
                         <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
                     </button>
+                    <button class="lib-action-btn" title="导出文本" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/text', '_blank')">
+                        <span class="material-symbols-outlined" style="font-size:16px;">article</span>
+                    </button>
                 </div>
             </div>
             <div class="rt">${escapeHtml(displayTitle(item))}</div>
@@ -1201,17 +1204,15 @@ function initApp() {
       }
   });
   
-  if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = () => {
+  const wbExport = (format) => () => {
       $("wb-more-menu")?.classList.add("hidden");
       $("btn-wb-more")?.setAttribute("aria-expanded", "false");
-      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/markdown`, '_blank');
+      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/${format}`, '_blank');
   };
-  
-  if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = () => {
-      $("wb-more-menu")?.classList.add("hidden");
-      $("btn-wb-more")?.setAttribute("aria-expanded", "false");
-      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/srt`, '_blank');
-  };
+  if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = wbExport("markdown");
+  if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = wbExport("srt");
+  if ($("btn-wb-export-vtt")) $("btn-wb-export-vtt").onclick = wbExport("vtt");
+  if ($("btn-wb-export-txt")) $("btn-wb-export-txt").onclick = wbExport("text");
 
   // Settings Modal
   if ($("btn-sidebar-settings")) $("btn-sidebar-settings").onclick = () => toggleSettings(true);

@@ -1,32 +1,61 @@
 from __future__ import annotations
 from typing import Any
-import json
-from datetime import timedelta
+
+def _format_time(seconds: float, sep: str = ",") -> str:
+    """Format a second offset as HH:MM:SS<sep>mmm (sep is ',' for SRT, '.' for VTT)."""
+    try:
+        value = float(seconds or 0)
+        total_seconds = int(value)
+        hours = total_seconds // 3600
+        minutes = (total_seconds % 3600) // 60
+        secs = total_seconds % 60
+        millis = int(round((value - total_seconds) * 1000))
+        return f"{hours:02}:{minutes:02}:{secs:02}{sep}{millis:03}"
+    except Exception:
+        return f"00:00:00{sep}000"
+
 
 def to_srt(lines: list[dict[str, Any]]) -> str:
     """Convert subtitle lines to SRT format."""
     if not lines:
         return ""
 
-    def format_time(seconds: float) -> str:
-        try:
-            td = timedelta(seconds=float(seconds or 0))
-            total_seconds = int(td.total_seconds())
-            hours = total_seconds // 3600
-            minutes = (total_seconds % 3600) // 60
-            secs = total_seconds % 60
-            millis = int((float(seconds or 0) - int(float(seconds or 0))) * 1000)
-            return f"{hours:02}:{minutes:02}:{secs:02},{millis:03}"
-        except Exception:
-            return "00:00:00,000"
-
     srt_output = []
     for i, line in enumerate(lines, 1):
-        start = format_time(line.get("start", 0))
-        end = format_time(line.get("end", 0))
+        start = _format_time(line.get("start", 0))
+        end = _format_time(line.get("end", 0))
         text = line.get("text", "").strip()
         srt_output.append(f"{i}\n{start} --> {end}\n{text}\n")
     return "\n".join(srt_output)
+
+
+def to_vtt(lines: list[dict[str, Any]]) -> str:
+    """Convert subtitle lines to WebVTT format (web-standard, for HTML5 <track>)."""
+    output = ["WEBVTT", ""]
+    for line in lines or []:
+        start = _format_time(line.get("start", 0), sep=".")
+        end = _format_time(line.get("end", 0), sep=".")
+        text = line.get("text", "").strip()
+        output.append(f"{start} --> {end}\n{text}\n")
+    return "\n".join(output)
+
+
+def to_text(data: dict[str, Any]) -> str:
+    """Export an analysis transcript/body as a plain text document."""
+    if not data:
+        return ""
+
+    video = data.get("video") or {}
+    transcript = data.get("transcript") or {}
+
+    lines = [video.get("title") or "Untitled"]
+    if video.get("owner"):
+        lines.append(f"作者：{video.get('owner')}")
+    if video.get("source_url"):
+        lines.append(f"来源：{video.get('source_url')}")
+    lines.append("")
+    lines.append((transcript.get("plain_text") or "").strip())
+    return "\n".join(lines).rstrip() + "\n"
 
 def to_markdown(data: dict[str, Any]) -> str:
     """Convert analysis data to a structured Markdown report."""
