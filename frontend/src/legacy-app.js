@@ -31,6 +31,8 @@ let procStartTime = 0;
 let procInterval = null;
 let readingParagraphs = []; // Cached references for performance
 let readingLines = []; // Per-line {el, start} for fine-grained seek/highlight
+let activeLineEl = null; // Currently highlighted transcript line element
+let lastActiveLineIndex = -1; // Cursor into readingLines for incremental scan
 let autoScrollEnabled = true;
 let isBatchMode = false;
 let selectedIds = new Set();
@@ -537,6 +539,8 @@ function renderReadingMode(transcript) {
     container.innerHTML = "";
     readingParagraphs = [];
     readingLines = [];
+    activeLineEl = null;
+    lastActiveLineIndex = -1;
 
     // Documents carry ordered blocks (text/heading/image) — render them in place
     // so images stay next to the text they belong with.
@@ -599,7 +603,7 @@ function renderReadingMode(transcript) {
         // Each line becomes its own clickable span so the user can jump to any
         // sentence (finer than the paragraph anchor) and the currently-playing
         // line can be highlighted as playback advances.
-        const lineHtml = para.map((l, idx) => {
+        const lineHtml = para.map((l) => {
             const start = typeof l.start === "number" ? l.start : 0;
             return `<span class="rline" data-start="${start}" title="跳转到 ${formatDuration(Math.floor(start))}">${escapeHtml(l.text)}</span>`;
         }).join(" ");
@@ -613,8 +617,8 @@ function renderReadingMode(transcript) {
         `;
 
         div.querySelector(".time-anchor").onclick = () => seekTo(startTime);
-        div.querySelectorAll(".rline").forEach((span, idx) => {
-            const start = para[idx] && typeof para[idx].start === "number" ? para[idx].start : startTime;
+        div.querySelectorAll(".rline").forEach((span) => {
+            const start = Number(span.dataset.start) || 0;
             span.onclick = () => seekTo(start);
             readingLines.push({ el: span, start });
         });
@@ -973,14 +977,20 @@ function updateProgress(currentTime) {
     }
 
     // Highlight the exact line currently being spoken (finer than the paragraph).
-    let activeLine = null;
-    for (let i = 0; i < readingLines.length; i++) {
-        if (currentTime >= readingLines[i].start) activeLine = readingLines[i];
-        else break;
-    }
-    if (activeLine && !activeLine.el.classList.contains("line-active")) {
-        readingLines.forEach(l => l.el.classList.remove("line-active"));
-        activeLine.el.classList.add("line-active");
+    // Scan incrementally from the last position so the per-tick cost is amortized
+    // O(1) for normal playback and bounded for seeks (forward or backward).
+    if (readingLines.length > 0) {
+        let idx = lastActiveLineIndex;
+        while (idx + 1 < readingLines.length && currentTime >= readingLines[idx + 1].start) idx++;
+        while (idx >= 0 && currentTime < readingLines[idx].start) idx--;
+        lastActiveLineIndex = idx;
+
+        const nextEl = idx >= 0 ? readingLines[idx].el : null;
+        if (nextEl !== activeLineEl) {
+            if (activeLineEl) activeLineEl.classList.remove("line-active");
+            if (nextEl) nextEl.classList.add("line-active");
+            activeLineEl = nextEl; // null when seeked before the first line: clears highlight
+        }
     }
 }
 

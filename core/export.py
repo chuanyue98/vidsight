@@ -2,14 +2,16 @@ from __future__ import annotations
 from typing import Any
 
 def _format_time(seconds: float, sep: str = ",") -> str:
-    """Format a second offset as HH:MM:SS<sep>mmm (sep is ',' for SRT, '.' for VTT)."""
+    """Format a second offset as HH:MM:SS<sep>mmm (sep is ',' for SRT, '.' for VTT).
+
+    Rounds to whole milliseconds via a single total-millisecond value so the
+    carry propagates (e.g. 59.9997s -> 00:01:00,000, never an invalid ...,1000).
+    """
     try:
-        value = float(seconds or 0)
-        total_seconds = int(value)
-        hours = total_seconds // 3600
-        minutes = (total_seconds % 3600) // 60
-        secs = total_seconds % 60
-        millis = int(round((value - total_seconds) * 1000))
+        total_ms = max(0, int(round(float(seconds or 0) * 1000)))
+        hours, rem = divmod(total_ms, 3_600_000)
+        minutes, rem = divmod(rem, 60_000)
+        secs, millis = divmod(rem, 1000)
         return f"{hours:02}:{minutes:02}:{secs:02}{sep}{millis:03}"
     except Exception:
         return f"00:00:00{sep}000"

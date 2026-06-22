@@ -347,12 +347,12 @@ def list_analyses(
         conditions = []
         params: list[Any] = []
 
-        if q:
+        if q_stripped:
             conditions.append(
                 "(title LIKE ? ESCAPE '\\' OR owner LIKE ? ESCAPE '\\' "
                 "OR description LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\')"
             )
-            like_q = f"%{_escape_like(q)}%"
+            like_q = f"%{_escape_like(q_stripped)}%"
             params.extend([like_q, like_q, like_q, like_q])
 
         sf_clause, sf_params = _source_filter("analyses", source)
@@ -473,17 +473,20 @@ def _list_analyses_fts(
     where = " WHERE " + " AND ".join(conditions)
     base = "FROM analyses_fts JOIN analyses a ON a.rowid = analyses_fts.rowid" + where
 
+    # COUNT(*) OVER() yields the full match count alongside the page in a single
+    # MATCH evaluation (window functions apply before LIMIT), avoiding a second
+    # trigram scan just to total the results.
+    select_cols = ", ".join(f"a.{c}" for c in _LIST_SELECT_COLS)
     try:
-        total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
-        select_cols = ", ".join(f"a.{c}" for c in _LIST_SELECT_COLS)
         rows = conn.execute(
-            f"SELECT {select_cols} "
+            f"SELECT {select_cols}, COUNT(*) OVER() AS _total "
             f"{base} ORDER BY bm25(analyses_fts), a.created_at DESC LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
     except sqlite3.OperationalError:
         return None
 
+    total = rows[0]["_total"] if rows else 0
     return {"total": total, "items": [_row_to_item(r) for r in rows]}
 
 

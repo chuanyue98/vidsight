@@ -2,9 +2,11 @@
 # Matches pyproject `requires-python = ">=3.10"`; uses 3.12 slim for amd64.
 FROM python:3.12-slim
 
-# ffmpeg is required at runtime for audio/video extraction and ASR.
+# ffmpeg: audio/video extraction and ASR. libgomp1: provides libgomp.so.1,
+# dynamically linked by faster-whisper's ctranslate2/onnxruntime backends
+# (absent from python:*-slim) — without it any transcribe path crashes on import.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv (the project's dependency manager) into a stable location.

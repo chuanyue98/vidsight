@@ -108,13 +108,19 @@ def openai_chat_completion(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             res = json.loads(response.read().decode("utf-8"))
-            return res["choices"][0]["message"]["content"]
     except urllib.error.HTTPError as exc:
         raise VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"模型接口请求失败: {exc.reason}") from exc
     except TimeoutError as exc:
         raise VideoSummaryError("模型接口请求超时") from exc
+
+    # A 200 response can still carry an error/usage-only body without choices;
+    # surface it as a typed error instead of letting KeyError/IndexError escape.
+    try:
+        return res["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise VideoSummaryError("模型接口返回了无法解析的响应") from exc
 
 
 def chunk_text(text: str, chunk_chars: int) -> list[str]:

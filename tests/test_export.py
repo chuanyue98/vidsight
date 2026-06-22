@@ -27,6 +27,17 @@ def test_to_vtt_empty():
     assert to_vtt([]).strip() == "WEBVTT"
 
 
+def test_timestamp_rounds_and_carries():
+    # A fraction >= 0.9995 must carry into the next second, never emit 4-digit ms.
+    srt = to_srt([{"start": 59.9997, "end": 60.4999, "text": "carry"}])
+    assert "00:01:00,000 --> 00:01:00,500" in srt
+    vtt = to_vtt([{"start": 1.9996, "end": 2.0, "text": "carry"}])
+    assert "00:00:02.000 --> 00:00:02.000" in vtt
+    # No millisecond field ever has four digits.
+    for chunk in (srt, vtt):
+        assert ",1000" not in chunk and ".1000" not in chunk
+
+
 def test_to_text():
     data = {
         "video": {
