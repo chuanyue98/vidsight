@@ -1,0 +1,26 @@
+services:
+  vidsight:
+    build: .
+    image: vidsight
+    container_name: vidsight
+    ports:
+      - "8000:8000"
+    environment:
+      # Paths live under the mounted /app/data volume so data survives restarts.
+      VIDSIGHT_DB_PATH: /app/data/library.db
+      VIDSIGHT_ARCHIVE_DIR: /app/data/archives
+      VIDSIGHT_LOG_LEVEL: ${VIDSIGHT_LOG_LEVEL:-INFO}
+      VIDSIGHT_ASR_DEVICE: ${VIDSIGHT_ASR_DEVICE:-cpu}
+      VIDSIGHT_ASR_COMPUTE_TYPE: ${VIDSIGHT_ASR_COMPUTE_TYPE:-int8}
+    # 默认不向容器传入任何 LLM API Key：使用者在设置页填自己的 Key
+    # （存于各自浏览器，随请求携带）。若部署为仅自己可访问（VPN/内网），
+    # 可取消下面的注释，让服务端 .env 里的 DEEPSEEK_API_KEY 兜底。
+    # env_file: .env
+    volumes:
+      # Persists the SQLite library (library.db) and local archives across
+      # restarts and rebuilds.
+      - vidsight-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  vidsight-data:

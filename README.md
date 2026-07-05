@@ -126,6 +126,42 @@ Web 设置页可以配置 LLM API Base、API Key、模型、ASR 模型、ASR 语
 - 后端把归档目录挂载为 `/static/archives/...`。
 - 如果设置了 `VIDSIGHT_ARCHIVE_DIR`，服务启动时会使用新的归档目录。
 
+## Docker 部署
+
+一键容器化部署，无需在服务器上安装 `ffmpeg`、`uv`、Python 或 Node：
+
+```bash
+docker compose up --build -d
+```
+
+构建完成后访问 `http://<服务器>:8000`。镜像基于 `python:3.12-slim`，内置 `ffmpeg`，通过 `uv sync --frozen` 安装锁定依赖，并直接使用已提交的前端产物 `web/static/`。
+
+### 后续更新
+
+```bash
+git pull
+docker compose up --build -d
+docker image prune -f   # 可选：清理旧镜像层
+```
+
+数据不受更新影响：SQLite 内容库和归档都在命名卷 `vidsight-data` 中（容器内 `/app/data`），重建容器不会丢失。依赖层有缓存，只有 `uv.lock` 变化时才会重装依赖。回滚就是 `git checkout <旧提交>` 再重建。
+
+### API Key 策略
+
+默认**不向容器传入任何 LLM API Key**：每个使用者在设置页填写自己的 Key，Key 保存在各自浏览器的 localStorage 中、随请求携带，服务端不落盘。`.dockerignore` 已排除 `.env` 和 `*cookies.txt`，秘密不会被打进镜像。
+
+如果部署为仅自己可访问（VPN/内网/前置认证），可以在 `docker-compose.yml` 中取消 `env_file: .env` 的注释，让服务端 Key 兜底，免去每个浏览器手动填写。
+
+### 暴露边界
+
+Vidsight 是单用户工作台，**自身没有登录和用户隔离**：能访问到端口的人可以读写整个内容库、发起分析（消耗 CPU 与配置的 Key）。不要把 8000 端口直接暴露公网，建议：
+
+- 首选 Tailscale/WireGuard 等 VPN，公网零暴露；
+- 或仅在局域网内使用（防火墙不放行）；
+- 必须走公网域名时，前置一层认证（如 Cloudflare Access、反向代理 + Basic Auth）并启用 HTTPS。
+
+`faster-whisper` 的 ASR 模型在首次转写时按需下载到容器内。可通过环境变量覆盖默认配置（`VIDSIGHT_LOG_LEVEL`、`VIDSIGHT_ASR_DEVICE`、`VIDSIGHT_ASR_COMPUTE_TYPE` 等，见上文「配置」一节）。
+
 ## 测试和构建
 
 运行 Python 测试：
@@ -163,4 +199,4 @@ CI 会运行：
 
 - 多语言翻译：外语内容转写后生成中文摘要。
 - ~~视频问答：基于当前记录上下文做问答。~~（已完成，工作台「智能问答」抽屉）
-- Docker：提供一键容器化部署。
+- ~~Docker：提供一键容器化部署。~~（已完成，见上文 [Docker 部署](#docker-部署)）
