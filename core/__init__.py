@@ -21,6 +21,7 @@ from core.textproc import (
     split_sentences,
     summarize,
     tokenize,
+    transcript_lines_to_prompt_text,
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "split_sentences",
     "summarize",
     "tokenize",
+    "transcript_lines_to_prompt_text",
     "transcript_lines_to_text",
     "transcript_lines_to_timestamped_text",
     # net

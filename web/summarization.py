@@ -13,6 +13,10 @@ from web.schemas import AnalyzeRequest, DEFAULT_API_BASE
 
 DOCUMENT_TYPES = {"article", "answer", "note", "post"}
 
+# Matches the [mm:ss] / [h:mm:ss] marks that transcript_lines_to_prompt_text
+# prefixes onto timed transcript lines.
+TIMESTAMP_MARK_RE = re.compile(r"\[\d{1,3}:\d{2}(?::\d{2})?\]")
+
 
 def normalize_api_base(api_base: str) -> str:
     value = api_base.strip().rstrip("/")
@@ -159,6 +163,8 @@ def summarize_with_llm(
 ) -> dict[str, Any]:
     full_transcript = prompt_input_text(transcript_text, config)
     additional_req = f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
+    count_text = f"{config.key_point_count} 个" if config.key_point_count > 0 else "5-10 个"
+    emoji_rule = "每条要点中加入一个贴切的 emoji。" if config.show_emoji else ""
 
     if is_document(info):
         kind_label = "图文内容"
@@ -183,18 +189,35 @@ def summarize_with_llm(
 要求：
 1. 语言必须为中文。
 2. `overview` 需包含文章的主旨、背景及核心结论。
-3. `key_points` 提取 5-10 个关键细节。
+3. `key_points` 提取 {count_text}关键细节。{emoji_rule}
 4. `chapter_outline` 按正文的逻辑小节划分，每个小节给出标题和简述；`timestamp` 一律留空字符串，不要编造时间。
 5. `keywords` 提供 5-8 个标签。
 6. `action_items` 基于内容给出 3-5 条实际操作建议或深入思考。{additional_req}
 """
     else:
         kind_label = "视频"
+        has_timestamps = bool(TIMESTAMP_MARK_RE.search(full_transcript))
+        if has_timestamps:
+            timestamp_note = "转写内容中的 [mm:ss] 标记表示该句在视频中的开始时间。\n"
+            key_points_example = '"[02:35] 核心要点1", "[08:12] 核心要点2", ...'
+            key_point_rule = (
+                f"`key_points` 提取 {count_text}关键细节，每条以其出处的时间戳开头"
+                f'（格式如 "[02:35] 要点内容"），时间戳必须取自转写内容，禁止编造。{emoji_rule}'
+            )
+            chapter_rule = "`chapter_outline` 按内容划分章节，`timestamp` 必须取自转写内容中出现的时间戳。"
+        else:
+            timestamp_note = ""
+            key_points_example = '"核心要点1", "核心要点2", ...'
+            key_point_rule = f"`key_points` 提取 {count_text}关键细节。{emoji_rule}"
+            chapter_rule = (
+                "`chapter_outline` 按内容划分章节；转写中没有时间戳，"
+                "`timestamp` 一律留空字符串，不要编造时间。"
+            )
         merged_prompt = f"""请为以下视频内容生成结构化总结。
 视频标题：{info.title}
 作者：{info.author or info.owner or "未知"}
 描述：{info.description or "无"}
-
+{timestamp_note}
 转写内容：
 {full_transcript}
 
@@ -202,7 +225,7 @@ def summarize_with_llm(
 {{
   "title": "视频标题",
   "overview": "500字以内的核心内容综述",
-  "key_points": ["核心要点1", "核心要点2", ...],
+  "key_points": [{key_points_example}],
   "chapter_outline": [{{ "timestamp": "mm:ss", "title": "章节标题", "summary": "章节简述" }}, ...],
   "keywords": ["关键词1", "关键词2", ...],
   "action_items": ["待办事项或建议1", ...]
@@ -211,10 +234,11 @@ def summarize_with_llm(
 要求：
 1. 语言必须为中文。
 2. `overview` 需包含视频的主旨、背景及核心结论。
-3. `key_points` 提取 5-10 个关键细节。
-4. `chapter_outline` 必须包含时间戳（如果转写中有）。
+3. {key_point_rule}
+4. {chapter_rule}
 5. `keywords` 提供 5-8 个标签。
-6. `action_items` 基于视频内容给出 3-5 条实际操作建议或深入思考。{additional_req}
+6. `action_items` 基于视频内容给出 3-5 条实际操作建议或深入思考。
+7. 转写来自语音识别，可能包含错别字或断句错误，请在总结中自行纠正，无需说明。{additional_req}
 """
     content = openai_chat_completion(
         api_base=config.api_base,
