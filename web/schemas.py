@@ -43,6 +43,9 @@ class AnalyzeRequest(BaseModel):
     allow_archive: bool = False
     custom_prompt: str = ""
     zhihu_cookies: str = ""
+    # Summary knobs: 0 lets the model pick (5-10 key points).
+    key_point_count: int = 0
+    show_emoji: bool = False
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key)

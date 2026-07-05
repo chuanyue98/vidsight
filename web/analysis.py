@@ -20,6 +20,7 @@ from core import (
     download_video_and_audio,
     transcribe_audio,
     transcribe_local_file,
+    transcript_lines_to_prompt_text,
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
 )
@@ -246,7 +247,11 @@ class AnalysisService:
             info.duration = actual_duration
 
         if config.use_llm and config.effective_api_key():
-            summary = await run_in_threadpool(self.deps.summarize_with_llm, info, plain_text, config)
+            # Timestamped lines let the model cite real [mm:ss] marks that the
+            # frontend turns into player seeks; document lines (start=end=0)
+            # render identically to plain_text.
+            llm_input = transcript_lines_to_prompt_text(lines)
+            summary = await run_in_threadpool(self.deps.summarize_with_llm, info, llm_input, config)
             mode = "llm"
         else:
             summary = await run_in_threadpool(self.deps.summarize_locally, info, lines)
