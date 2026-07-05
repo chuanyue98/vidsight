@@ -1,4 +1,5 @@
 import {
+    askQuestion,
     clearAllAnalyses,
     createAnalyzePayload,
     deleteAnalyses,
@@ -29,11 +30,16 @@ let libraryTotal = 0;
 let procStartTime = 0;
 let procInterval = null;
 let readingParagraphs = []; // Cached references for performance
+let readingLines = []; // Per-line {el, start} for fine-grained seek/highlight
+let activeLineEl = null; // Currently highlighted transcript line element
+let lastActiveLineIndex = -1; // Cursor into readingLines for incremental scan
 let autoScrollEnabled = true;
 let isBatchMode = false;
 let selectedIds = new Set();
 let currentVideoId = null;
 let procAbortController = null;
+let chatHistory = []; // {role, content} turns for the current record's QA
+let chatBusy = false;
 let lastParseAction = null;
 let procRunId = 0;
 
@@ -532,6 +538,9 @@ function renderReadingMode(transcript) {
 
     container.innerHTML = "";
     readingParagraphs = [];
+    readingLines = [];
+    activeLineEl = null;
+    lastActiveLineIndex = -1;
 
     // Documents carry ordered blocks (text/heading/image) — render them in place
     // so images stay next to the text they belong with.
@@ -591,15 +600,28 @@ function renderReadingMode(transcript) {
         const startTime = para[0].start;
         const ts = formatDuration(Math.floor(startTime));
         
+        // Each line becomes its own clickable span so the user can jump to any
+        // sentence (finer than the paragraph anchor) and the currently-playing
+        // line can be highlighted as playback advances.
+        const lineHtml = para.map((l) => {
+            const start = typeof l.start === "number" ? l.start : 0;
+            return `<span class="rline" data-start="${start}" title="跳转到 ${formatDuration(Math.floor(start))}">${escapeHtml(l.text)}</span>`;
+        }).join(" ");
+
         div.innerHTML = `
             <div class="time-anchor" data-time="${startTime}">
                 <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
                 ${ts}
             </div>
-            <div class="content">${para.map(l => escapeHtml(l.text)).join(" ")}</div>
+            <div class="content">${lineHtml}</div>
         `;
-        
+
         div.querySelector(".time-anchor").onclick = () => seekTo(startTime);
+        div.querySelectorAll(".rline").forEach((span) => {
+            const start = Number(span.dataset.start) || 0;
+            span.onclick = () => seekTo(start);
+            readingLines.push({ el: span, start });
+        });
         container.appendChild(div);
 
         readingParagraphs.push({
@@ -689,6 +711,7 @@ function renderWorkbench(data, procTime = "0.0") {
   }
   
   currentVideoId = video.bvid || video.id;
+  resetChat(); // QA is scoped to the open record; clear prior conversation.
 
   // Documents (articles/notes) have no player or timeline — hide media chrome.
   const docMode = isDocument(video);
@@ -941,19 +964,91 @@ function updateProgress(currentTime) {
     if (activeParaObj && !activeParaObj.el.classList.contains("active")) {
         readingParagraphs.forEach(p => p.el.classList.remove("active"));
         activeParaObj.el.classList.add("active");
-        
+
         if (autoScrollEnabled) {
             const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
             const activeTab = Array.from(tabs).find(t => t.classList.contains("active"));
             const currentTabId = activeTab ? activeTab.getAttribute("data-tab") : '';
-            
+
             if (currentTabId === 'reading' || currentTabId === 'subs') {
                 activeParaObj.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
         }
     }
+
+    // Highlight the exact line currently being spoken (finer than the paragraph).
+    // Scan incrementally from the last position so the per-tick cost is amortized
+    // O(1) for normal playback and bounded for seeks (forward or backward).
+    if (readingLines.length > 0) {
+        let idx = lastActiveLineIndex;
+        while (idx + 1 < readingLines.length && currentTime >= readingLines[idx + 1].start) idx++;
+        while (idx >= 0 && currentTime < readingLines[idx].start) idx--;
+        lastActiveLineIndex = idx;
+
+        const nextEl = idx >= 0 ? readingLines[idx].el : null;
+        if (nextEl !== activeLineEl) {
+            if (activeLineEl) activeLineEl.classList.remove("line-active");
+            if (nextEl) nextEl.classList.add("line-active");
+            activeLineEl = nextEl; // null when seeked before the first line: clears highlight
+        }
+    }
 }
 
+
+// --- Record QA (single-record context chat) ---
+function resetChat() {
+    chatHistory = [];
+    const box = $("chat-messages");
+    if (box) {
+        box.innerHTML = `<div class="msg"><div class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div><div class="bubble"><div class="who">VIDSIGHT · 刚刚</div><div class="txt">嗨！关于这条记录，你想深入了解什么？</div></div></div>`;
+    }
+}
+
+function appendChatBubble(role, html) {
+    const box = $("chat-messages");
+    if (!box) return null;
+    const msg = document.createElement("div");
+    if (role === "user") {
+        msg.className = "msg user";
+        msg.innerHTML = `<div class="bubble"><div class="who">你</div><div class="txt">${html}</div></div>`;
+    } else {
+        msg.className = "msg";
+        msg.innerHTML = `<div class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div><div class="bubble"><div class="who">VIDSIGHT</div><div class="txt">${html}</div></div>`;
+    }
+    box.appendChild(msg);
+    box.scrollTop = box.scrollHeight;
+    return msg;
+}
+
+async function sendChatMessage() {
+    if (chatBusy) return;
+    const input = $("chat-input");
+    const question = (input?.value || "").trim();
+    if (!question) return;
+    if (!currentVideoId) {
+        appendChatBubble("assistant", "请先打开一条记录再开始提问。");
+        return;
+    }
+
+    chatBusy = true;
+    input.value = "";
+    appendChatBubble("user", escapeHtml(question));
+    const pending = appendChatBubble("assistant", '<span style="color:var(--fg-muted);">思考中…</span>');
+
+    try {
+        const { answer } = await askQuestion(currentVideoId, question, chatHistory);
+        const text = (answer || "").trim() || "(模型未返回内容)";
+        if (pending) pending.querySelector(".txt").innerHTML = escapeHtml(text).replace(/\n/g, "<br>");
+        chatHistory.push({ role: "user", content: question });
+        chatHistory.push({ role: "assistant", content: text });
+    } catch (err) {
+        reportError("[Chat] ask failed", err);
+        if (pending) pending.querySelector(".txt").innerHTML = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;
+    } finally {
+        chatBusy = false;
+        input?.focus();
+    }
+}
 
 async function viewDetail(id) {
     try {
@@ -1026,6 +1121,9 @@ function renderLibraryGrid(items) {
                     </button>
                     <button class="lib-action-btn" title="导出字幕" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/srt', '_blank')">
                         <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
+                    </button>
+                    <button class="lib-action-btn" title="导出文本" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/text', '_blank')">
+                        <span class="material-symbols-outlined" style="font-size:16px;">article</span>
                     </button>
                 </div>
             </div>
@@ -1165,6 +1263,14 @@ function initApp() {
       if (lastParseAction) lastParseAction();
   };
   if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
+  if ($("btn-chat-send")) $("btn-chat-send").onclick = sendChatMessage;
+  if ($("chat-input")) $("chat-input").onkeydown = (e) => {
+      // Enter sends; Shift+Enter inserts a newline.
+      if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          sendChatMessage();
+      }
+  };
 
   // Library Actions
   if ($("lib-search-input")) $("lib-search-input").oninput = debounce(loadLibraryFull, 300);
@@ -1201,17 +1307,15 @@ function initApp() {
       }
   });
   
-  if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = () => {
+  const wbExport = (format) => () => {
       $("wb-more-menu")?.classList.add("hidden");
       $("btn-wb-more")?.setAttribute("aria-expanded", "false");
-      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/markdown`, '_blank');
+      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/${format}`, '_blank');
   };
-  
-  if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = () => {
-      $("wb-more-menu")?.classList.add("hidden");
-      $("btn-wb-more")?.setAttribute("aria-expanded", "false");
-      if (currentVideoId) window.open(`/api/analyses/${currentVideoId}/export/srt`, '_blank');
-  };
+  if ($("btn-wb-export-md")) $("btn-wb-export-md").onclick = wbExport("markdown");
+  if ($("btn-wb-export-srt")) $("btn-wb-export-srt").onclick = wbExport("srt");
+  if ($("btn-wb-export-vtt")) $("btn-wb-export-vtt").onclick = wbExport("vtt");
+  if ($("btn-wb-export-txt")) $("btn-wb-export-txt").onclick = wbExport("text");
 
   // Settings Modal
   if ($("btn-sidebar-settings")) $("btn-sidebar-settings").onclick = () => toggleSettings(true);

@@ -1,5 +1,5 @@
 import pytest
-from core.export import to_srt, to_markdown
+from core.export import to_srt, to_vtt, to_text, to_markdown
 
 def test_to_srt():
     lines = [
@@ -9,6 +9,53 @@ def test_to_srt():
     srt = to_srt(lines)
     assert "1\n00:00:01,500 --> 00:00:04,200\nHello world" in srt
     assert "2\n00:01:00,000 --> 00:01:05,500\nSubtitle in a minute" in srt
+
+
+def test_to_vtt():
+    lines = [
+        {"start": 1.5, "end": 4.2, "text": "Hello world"},
+        {"start": 60.0, "end": 65.5, "text": "Subtitle in a minute"},
+    ]
+    vtt = to_vtt(lines)
+    assert vtt.startswith("WEBVTT\n")
+    # VTT uses '.' as the millisecond separator (not ',') and has no cue numbers.
+    assert "00:00:01.500 --> 00:00:04.200\nHello world" in vtt
+    assert "00:01:00.000 --> 00:01:05.500\nSubtitle in a minute" in vtt
+
+
+def test_to_vtt_empty():
+    assert to_vtt([]).strip() == "WEBVTT"
+
+
+def test_timestamp_rounds_and_carries():
+    # A fraction >= 0.9995 must carry into the next second, never emit 4-digit ms.
+    srt = to_srt([{"start": 59.9997, "end": 60.4999, "text": "carry"}])
+    assert "00:01:00,000 --> 00:01:00,500" in srt
+    vtt = to_vtt([{"start": 1.9996, "end": 2.0, "text": "carry"}])
+    assert "00:00:02.000 --> 00:00:02.000" in vtt
+    # No millisecond field ever has four digits.
+    for chunk in (srt, vtt):
+        assert ",1000" not in chunk and ".1000" not in chunk
+
+
+def test_to_text():
+    data = {
+        "video": {
+            "title": "Test Video",
+            "owner": "Author Name",
+            "source_url": "https://example.com/v1",
+        },
+        "transcript": {"plain_text": "line one\nline two"},
+    }
+    text = to_text(data)
+    assert text.startswith("Test Video\n")
+    assert "作者：Author Name" in text
+    assert "来源：https://example.com/v1" in text
+    assert "line one\nline two" in text
+
+
+def test_to_text_empty():
+    assert to_text({}) == ""
 
 def test_to_markdown():
     data = {

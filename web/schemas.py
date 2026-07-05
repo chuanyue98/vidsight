@@ -13,6 +13,17 @@ DEFAULT_MAX_INPUT_CHARS = 20000
 DEFAULT_CHUNK_CHARS = 7000
 
 
+def resolve_api_key(client_key: str) -> str:
+    """The client-supplied key, falling back to the server's env key. The server
+    key is never sent to the client (see /api/config); it is only used internally
+    so a server-configured key still enables LLM mode."""
+    return (
+        client_key.strip()
+        or os.getenv("DEEPSEEK_API_KEY")
+        or os.getenv("DeepSeek-API_KEY", "")
+    )
+
+
 class AnalyzeRequest(BaseModel):
     url: str
     use_llm: bool = True
@@ -32,16 +43,29 @@ class AnalyzeRequest(BaseModel):
     allow_archive: bool = False
     custom_prompt: str = ""
     zhihu_cookies: str = ""
+    # Summary knobs: 0 lets the model pick (5-10 key points).
+    key_point_count: int = 0
+    show_emoji: bool = False
 
     def effective_api_key(self) -> str:
-        """The client-supplied key, falling back to the server's env key. The
-        server key is never sent to the client (see /api/config); it is only
-        used internally so a server-configured key still enables LLM mode."""
-        return (
-            self.api_key.strip()
-            or os.getenv("DEEPSEEK_API_KEY")
-            or os.getenv("DeepSeek-API_KEY", "")
-        )
+        return resolve_api_key(self.api_key)
+
+
+class AskRequest(BaseModel):
+    """A question about a single stored record (single-record context QA)."""
+
+    question: str
+    history: list[dict[str, str]] = []
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    temperature: float = 0.3
+    max_tokens: int = 2048
+    max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
+    request_timeout: float = 60.0
+
+    def effective_api_key(self) -> str:
+        return resolve_api_key(self.api_key)
 
 
 class DeleteRequest(BaseModel):

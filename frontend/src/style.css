@@ -535,6 +535,22 @@ input, textarea { font-family: inherit; }
     letter-spacing: -0.01em;
 }
 .vs-paragraph.active .content { color: var(--fg); }
+/* Per-line click-to-seek: each sentence is hoverable and the line currently
+   being spoken is highlighted as playback advances. */
+.vs-paragraph .content .rline {
+    cursor: pointer;
+    border-radius: 4px;
+    padding: 0 2px;
+    transition: background 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.vs-paragraph .content .rline:hover {
+    background: var(--accent-tint);
+    color: var(--fg);
+}
+.vs-paragraph .content .rline.line-active {
+    background: var(--accent-line);
+    color: var(--fg);
+}
 
 /* --- Archive & Media --- */
 .vs-archive-images {
@@ -1077,6 +1093,17 @@ input, textarea { font-family: inherit; }
   margin-bottom: 4px;
 }
 .vs-chat .msg .txt { font-size: 12.5px; line-height: 1.55; color: var(--fg-2); }
+/* User questions are right-aligned with an accent-tinted bubble. */
+.vs-chat .msg.user { flex-direction: row-reverse; }
+.vs-chat .msg.user .bubble {
+  flex: 0 1 auto; max-width: 85%;
+  background: var(--accent-tint);
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+.vs-chat .msg.user .who { text-align: right; color: var(--accent); }
+.vs-chat .msg.user .txt { color: var(--fg); }
 .vs-chat .compose { padding: 12px; border-top: 1px solid var(--line); flex-shrink: 0; }
 .vs-chat .compose .row {
   background: var(--ink-1);

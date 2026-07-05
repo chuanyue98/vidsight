@@ -217,7 +217,9 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                         <button class="vs-btn ghost icon" id="btn-wb-more" type="button" aria-label="更多操作" aria-expanded="false"><span class="material-symbols-outlined">more_vert</span></button>
                         <div class="vs-menu-pop hidden" id="wb-more-menu">
                             <button type="button" id="btn-wb-export-md"><span class="material-symbols-outlined mi-sm">description</span>导出 Markdown</button>
-                            <button type="button" id="btn-wb-export-srt"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕</button>
+                            <button type="button" id="btn-wb-export-srt"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕 (SRT)</button>
+                            <button type="button" id="btn-wb-export-vtt"><span class="material-symbols-outlined mi-sm">closed_caption</span>导出字幕 (VTT)</button>
+                            <button type="button" id="btn-wb-export-txt"><span class="material-symbols-outlined mi-sm">article</span>导出文本</button>
                         </div>
                     </div>
                 </div>

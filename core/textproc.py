@@ -102,6 +102,22 @@ def transcript_lines_to_timestamped_text(lines: list[SubtitleLine]) -> str:
     return "\n".join(rendered).strip()
 
 
+def transcript_lines_to_prompt_text(lines: list[SubtitleLine]) -> str:
+    """Start-timestamp-only rendering fed to the LLM prompt.
+
+    Leaner than the stored ``[mm:ss-mm:ss]`` form; the model is asked to echo
+    these ``[mm:ss]`` marks back in key_points/chapter_outline so the frontend
+    can turn them into player seeks.
+    """
+    rendered = []
+    for line in lines:
+        if line.start or line.end:
+            rendered.append(f"[{format_time(line.start)}] {line.text}")
+        else:
+            rendered.append(line.text)
+    return "\n".join(rendered).strip()
+
+
 def load_transcript_file(path: str) -> list[SubtitleLine]:
     with open(path, "r", encoding="utf-8") as handle:
         text = clean_text(handle.read())

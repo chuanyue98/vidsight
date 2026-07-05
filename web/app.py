@@ -27,13 +27,15 @@ from starlette.concurrency import run_in_threadpool
 from platforms.base import ContentInfo
 from core import (
     SubtitleLine,
+    VideoSummaryError,
     transcript_lines_to_text,
 )
-from core.export import to_markdown, to_srt
+from core.export import to_markdown, to_srt, to_text, to_vtt
 from platforms import resolve_content
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.schemas import (
     AnalyzeRequest,
+    AskRequest,
     DeleteRequest,
     DEFAULT_API_BASE,
     DEFAULT_ASR_LANGUAGE,
@@ -56,7 +58,7 @@ from web.library import (
     update_analysis_summary as repo_update_analysis_summary,
     update_archive as repo_update_archive,
 )
-from web.summarization import summarize_locally, summarize_with_llm
+from web.summarization import answer_question, summarize_locally, summarize_with_llm
 
 
 logging.basicConfig(
@@ -194,6 +196,32 @@ async def resummarize(
     return {"status": "ok", "summary": summary}
 
 
+@app.post("/api/analyses/{id}/ask")
+async def ask_question(id: str, request: AskRequest):
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="问题不能为空")
+    if not request.effective_api_key():
+        raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
+    try:
+        data = await run_in_threadpool(load_analysis_detail, id)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+
+    context = (data.get("transcript") or {}).get("plain_text") or ""
+    if not context.strip():
+        raise HTTPException(status_code=400, detail="该记录没有可用于问答的文本内容")
+    title = (data.get("video") or {}).get("title") or ""
+
+    try:
+        answer = await run_in_threadpool(
+            answer_question, title, context, question, request.history, request
+        )
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"answer": answer}
+
+
 @app.post("/api/analyze")
 async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
     return await prepare_video_content_stream(request, background_tasks)
@@ -303,21 +331,24 @@ async def delete_analysis(id: str) -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _export_response(content: str, title: str | None, ext: str, media_type: str) -> StreamingResponse:
+    safe_title = re.sub(r'[^a-zA-Z0-9_一-龥-]', '_', (title or 'export')[:30])
+    filename = f"{safe_title}.{ext}"
+    encoded_filename = urllib.parse.quote(filename)
+    return StreamingResponse(
+        iter([content.encode("utf-8")]),
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
+    )
+
+
 @app.get("/api/analyses/{id}/export/markdown")
 async def export_markdown(id: str):
     data = await run_in_threadpool(load_analysis_detail, id)
     if not data:
         raise HTTPException(status_code=404, detail="未找到记录")
     content = to_markdown(data)
-    # 提取合法的文件名
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
-    filename = f"{safe_title}.md"
-    encoded_filename = urllib.parse.quote(filename)
-    return StreamingResponse(
-        iter([content.encode("utf-8")]),
-        media_type="text/markdown",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"}
-    )
+    return _export_response(content, data["video"].get("title"), "md", "text/markdown")
 
 
 @app.get("/api/analyses/{id}/export/srt")
@@ -326,14 +357,25 @@ async def export_srt(id: str):
     if not data or not data.get("transcript"):
         raise HTTPException(status_code=404, detail="未找到字幕记录")
     content = to_srt(data["transcript"].get("lines") or [])
-    safe_title = re.sub(r'[^a-zA-Z0-9_\u4e00-\u9fa5-]', '_', (data['video'].get('title') or 'export')[:30])
-    filename = f"{safe_title}.srt"
-    encoded_filename = urllib.parse.quote(filename)
-    return StreamingResponse(
-        iter([content.encode("utf-8")]),
-        media_type="text/plain",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"}
-    )
+    return _export_response(content, data["video"].get("title"), "srt", "text/plain")
+
+
+@app.get("/api/analyses/{id}/export/vtt")
+async def export_vtt(id: str):
+    data = await run_in_threadpool(load_analysis_detail, id)
+    if not data or not data.get("transcript"):
+        raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u5b57\u5e55\u8bb0\u5f55")
+    content = to_vtt(data["transcript"].get("lines") or [])
+    return _export_response(content, data["video"].get("title"), "vtt", "text/vtt")
+
+
+@app.get("/api/analyses/{id}/export/text")
+async def export_text(id: str):
+    data = await run_in_threadpool(load_analysis_detail, id)
+    if not data or not data.get("transcript"):
+        raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u8bb0\u5f55")
+    content = to_text(data)
+    return _export_response(content, data["video"].get("title"), "txt", "text/plain")
 
 
 app.mount("/static/archives", StaticFiles(directory=ARCHIVE_DIR, check_dir=False), name="archives")
