@@ -1,0 +1,37 @@
+# Version control
+.git
+.gitignore
+
+# Node / frontend build deps (web/static is committed and used directly)
+node_modules
+
+# Python virtualenv and caches
+.venv
+.uv-cache
+__pycache__
+*.pyc
+.pytest_cache
+
+# Local runtime data (provided via volumes at runtime)
+library.db
+*.db
+data/archives
+web/static/archives
+.cache
+
+# Local secrets / cookies
+.env
+*cookies.txt
+
+# Editor / tooling artifacts
+.reasonix
+.DS_Store
+*.tmp
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# Misc non-runtime assets
+screenshot.png
