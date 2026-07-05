@@ -13,11 +13,14 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 WORKDIR /app
 
 # Install Python dependencies first so this layer is cached across code changes.
-# uv.lock + pyproject.toml give a reproducible, locked install.
-ENV UV_CACHE_DIR=/app/.uv-cache \
-    UV_LINK_MODE=copy
+# uv.lock + pyproject.toml give a reproducible, locked install. The BuildKit
+# cache mount keeps uv's download cache out of the image layers; bytecode is
+# precompiled for faster container startup.
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
 
 # Copy the rest of the project, including the committed frontend build (web/static).
 COPY . .
@@ -31,5 +34,8 @@ ENV VIDSIGHT_DB_PATH=/app/data/library.db \
 
 EXPOSE 8000
 
-# Same server invocation as ./serve, but bound to 0.0.0.0 for container access.
-CMD ["uv", "run", "--no-sync", "uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run uvicorn from the venv directly (no uv wrapper at runtime). Binding to
+# 0.0.0.0 is container-internal; host exposure is controlled by the compose
+# ports mapping (127.0.0.1 by default).
+ENV PATH="/app/.venv/bin:$PATH"
+CMD ["uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8000"]

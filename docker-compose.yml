@@ -4,7 +4,10 @@ services:
     image: vidsight
     container_name: vidsight
     ports:
-      - "8000:8000"
+      # 默认只绑定宿主机本地回环：Docker 发布端口会绕过 UFW 等系统防火墙，
+      # "8000:8000" 在有公网 IP 的机器上等于直接公网裸奔（应用自身无鉴权）。
+      # 需要局域网/公网访问时，改为 "8000:8000" 并按 README「暴露边界」加防护。
+      - "127.0.0.1:8000:8000"
     environment:
       # Paths live under the mounted /app/data volume so data survives restarts.
       VIDSIGHT_DB_PATH: /app/data/library.db

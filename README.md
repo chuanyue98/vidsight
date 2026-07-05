@@ -134,7 +134,9 @@ Web 设置页可以配置 LLM API Base、API Key、模型、ASR 模型、ASR 语
 docker compose up --build -d
 ```
 
-构建完成后访问 `http://<服务器>:8000`。镜像基于 `python:3.12-slim`，内置 `ffmpeg`，通过 `uv sync --frozen` 安装锁定依赖，并直接使用已提交的前端产物 `web/static/`。
+镜像基于 `python:3.12-slim`，内置 `ffmpeg`，通过 `uv sync --frozen` 安装锁定依赖，并直接使用已提交的前端产物 `web/static/`。
+
+端口默认只绑定宿主机本地回环（`127.0.0.1:8000`），在服务器本机访问 `http://127.0.0.1:8000`。这是刻意的安全默认：Docker 发布端口会绕过 UFW 等系统防火墙，直接映射 `8000:8000` 在有公网 IP 的机器上等于公网裸奔。需要从其他设备访问时，把 `docker-compose.yml` 的 ports 改为 `"8000:8000"`，并按下文「暴露边界」加防护（VPN / 反向代理 + 认证）。
 
 ### 后续更新
 
