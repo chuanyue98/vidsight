@@ -19,6 +19,7 @@ MOBILE_UA = (
     "(KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
 )
 DETAIL_API = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
+SHARE_PAGE = "https://www.iesdouyin.com/share/video/{aweme_id}/"
 
 
 def match(url: str) -> bool:
@@ -165,6 +166,16 @@ def follow_short_link(url: str) -> str:
 
 
 def fetch_detail(aweme_id: str) -> dict:
+    try:
+        return fetch_detail_from_api(aweme_id)
+    except VideoSummaryError as api_error:
+        try:
+            return fetch_detail_from_share_page(aweme_id)
+        except VideoSummaryError as share_error:
+            raise VideoSummaryError(f"{api_error}（分享页回退也失败: {share_error}）") from share_error
+
+
+def fetch_detail_from_api(aweme_id: str) -> dict:
     # signing.sign is a no-op until Douyin's API needs a_bogus and a signer is
     # registered; the seam keeps that future change to one place.
     query = signing.sign(
@@ -192,6 +203,33 @@ def fetch_detail(aweme_id: str) -> dict:
     if not isinstance(detail, dict):
         raise VideoSummaryError("抖音详情接口未返回作品信息（可能已被删除或需要登录）。")
     return detail
+
+
+def fetch_detail_from_share_page(aweme_id: str) -> dict:
+    """Parse the aweme item out of the anonymous share page.
+
+    The share page embeds the item in ``window._ROUTER_DATA`` and needs no
+    signature or cookies, so it is the fallback for when the web detail API
+    starts demanding a_bogus (it answers unsigned requests with an empty body).
+    The item schema matches ``aweme_detail`` for every field we read: desc,
+    author.nickname, video.play_addr/duration/cover, images.
+    """
+    html = fetch_text(SHARE_PAGE.format(aweme_id=aweme_id), headers={"User-Agent": MOBILE_UA})
+    match_obj = re.search(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", html, re.S)
+    if not match_obj:
+        raise VideoSummaryError("抖音分享页中未找到作品数据。")
+    try:
+        data = json.loads(match_obj.group(1))
+    except json.JSONDecodeError as exc:
+        raise VideoSummaryError("抖音分享页数据解析失败。") from exc
+
+    for value in (data.get("loaderData") or {}).values():
+        if not isinstance(value, dict):
+            continue
+        items = ((value.get("videoInfoRes") or {}).get("item_list")) or []
+        if items and isinstance(items[0], dict):
+            return items[0]
+    raise VideoSummaryError("抖音分享页未返回作品信息（可能已被删除）。")
 
 
 def article_markdown(detail: dict) -> str | None:

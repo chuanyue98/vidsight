@@ -93,3 +93,80 @@ def test_article_blocks_parses_headings_and_images():
         {"type": "text", "text": "正文段落"},
         {"type": "image", "src": "https://example.com/p.jpg"},
     ]
+
+
+SHARE_PAGE_HTML = (
+    '<html><script>window._ROUTER_DATA = '
+    + json.dumps(
+        {
+            "loaderData": {
+                "video_layout": None,
+                "video_(id)/page": {
+                    "videoInfoRes": {
+                        "item_list": [
+                            {
+                                "desc": "分享页标题",
+                                "author": {"nickname": "作者"},
+                                "video": {
+                                    "duration": 868843,
+                                    "play_addr": {
+                                        "uri": "v0300fg",
+                                        "url_list": ["http://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0300fg"],
+                                    },
+                                    "cover": {"url_list": ["http://p3.douyinpic.com/cover.jpg"]},
+                                },
+                            }
+                        ],
+                        "status_code": 0,
+                    }
+                },
+            }
+        },
+        ensure_ascii=False,
+    )
+    + '</script></html>'
+)
+
+
+def test_fetch_detail_falls_back_to_share_page(monkeypatch):
+    def api_fails(aweme_id):
+        raise douyin.VideoSummaryError("抖音详情接口返回的不是有效 JSON。")
+
+    monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: SHARE_PAGE_HTML)
+    detail = douyin.fetch_detail("7658669664016338186")
+    assert detail["desc"] == "分享页标题"
+    assert detail["video"]["duration"] == 868843
+
+
+def test_share_page_item_builds_video(monkeypatch):
+    monkeypatch.setattr(
+        douyin, "resolve_aweme", lambda url: ("7658669664016338186", "https://www.douyin.com/video/7658669664016338186")
+    )
+
+    def api_fails(aweme_id):
+        raise douyin.VideoSummaryError("empty body")
+
+    monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: SHARE_PAGE_HTML)
+    item = douyin.extract("https://v.douyin.com/xgh8ng75dSg/")
+    assert item.info.content_type == "video"
+    assert item.info.title == "分享页标题"
+    assert item.info.author == "作者"
+    assert item.info.duration == 868
+    assert item.media_url.startswith("https://aweme.snssdk.com/")
+    assert item.requires_asr is True
+
+
+def test_fetch_detail_combines_errors_when_both_fail(monkeypatch):
+    def api_fails(aweme_id):
+        raise douyin.VideoSummaryError("详情接口失败")
+
+    monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "<html>风控页面</html>")
+    try:
+        douyin.fetch_detail("123")
+        assert False, "should raise"
+    except douyin.VideoSummaryError as exc:
+        assert "详情接口失败" in str(exc)
+        assert "分享页" in str(exc)
