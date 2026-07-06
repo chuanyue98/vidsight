@@ -471,7 +471,7 @@ def proofread_subtitles(
         except Exception:
             corrected_chunk = None
                 
-        if not isinstance(corrected_chunk, list) or len(corrected_chunk) != len(chunk):
+        if not isinstance(corrected_chunk, list) or len(corrected_chunk) != len(chunk) or not all(isinstance(c, dict) for c in corrected_chunk):
             logger.warning("Proofreading chunk failed or returned mismatched list, falling back to original lines.")
             proofread_lines.extend(chunk)
         else:

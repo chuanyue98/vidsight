@@ -162,7 +162,9 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
         body_page = {
             "parent": {"page_id": parent_id},
             "properties": {
-                "title": [{"text": {"content": title[:2000]}}]
+                "title": {
+                    "title": [{"text": {"content": title[:2000]}}]
+                }
             },
             "children": children
         }
@@ -292,8 +294,8 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
         }
     })
     children.append({
-        "block_type": 2,  # paragraph
-        "paragraph": {
+        "block_type": 2,  # text block
+        "text": {
             "elements": [{"text_run": {"content": overview, "text_element_style": {}}}]
         }
     })
@@ -337,7 +339,7 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             if c_sum:
                 children.append({
                     "block_type": 2,
-                    "paragraph": {
+                    "text": {
                         "elements": [{"text_run": {"content": c_sum}}]
                     }
                 })
@@ -353,7 +355,7 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
         })
         for item in action_items:
             children.append({
-                "block_type": 14,  # todo list
+                "block_type": 17,  # todo list
                 "todo": {
                     "elements": [{"text_run": {"content": item}}],
                     "style": {"done": False}
