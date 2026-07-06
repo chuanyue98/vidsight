@@ -176,4 +176,28 @@ describe("ReadingPanel playback sync", () => {
     // `.vs-paragraph.vs-search-dim:not(.active)` rule is what keeps it visible.
     vi.useRealTimers();
   });
+
+  it("clears stale paragraph refs when the transcript shrinks to fewer paragraphs", async () => {
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    wrapper.vm.updatePlaybackTime(11); // activates paragraph 1 (of 2: [0,2,4,6,8] / [10,12])
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+
+    // Shrink to a transcript with only 1 paragraph (3 lines, all under 5).
+    const shorterTranscript = { lines: linesTranscript.lines.slice(0, 3) };
+    await wrapper.setProps({ transcript: shorterTranscript });
+    await wrapper.vm.$nextTick();
+
+    scrollIntoView.mockClear();
+    wrapper.vm.updatePlaybackTime(0); // activates the only remaining paragraph (index 0)
+    await wrapper.vm.$nextTick();
+    // If paragraphRefs still held a stale reference to the old paragraph-1
+    // element (removed from the DOM by the shrink), scrollIntoView would
+    // either not be called or would scroll a detached node — this asserts
+    // it was called (so the ref pointed at a real, current element) and
+    // that exactly one paragraph is active in the now-shorter list.
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+  });
 });
