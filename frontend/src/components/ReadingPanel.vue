@@ -1,0 +1,102 @@
+<script setup>
+import { computed } from "vue";
+import { escapeHtml, formatDuration } from "../lib/content.js";
+import { readingBridge } from "../lib/readingBridge.js";
+
+const props = defineProps({
+  transcript: {
+    type: Object,
+    default: null,
+  },
+});
+
+const blocks = computed(() => props.transcript?.blocks || []);
+
+// Groups consecutive "image" blocks into one carousel entry so the template
+// stays a flat v-for instead of a manual imperative DOM loop.
+const renderableBlocks = computed(() => {
+  const out = [];
+  const list = blocks.value;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    if (!b || !b.type) continue;
+    if (b.type === "image") {
+      const srcs = [];
+      while (i < list.length && list[i] && list[i].type === "image") {
+        if (list[i].src) srcs.push(list[i].src);
+        i++;
+      }
+      i--;
+      if (srcs.length > 0) out.push({ kind: "carousel", srcs });
+      continue;
+    }
+    out.push({ kind: "text", type: b.type, level: b.level, text: b.text });
+  }
+  return out;
+});
+
+const lines = computed(() => props.transcript?.lines || []);
+
+// Groups lines into paragraphs of up to 5, same as the previous imperative
+// renderReadingMode grouping.
+const paragraphs = computed(() => {
+  const out = [];
+  let current = [];
+  lines.value.forEach((line, i) => {
+    current.push(line);
+    if (current.length >= 5 || i === lines.value.length - 1) {
+      out.push(current);
+      current = [];
+    }
+  });
+  return out;
+});
+
+const hasBlocks = computed(() => blocks.value.length > 0);
+const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
+
+function seek(seconds) {
+  readingBridge.seekTo?.(seconds);
+}
+</script>
+
+<template>
+  <div>
+    <template v-if="hasBlocks">
+      <template v-for="(item, i) in renderableBlocks" :key="i">
+        <div v-if="item.kind === 'carousel'" class="vs-image-carousel">
+          <img v-for="(src, j) in item.srcs" :key="j" :src="src" loading="lazy" referrerpolicy="no-referrer" />
+        </div>
+        <component
+          v-else
+          :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+          :class="item.type === 'heading' ? '' : 'vs-searchable-block'"
+          :style="item.type === 'heading'
+            ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
+            : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"
+        >{{ item.text }}</component>
+      </template>
+    </template>
+
+    <div v-else-if="hasLines">
+      <div v-for="(para, pi) in paragraphs" :key="pi" class="vs-paragraph">
+        <div class="time-anchor" :data-time="para[0].start" @click="seek(para[0].start)">
+          <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
+          {{ formatDuration(Math.floor(para[0].start)) }}
+        </div>
+        <div class="content">
+          <span
+            v-for="(l, li) in para"
+            :key="li"
+            class="rline"
+            :data-start="typeof l.start === 'number' ? l.start : 0"
+            :title="`跳转到 ${formatDuration(Math.floor(typeof l.start === 'number' ? l.start : 0))}`"
+            @click="seek(typeof l.start === 'number' ? l.start : 0)"
+          >{{ l.text }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div v-else style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>
+  </div>
+</template>
