@@ -3,6 +3,14 @@ import { mount } from "@vue/test-utils";
 import ReadingPanel from "../ReadingPanel.vue";
 import { readingBridge } from "../../lib/readingBridge.js";
 
+vi.mock("../../lib/ui.js", () => ({
+  notify: vi.fn(),
+  confirmDialog: vi.fn(() => Promise.resolve(true)),
+}));
+vi.mock("../../lib/api.js", () => ({
+  proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
+}));
+
 const linesTranscript = {
   lines: Array.from({ length: 7 }, (_, i) => ({ start: i * 2, text: `句子${i}` })),
 };
@@ -199,5 +207,67 @@ describe("ReadingPanel playback sync", () => {
     // that exactly one paragraph is active in the now-shorter list.
     expect(scrollIntoView).toHaveBeenCalled();
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+  });
+});
+
+import { confirmDialog } from "../../lib/ui.js";
+import { proofreadSubtitles } from "../../lib/api.js";
+
+describe("ReadingPanel proofread", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    confirmDialog.mockResolvedValue(true);
+    proofreadSubtitles.mockResolvedValue({ status: "ok" });
+    readingBridge.videoId = "vid-1";
+  });
+
+  it("shows the overlay (teleported to body) while proofreading and hides it after", async () => {
+    let resolveProofread;
+    proofreadSubtitles.mockReturnValue(new Promise((r) => { resolveProofread = r; }));
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript }, attachTo: document.body });
+
+    const promise = wrapper.vm.requestProofread();
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.isProofreading).toBe(true);
+    expect(document.getElementById("proofread-loading-overlay")).not.toBeNull();
+
+    resolveProofread({ status: "ok" });
+    await promise;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.isProofreading).toBe(false);
+    expect(document.getElementById("proofread-loading-overlay")).toBeNull();
+
+    wrapper.unmount();
+  });
+
+  it("rejects a concurrent requestProofread call while one is in flight", async () => {
+    let resolveProofread;
+    proofreadSubtitles.mockReturnValue(new Promise((r) => { resolveProofread = r; }));
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript }, attachTo: document.body });
+
+    const first = wrapper.vm.requestProofread();
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.requestProofread(); // should no-op immediately
+    expect(proofreadSubtitles).toHaveBeenCalledTimes(1);
+
+    resolveProofread({ status: "ok" });
+    await first;
+    wrapper.unmount();
+  });
+
+  it("does not call the API if the user cancels the confirm dialog", async () => {
+    confirmDialog.mockResolvedValue(false);
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.vm.requestProofread();
+    expect(proofreadSubtitles).not.toHaveBeenCalled();
+    expect(wrapper.vm.isProofreading).toBe(false);
+  });
+
+  it("resets isProofreading after a failed proofread", async () => {
+    proofreadSubtitles.mockResolvedValue({ status: "error" });
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.vm.requestProofread();
+    expect(wrapper.vm.isProofreading).toBe(false);
   });
 });

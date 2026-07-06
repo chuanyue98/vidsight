@@ -1,7 +1,9 @@
 <script setup>
-import { computed, ref, nextTick, watch } from "vue";
-import { escapeHtml, formatDuration } from "../lib/content.js";
+import { computed, ref, nextTick, watch, Teleport } from "vue";
+import { formatDuration } from "../lib/content.js";
 import { readingBridge } from "../lib/readingBridge.js";
+import { notify, confirmDialog } from "../lib/ui.js";
+import { proofreadSubtitles } from "../lib/api.js";
 
 const props = defineProps({
   transcript: {
@@ -124,7 +126,42 @@ function updatePlaybackTime(currentTime) {
   }
 }
 
-defineExpose({ updatePlaybackTime });
+const isProofreading = ref(false);
+const proofreadingVideoId = ref(null);
+
+async function requestProofread() {
+  if (isProofreading.value) return;
+  const videoId = readingBridge.videoId;
+  if (!videoId) return;
+
+  const ok = await confirmDialog({
+    title: "AI 字幕校对",
+    message: "确定开始 AI 字幕校对吗？这会使用大模型对当前识别的字幕做纠错和润色，可能需要 10-30 秒时间。",
+    okText: "开始校对",
+    danger: false,
+  });
+  if (!ok) return;
+
+  isProofreading.value = true;
+  proofreadingVideoId.value = videoId;
+  notify("正在进行 AI 字幕校对，请稍候...", "info");
+
+  try {
+    const res = await proofreadSubtitles(videoId);
+    if (res.status === "ok") {
+      notify("字幕校对完成", "success");
+    } else {
+      notify("字幕校对失败", "error");
+    }
+  } catch (err) {
+    notify(`字幕校对错误: ${err.message}`, "error");
+  } finally {
+    isProofreading.value = false;
+    proofreadingVideoId.value = null;
+  }
+}
+
+defineExpose({ updatePlaybackTime, requestProofread, isProofreading, proofreadingVideoId });
 
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
@@ -195,5 +232,17 @@ function seek(seconds) {
     </div>
 
     <div v-else style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>
+
+    <Teleport to="body">
+      <div
+        v-if="isProofreading"
+        id="proofread-loading-overlay"
+        style="position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(11, 13, 17, 0.85); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:9999;"
+      >
+        <span class="vs-spin" style="width: 32px; height: 32px; border-width: 3px;"></span>
+        <span style="font-size: 14px; font-weight: 600; color: var(--fg);">AI 正在智能校对字幕...</span>
+        <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">这大约需要 10-30 秒，完成后将自动刷新页面</span>
+      </div>
+    </Teleport>
   </div>
 </template>
