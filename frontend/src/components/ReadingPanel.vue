@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { escapeHtml, formatDuration } from "../lib/content.js";
 import { readingBridge } from "../lib/readingBridge.js";
 
@@ -9,6 +9,24 @@ const props = defineProps({
     default: null,
   },
 });
+
+const searchQuery = ref("");
+const debouncedQuery = ref("");
+let searchDebounceHandle = null;
+
+function onSearchInput() {
+  clearTimeout(searchDebounceHandle);
+  searchDebounceHandle = setTimeout(() => {
+    debouncedQuery.value = searchQuery.value.trim().toLowerCase();
+  }, 150);
+}
+
+function searchClass(text) {
+  const q = debouncedQuery.value;
+  if (!q) return {};
+  const matches = text.toLowerCase().includes(q);
+  return { "vs-search-match": matches, "vs-search-dim": !matches };
+}
 
 const blocks = computed(() => props.transcript?.blocks || []);
 
@@ -62,6 +80,17 @@ function seek(seconds) {
 
 <template>
   <div>
+    <div style="margin-bottom: 12px; position: relative;">
+      <span class="material-symbols-outlined" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--fg-subtle);">search</span>
+      <input
+        v-model="searchQuery"
+        @input="onSearchInput"
+        type="text"
+        class="vs-url vs-reading-search-input"
+        style="width: 100%; padding: 6px 10px 6px 32px; font-size: 12.5px;"
+        placeholder="在字幕中搜索..."
+      />
+    </div>
     <template v-if="hasBlocks">
       <template v-for="(item, i) in renderableBlocks" :key="i">
         <div v-if="item.kind === 'carousel'" class="vs-image-carousel">
@@ -71,6 +100,7 @@ function seek(seconds) {
           v-else
           :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
           class="vs-searchable-block"
+          :class="searchClass(item.text)"
           :style="item.type === 'heading'
             ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
             : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"
@@ -79,7 +109,12 @@ function seek(seconds) {
     </template>
 
     <div v-else-if="hasLines">
-      <div v-for="(para, pi) in paragraphs" :key="pi" class="vs-paragraph">
+      <div
+        v-for="(para, pi) in paragraphs"
+        :key="pi"
+        class="vs-paragraph"
+        :class="searchClass(para.map(l => l.text).join(' '))"
+      >
         <div class="time-anchor" :data-time="para[0].start" @click="seek(para[0].start)">
           <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
           {{ formatDuration(Math.floor(para[0].start)) }}

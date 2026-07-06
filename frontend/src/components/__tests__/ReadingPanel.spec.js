@@ -66,3 +66,51 @@ describe("ReadingPanel transcript parsing", () => {
     expect(seekTo).toHaveBeenCalledWith(2);
   });
 });
+
+describe("ReadingPanel search", () => {
+  it("debounces input and marks matching/non-matching paragraphs", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    const input = wrapper.find("input.vs-reading-search-input");
+    await input.setValue("句子1");
+    // Not yet applied: debounced.
+    expect(wrapper.findAll(".vs-search-match")).toHaveLength(0);
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    const matched = wrapper.findAll(".vs-search-match");
+    const dimmed = wrapper.findAll(".vs-search-dim");
+    expect(matched.length).toBeGreaterThan(0);
+    expect(dimmed.length).toBeGreaterThan(0);
+    vi.useRealTimers();
+  });
+
+  it("clears match/dim classes when the query is emptied", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    const input = wrapper.find("input.vs-reading-search-input");
+    await input.setValue("句子1");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    await input.setValue("");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll(".vs-search-match")).toHaveLength(0);
+    expect(wrapper.findAll(".vs-search-dim")).toHaveLength(0);
+    vi.useRealTimers();
+  });
+
+  it("matches blocks-based (document) transcripts too", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: blocksTranscript } });
+    const input = wrapper.find("input.vs-reading-search-input");
+    await input.setValue("第一段");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    // Select by tag, not raw findAll index — the heading also carries
+    // .vs-searchable-block (see Task 4), so index 0 would be the heading.
+    const paragraphs = wrapper.findAll("p.vs-searchable-block");
+    expect(paragraphs[0].classes()).toContain("vs-search-match");
+    expect(paragraphs[1].classes()).toContain("vs-search-dim");
+    vi.useRealTimers();
+  });
+});
