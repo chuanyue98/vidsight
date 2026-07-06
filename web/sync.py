@@ -396,10 +396,13 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
 def sync_analysis(analysis_id: str, sync_req: SyncRequest, db_path: Path) -> dict[str, str]:
     """Sync the analysis record to all configured and enabled destinations.
     """
-    from web.library import load_analysis_detail
+    from web.library import load_analysis_detail, update_analysis_sync_status
     try:
+        # Mark syncing in progress
+        update_analysis_sync_status(analysis_id, "syncing", None, None, db_path)
         data = load_analysis_detail(analysis_id, db_path)
     except Exception as exc:
+        update_analysis_sync_status(analysis_id, "failed", str(exc), None, db_path)
         raise Exception(f"Failed to load analysis record: {exc}") from exc
 
     results = {}
@@ -435,10 +438,18 @@ def sync_analysis(analysis_id: str, sync_req: SyncRequest, db_path: Path) -> dic
             errors.append(f"Feishu: {exc}")
 
     if not results and not errors:
-        raise Exception("没有配置任何同步的目标。请在“设置”中填写 Notion、Obsidian 或飞书配置。")
+        err_msg = "没有配置任何同步的目标。请在“设置”中填写 Notion、Obsidian 或飞书配置。"
+        update_analysis_sync_status(analysis_id, "failed", err_msg, None, db_path)
+        raise Exception(err_msg)
 
+    # Persist results in DB
+    platforms_str = ",".join(results.keys()) if results else None
     if errors:
-        results["errors"] = "; ".join(errors)
-        logger.error(f"Note sync failed for analysis {analysis_id}: {results['errors']}")
+        error_str = "; ".join(errors)
+        results["errors"] = error_str
+        logger.error(f"Note sync failed for analysis {analysis_id}: {error_str}")
+        update_analysis_sync_status(analysis_id, "failed", error_str, platforms_str, db_path)
+    else:
+        update_analysis_sync_status(analysis_id, "success", None, platforms_str, db_path)
 
     return results

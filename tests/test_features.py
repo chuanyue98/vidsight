@@ -167,3 +167,37 @@ def test_proofread_subtitles_fallback_on_error(mock_chat):
     # Verifies it fell back to original ASR lines
     assert len(result) == 1
     assert result[0]["text"] == "original raw text"
+
+
+def test_truncated_json_list_repair():
+    truncated_json = '[{"start": 0.0, "end": 2.0, "text": "Hello"}, {"start": 2.0, "end":'
+    assert extract_json_list(truncated_json) == [{"start": 0.0, "end": 2.0, "text": "Hello"}]
+
+
+def test_chunk_lines_by_char_limit():
+    from web.summarization import chunk_lines_by_char_limit
+    lines = [
+        {"text": "A" * 500},
+        {"text": "B" * 500},
+        {"text": "C" * 500},
+    ]
+    # Max chars 800 should split each 500-char line into its own chunk
+    chunks = chunk_lines_by_char_limit(lines, max_chars=800, max_lines=10)
+    assert len(chunks) == 3
+    assert len(chunks[0]) == 1
+    assert len(chunks[1]) == 1
+    assert len(chunks[2]) == 1
+
+
+@patch("web.summarization.openai_chat_completion")
+def test_proofread_subtitles_title_context(mock_chat):
+    lines = [{"start": 0.0, "end": 2.0, "text": "test"}]
+    mock_chat.return_value = json.dumps([{"start": 0.0, "end": 2.0, "text": "test"}])
+    
+    config = ProofreadRequest(api_key="key")
+    proofread_subtitles("My Awesome Video Title", lines, config)
+    
+    args, kwargs = mock_chat.call_args
+    messages = kwargs["messages"]
+    system_msg = messages[0]["content"]
+    assert "My Awesome Video Title" in system_msg
