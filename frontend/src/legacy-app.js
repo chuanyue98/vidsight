@@ -543,6 +543,9 @@ function renderReadingMode(transcript) {
     const container = $("wb-reading-content");
     if (!container) return;
 
+    const searchInput = $("reading-search-input");
+    if (searchInput) searchInput.value = "";
+
     container.innerHTML = "";
     readingParagraphs = [];
     readingLines = [];
@@ -1476,6 +1479,21 @@ function initApp() {
       
       notify("正在进行 AI 字幕校对，请稍候...", "info");
       
+      const parent = $("wb-reading-col");
+      let overlay = null;
+      if (parent) {
+          parent.style.position = "relative";
+          overlay = document.createElement("div");
+          overlay.id = "proofread-loading-overlay";
+          overlay.style.cssText = "position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(11, 13, 17, 0.85); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:50; border-radius:12px;";
+          overlay.innerHTML = `
+              <span class="vs-spin" style="width: 32px; height: 32px; border-width: 3px;"></span>
+              <span style="font-size: 14px; font-weight: 600; color: var(--fg);">AI 正在智能校对字幕...</span>
+              <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">这大约需要 10-30 秒，完成后将自动刷新页面</span>
+          `;
+          parent.appendChild(overlay);
+      }
+      
       try {
           const res = await proofreadSubtitles(currentVideoId);
           if (res.status === "ok") {
@@ -1486,6 +1504,8 @@ function initApp() {
           }
       } catch (err) {
           notify(`字幕校对错误: ${err.message}`, "error");
+      } finally {
+          if (overlay) overlay.remove();
       }
   };
 
@@ -1539,6 +1559,35 @@ function initApp() {
   const chkAutoScroll = $("chk-auto-scroll");
   if (chkAutoScroll) {
       chkAutoScroll.onchange = () => { autoScrollEnabled = chkAutoScroll.checked; };
+  }
+
+  const readingSearchInput = $("reading-search-input");
+  if (readingSearchInput) {
+      readingSearchInput.oninput = () => {
+          const query = readingSearchInput.value.trim().toLowerCase();
+          document.querySelectorAll("#wb-reading-content .vs-paragraph").forEach(p => {
+              const contentEl = p.querySelector(".content");
+              if (!contentEl) return;
+              
+              if (!query) {
+                  p.style.opacity = "";
+                  p.style.borderColor = "";
+                  p.style.background = "";
+                  return;
+              }
+              
+              const text = contentEl.textContent.toLowerCase();
+              if (text.includes(query)) {
+                  p.style.opacity = "1";
+                  p.style.borderColor = "var(--accent-line)";
+                  p.style.background = "var(--accent-tint)";
+              } else {
+                  p.style.opacity = "0.2";
+                  p.style.borderColor = "";
+                  p.style.background = "";
+              }
+          });
+      };
   }
 
   // Drag & Drop / Upload

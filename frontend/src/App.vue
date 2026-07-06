@@ -306,6 +306,10 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                                 <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">自动跟进播放进度</span>
                             </label>
                         </div>
+                        <div style="margin-bottom: 12px; position: relative;">
+                            <span class="material-symbols-outlined" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--fg-subtle);">search</span>
+                            <input id="reading-search-input" type="text" class="vs-url" style="width: 100%; padding: 6px 10px 6px 32px; font-size: 12.5px;" placeholder="在字幕中搜索..." />
+                        </div>
                         <div id="wb-reading-content"></div>
                     </div>
                 </div>
