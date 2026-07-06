@@ -70,7 +70,7 @@ function seek(seconds) {
         <component
           v-else
           :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
-          :class="item.type === 'heading' ? '' : 'vs-searchable-block'"
+          class="vs-searchable-block"
           :style="item.type === 'heading'
             ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
             : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"

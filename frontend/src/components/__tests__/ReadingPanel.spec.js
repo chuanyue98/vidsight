@@ -37,11 +37,16 @@ describe("ReadingPanel transcript parsing", () => {
 
   it("renders blocks transcripts as searchable text nodes plus a carousel for images", () => {
     const wrapper = mount(ReadingPanel, { props: { transcript: blocksTranscript } });
-    const blocks = wrapper.findAll(".vs-searchable-block");
-    expect(blocks).toHaveLength(2);
-    expect(blocks[0].text()).toBe("第一段");
-    expect(blocks[1].text()).toBe("第二段");
-    expect(wrapper.find("h2").text()).toBe("标题");
+    // The original renderReadingMode applied `vs-searchable-block` to both
+    // headings and paragraphs (see legacy-app.js pre-migration), so headings
+    // are searchable too — 3 matches total (1 heading + 2 paragraphs).
+    const searchableBlocks = wrapper.findAll(".vs-searchable-block");
+    expect(searchableBlocks).toHaveLength(3);
+    expect(wrapper.find("h2.vs-searchable-block").text()).toBe("标题");
+    const paragraphs = wrapper.findAll("p.vs-searchable-block");
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0].text()).toBe("第一段");
+    expect(paragraphs[1].text()).toBe("第二段");
   });
 
   it("calls readingBridge.seekTo when a time-anchor is clicked", async () => {
