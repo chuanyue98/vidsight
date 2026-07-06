@@ -114,3 +114,60 @@ describe("ReadingPanel search", () => {
     vi.useRealTimers();
   });
 });
+
+describe("ReadingPanel playback sync", () => {
+  it("highlights the paragraph and line containing the current time", async () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    wrapper.vm.updatePlaybackTime(5);
+    await wrapper.vm.$nextTick();
+    const activeParas = wrapper.findAll(".vs-paragraph.active");
+    expect(activeParas).toHaveLength(1);
+    // start times are 0,2,4,6,8,10,12 grouped [0,2,4,6,8],[10,12] -> t=5 is within first paragraph
+    expect(activeParas[0].findAll(".rline")[0].classes()).not.toContain("line-active");
+    const activeLine = wrapper.find(".rline.line-active");
+    expect(activeLine.text()).toBe("句子2"); // start=4 is the active line at t=5
+  });
+
+  it("updates highlight correctly on backward seek", async () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    wrapper.vm.updatePlaybackTime(11);
+    await wrapper.vm.$nextTick();
+    wrapper.vm.updatePlaybackTime(1);
+    await wrapper.vm.$nextTick();
+    const activeLine = wrapper.find(".rline.line-active");
+    expect(activeLine.text()).toBe("句子0");
+  });
+
+  it("only auto-scrolls when activeTab is reading/subs and autoScroll is enabled", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "summary" } });
+    wrapper.vm.updatePlaybackTime(5);
+    await wrapper.vm.$nextTick();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    await wrapper.setProps({ activeTab: "reading" });
+    wrapper.vm.updatePlaybackTime(11);
+    await wrapper.vm.$nextTick();
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("regression: a search-dimmed paragraph that is also the active (currently playing) one keeps both classes, deferring the visual suppression to the existing CSS :not(.active) rule rather than JS", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    // t=5 falls in paragraph 0 (lines starting 0,2,4,6,8); query "句子6" only matches paragraph 1.
+    wrapper.vm.updatePlaybackTime(5);
+    await wrapper.vm.$nextTick();
+    await wrapper.find("input.vs-reading-search-input").setValue("句子6");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+
+    const paragraphs = wrapper.findAll(".vs-paragraph");
+    expect(paragraphs[0].classes()).toContain("active");
+    expect(paragraphs[0].classes()).toContain("vs-search-dim");
+    // The component does not special-case this combination in JS; style.css's
+    // `.vs-paragraph.vs-search-dim:not(.active)` rule is what keeps it visible.
+    vi.useRealTimers();
+  });
+});

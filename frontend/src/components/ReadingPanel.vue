@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, nextTick } from "vue";
 import { escapeHtml, formatDuration } from "../lib/content.js";
 import { readingBridge } from "../lib/readingBridge.js";
 
@@ -7,6 +7,10 @@ const props = defineProps({
   transcript: {
     type: Object,
     default: null,
+  },
+  activeTab: {
+    type: String,
+    default: "",
   },
 });
 
@@ -70,6 +74,49 @@ const paragraphs = computed(() => {
   return out;
 });
 
+const activeParaIndex = ref(-1);
+const activeLineIndex = ref(-1);
+const autoScrollEnabled = ref(true);
+const paragraphRefs = [];
+let lastActiveLineIndex = -1;
+
+// Flat list of every line across all paragraphs, in order, mirroring the
+// previous `readingLines` cache, needed for the incremental scan below.
+const flatLines = computed(() => paragraphs.value.flat());
+
+function updatePlaybackTime(currentTime) {
+  if (paragraphs.value.length === 0) return;
+
+  let newActiveParaIndex = -1;
+  for (let i = 0; i < paragraphs.value.length; i++) {
+    if (currentTime >= paragraphs.value[i][0].start) {
+      newActiveParaIndex = i;
+    } else {
+      break;
+    }
+  }
+  if (newActiveParaIndex !== activeParaIndex.value) {
+    activeParaIndex.value = newActiveParaIndex;
+    if (autoScrollEnabled.value && (props.activeTab === "reading" || props.activeTab === "subs") && newActiveParaIndex >= 0) {
+      nextTick(() => {
+        const el = paragraphRefs[newActiveParaIndex];
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }
+  }
+
+  const lines = flatLines.value;
+  if (lines.length > 0) {
+    let idx = lastActiveLineIndex;
+    while (idx + 1 < lines.length && currentTime >= lines[idx + 1].start) idx++;
+    while (idx >= 0 && currentTime < lines[idx].start) idx--;
+    lastActiveLineIndex = idx;
+    activeLineIndex.value = idx;
+  }
+}
+
+defineExpose({ updatePlaybackTime });
+
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
 
@@ -109,11 +156,16 @@ function seek(seconds) {
     </template>
 
     <div v-else-if="hasLines">
+      <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; margin-bottom: 12px;">
+        <input type="checkbox" v-model="autoScrollEnabled" style="accent-color: var(--accent);" />
+        <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">自动跟进播放进度</span>
+      </label>
       <div
         v-for="(para, pi) in paragraphs"
         :key="pi"
+        :ref="el => { if (el) paragraphRefs[pi] = el; }"
         class="vs-paragraph"
-        :class="searchClass(para.map(l => l.text).join(' '))"
+        :class="{ ...searchClass(para.map(l => l.text).join(' ')), active: pi === activeParaIndex }"
       >
         <div class="time-anchor" :data-time="para[0].start" @click="seek(para[0].start)">
           <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
@@ -124,6 +176,7 @@ function seek(seconds) {
             v-for="(l, li) in para"
             :key="li"
             class="rline"
+            :class="{ 'line-active': flatLines.indexOf(l) === activeLineIndex }"
             :data-start="typeof l.start === 'number' ? l.start : 0"
             :title="`跳转到 ${formatDuration(Math.floor(typeof l.start === 'number' ? l.start : 0))}`"
             @click="seek(typeof l.start === 'number' ? l.start : 0)"
