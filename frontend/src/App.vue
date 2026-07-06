@@ -210,6 +210,7 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                     <button class="vs-tab" data-tab="thinking">思考</button>
                 </div>
                 <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
+                    <button class="vs-btn" id="btn-wb-sync"><span class="material-symbols-outlined mi-sm">sync</span>同步笔记</button>
                     <button class="vs-btn" id="btn-wb-copy"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
                     <button class="vs-btn primary" id="btn-wb-chat"><span class="material-symbols-outlined mi-sm">bolt</span>问答</button>
                     <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;"></div>
@@ -220,6 +221,9 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                             <button type="button" id="btn-wb-export-srt"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕 (SRT)</button>
                             <button type="button" id="btn-wb-export-vtt"><span class="material-symbols-outlined mi-sm">closed_caption</span>导出字幕 (VTT)</button>
                             <button type="button" id="btn-wb-export-txt"><span class="material-symbols-outlined mi-sm">article</span>导出文本</button>
+                            <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
+                            <button type="button" id="btn-wb-rewrite-menu"><span class="material-symbols-outlined mi-sm">edit_note</span>AI 总结改写</button>
+                            <button type="button" id="btn-wb-proofread"><span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对</button>
                         </div>
                     </div>
                 </div>
@@ -333,7 +337,7 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                 <button class="vs-btn ghost icon" style="margin-left: auto;" id="btn-settings-close"><span class="material-symbols-outlined mi-sm">close</span></button>
             </div>
             
-            <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div style="display: flex; flex-direction: column; gap: 14px; max-height: 50vh; overflow-y: auto; padding-right: 6px;">
                 <div>
                     <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Base</label>
                     <input id="api_base" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="https://api.deepseek.com/v1" />
@@ -388,9 +392,75 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                     </label>
                 </div>
 
-                <div style="border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px;">
-                    <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save">
-                        保存配置
+                <div style="border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;">
+                    <h3 style="font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--fg);">笔记自动同步</h3>
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
+                        <div>
+                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Notion API Key</label>
+                            <input id="notion_api_key" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="secret_..." />
+                        </div>
+                        <div>
+                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Notion Database/Page ID</label>
+                            <input id="notion_parent_id" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="输入 32 位 Notion ID" />
+                        </div>
+                        <div>
+                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Obsidian Vault 路径</label>
+                            <input id="obsidian_vault_path" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="例如: /Users/username/Obsidian/Vault" />
+                        </div>
+                        <div>
+                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 App ID</label>
+                            <input id="feishu_app_id" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="cli_..." />
+                        </div>
+                        <div>
+                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 App Secret</label>
+                            <input id="feishu_app_secret" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="App 密钥" />
+                        </div>
+                        <div>
+                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 文件夹 Token (可选)</label>
+                            <input id="feishu_folder_token" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="新建文档所在的文件夹 Token" />
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; margin-top: 4px;">
+                            <input type="checkbox" id="sync_on_complete" style="accent-color: var(--accent);" />
+                            <span style="font-size: 13px; color: var(--accent); font-weight: 600;">解析完成后自动同步笔记</span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <div style="border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px;">
+                <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save">
+                    保存配置
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- AI Rewrite Modal -->
+    <div id="rewrite-modal" class="vs-screen hidden" style="position: absolute; inset: 0; background: rgba(0,0,0,0.8); z-index: 101; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
+        <div class="vs-card" style="width: 100%; max-width: 400px; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--sh-4);">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <span class="material-symbols-outlined" style="color: var(--accent);">edit_note</span>
+                <h2 style="font-size: 16px; font-weight: 600;">AI 总结改写</h2>
+                <button class="vs-btn ghost icon" style="margin-left: auto;" id="btn-rewrite-close"><span class="material-symbols-outlined mi-sm">close</span></button>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+                <div>
+                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">改写风格</label>
+                    <select id="rewrite_style" class="vs-url" style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);">
+                        <option value="concise">极简要点 (Concise)</option>
+                        <option value="professional" selected>专业深入 (Professional)</option>
+                        <option value="colloquial">通俗易懂 (Colloquial)</option>
+                        <option value="detailed">详细全面 (Detailed)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">自定义指令 (可选)</label>
+                    <textarea id="rewrite_custom_prompt" class="vs-url" rows="3" style="width: 100%; padding: 8px 12px; resize: vertical; font-size: 12px;" placeholder="例如: 突出技术架构细节，使用 Markdown 表格..."></textarea>
+                </div>
+                <div style="border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;">
+                    <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-rewrite-submit">
+                        <span class="vs-spin hidden" id="rewrite-spinner" style="border-top-color: currentColor; margin-right: 6px;"></span>
+                        开始改写
                     </button>
                 </div>
             </div>

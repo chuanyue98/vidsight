@@ -9,6 +9,13 @@ const DEFAULT_CONFIG = {
   use_llm: true,
   allow_asr: true,
   allow_archive: false,
+  notion_api_key: "",
+  notion_parent_id: "",
+  obsidian_vault_path: "",
+  feishu_app_id: "",
+  feishu_app_secret: "",
+  feishu_folder_token: "",
+  sync_on_complete: false,
 };
 
 const stored = (key, fallback) => localStorage.getItem(key) ?? fallback;
@@ -24,6 +31,13 @@ export const getAnalysisConfig = () => ({
   use_llm: localStorage.getItem("use_llm") !== "false",
   allow_asr: localStorage.getItem("allow_asr") !== "false",
   allow_archive: localStorage.getItem("allow_archive") === "true",
+  notion_api_key: stored("notion_api_key", DEFAULT_CONFIG.notion_api_key),
+  notion_parent_id: stored("notion_parent_id", DEFAULT_CONFIG.notion_parent_id),
+  obsidian_vault_path: stored("obsidian_vault_path", DEFAULT_CONFIG.obsidian_vault_path),
+  feishu_app_id: stored("feishu_app_id", DEFAULT_CONFIG.feishu_app_id),
+  feishu_app_secret: stored("feishu_app_secret", DEFAULT_CONFIG.feishu_app_secret),
+  feishu_folder_token: stored("feishu_folder_token", DEFAULT_CONFIG.feishu_folder_token),
+  sync_on_complete: localStorage.getItem("sync_on_complete") === "true",
 });
 
 export const createAnalyzePayload = (url) => ({
@@ -42,6 +56,13 @@ export const createLocalAnalysisFormData = (file) => {
   formData.append("asr_model", config.asr_model);
   formData.append("asr_language", config.asr_language);
   formData.append("use_llm", String(config.use_llm));
+  formData.append("notion_api_key", config.notion_api_key);
+  formData.append("notion_parent_id", config.notion_parent_id);
+  formData.append("obsidian_vault_path", config.obsidian_vault_path);
+  formData.append("feishu_app_id", config.feishu_app_id);
+  formData.append("feishu_app_secret", config.feishu_app_secret);
+  formData.append("feishu_folder_token", config.feishu_folder_token);
+  formData.append("sync_on_complete", String(config.sync_on_complete));
   return formData;
 };
 
@@ -132,3 +153,53 @@ export const deleteAnalyses = (ids) =>
 
 export const clearAllAnalyses = () =>
   fetchJson("/api/analyses/all/clear", { method: "DELETE" }, "清空失败");
+
+
+export const syncAnalysis = (id, payload) =>
+  fetchJson(
+    `/api/analyses/${id}/sync`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "同步失败"
+  );
+
+
+export const rewriteSummary = (id, payload) => {
+  const config = getAnalysisConfig();
+  return fetchJson(
+    `/api/analyses/${id}/rewrite`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...payload,
+        api_base: config.api_base,
+        api_key: config.api_key,
+        model: config.model,
+        temperature: config.temperature,
+      }),
+    },
+    "AI 改写失败"
+  );
+};
+
+
+export const proofreadSubtitles = (id) => {
+  const config = getAnalysisConfig();
+  return fetchJson(
+    `/api/analyses/${id}/proofread`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_base: config.api_base,
+        api_key: config.api_key,
+        model: config.model,
+      }),
+    },
+    "AI 字幕校对失败"
+  );
+};

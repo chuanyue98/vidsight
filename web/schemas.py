@@ -47,6 +47,15 @@ class AnalyzeRequest(BaseModel):
     key_point_count: int = 0
     show_emoji: bool = False
 
+    # Notes Sync integrations
+    notion_api_key: str = ""
+    notion_parent_id: str = ""
+    obsidian_vault_path: str = ""
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    feishu_folder_token: str = ""
+    sync_on_complete: bool = False
+
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key)
 
@@ -68,5 +77,39 @@ class AskRequest(BaseModel):
         return resolve_api_key(self.api_key)
 
 
+class SyncRequest(BaseModel):
+    notion_api_key: str = ""
+    notion_parent_id: str = ""
+    obsidian_vault_path: str = ""
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    feishu_folder_token: str = ""
+
+
+class RewriteRequest(BaseModel):
+    style: str = ""
+    custom_prompt: str = ""
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    temperature: float = 0.2
+    max_tokens: int = 4096
+    request_timeout: float = 60.0
+
+    def effective_api_key(self) -> str:
+        return resolve_api_key(self.api_key)
+
+
+class ProofreadRequest(BaseModel):
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    request_timeout: float = 120.0
+
+    def effective_api_key(self) -> str:
+        return resolve_api_key(self.api_key)
+
+
 class DeleteRequest(BaseModel):
     ids: list[str]
+

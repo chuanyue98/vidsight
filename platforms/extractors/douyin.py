@@ -215,11 +215,12 @@ def fetch_detail_from_share_page(aweme_id: str) -> dict:
     author.nickname, video.play_addr/duration/cover, images.
     """
     html = fetch_text(SHARE_PAGE.format(aweme_id=aweme_id), headers={"User-Agent": MOBILE_UA})
-    match_obj = re.search(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", html, re.S)
+    match_obj = re.search(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", html, re.S)
     if not match_obj:
         raise VideoSummaryError("抖音分享页中未找到作品数据。")
+    raw = match_obj.group(1).strip().rstrip(";")
     try:
-        data = json.loads(match_obj.group(1))
+        data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise VideoSummaryError("抖音分享页数据解析失败。") from exc
 

@@ -576,6 +576,24 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
         }
 
 
+def update_analysis_transcript(
+    analysis_id: str,
+    plain_text: str,
+    timestamped_text: str,
+    lines: list[dict],
+    db_path: Path
+) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE analyses
+            SET plain_text = ?, timestamped_text = ?, lines_json = ?
+            WHERE id = ?
+            """,
+            (plain_text, timestamped_text, json.dumps(lines), analysis_id),
+        )
+
+
 def delete_archive(entry_id: str, archive_dir: Path) -> None:
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
     if not safe_id:

@@ -130,12 +130,12 @@ def extract_initial_state(page_html: str) -> dict:
     match_obj = re.search(r'id="js-initialData" type="[^"]+">(.*?)</script>', page_html, re.S)
     if not match_obj:
         # Fallback to window.__INITIAL_STATE__
-        match_obj = re.search(r'window\.__INITIAL_STATE__\s*=\s*(.*?);</script>', page_html, re.S)
+        match_obj = re.search(r'window\.__INITIAL_STATE__\s*=\s*(.*?)</script>', page_html, re.S)
         
     if not match_obj:
         raise VideoSummaryError("未能解析知乎页面信息，未找到 initialData 或 INITIAL_STATE。")
     
-    raw = match_obj.group(1).strip()
+    raw = match_obj.group(1).strip().rstrip(";")
     try:
         return json.loads(raw).get("initialState", {})
     except json.JSONDecodeError as exc:

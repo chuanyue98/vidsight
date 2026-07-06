@@ -281,3 +281,72 @@ async def test_delete_analysis(client):
     response = await client.delete("/api/analyses/BV789")
     assert response.status_code == 200
     assert (await client.get("/api/analyses/BV789")).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_sync_record_api(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVsync", "Sync Test", json.dumps({"title": "Summary"})))
+
+    with patch("web.sync.sync_analysis", return_value={"notion": "https://notion.so/page1"}) as mock_sync:
+        resp = await client.post(
+            "/api/analyses/BVsync/sync",
+            json={"notion_api_key": "notionkey", "notion_parent_id": "notionpage"},
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"notion": "https://notion.so/page1"}
+    assert mock_sync.called
+
+
+@pytest.mark.anyio
+async def test_rewrite_summary_api(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVrewrite", "Rewrite Test", json.dumps({"overview": "old summary"})))
+
+    new_mock_summary = {"overview": "new summary", "key_points": ["pt"]}
+    with patch("web.app.rewrite_summary", return_value=new_mock_summary) as mock_rewrite:
+        resp = await client.post(
+            "/api/analyses/BVrewrite/rewrite",
+            json={"style": "concise", "api_key": "test-key"},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["summary"] == new_mock_summary
+    assert mock_rewrite.called
+
+    # Check database was updated
+    get_resp = await client.get("/api/analyses/BVrewrite")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["summary"]["overview"] == "new summary"
+
+
+@pytest.mark.anyio
+async def test_proofread_subtitles_api(client):
+    original_lines = [{"start": 0.0, "end": 2.0, "text": "hello raw ASR text"}]
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, lines_json, plain_text, timestamped_text)
+            VALUES (?, ?, ?, ?, ?)
+        """, ("BVproofread", "Proofread Test", json.dumps(original_lines), "hello raw ASR text", "[00:00-00:02] hello raw ASR text"))
+
+    corrected_lines = [{"start": 0.0, "end": 2.0, "text": "Hello, clean text."}]
+    with patch("web.app.proofread_subtitles", return_value=corrected_lines) as mock_proof:
+        resp = await client.post(
+            "/api/analyses/BVproofread/proofread",
+            json={"api_key": "test-key"},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["transcript"]["lines"] == corrected_lines
+    assert "Hello, clean" in resp.json()["transcript"]["plain_text"]
+    assert mock_proof.called
+
+    # Check database was updated
+    get_resp = await client.get("/api/analyses/BVproofread")
+    assert get_resp.status_code == 200
+    assert get_resp.json()["transcript"]["plain_text"] == "Hello, clean text."
+

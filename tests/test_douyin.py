@@ -14,6 +14,8 @@ def test_match_url_forms():
     assert douyin.match("https://www.douyin.com/video/1234567")
     assert douyin.match("https://v.douyin.com/SyGZDomfHGU/")
     assert not douyin.match("https://www.bilibili.com/")
+    assert not douyin.match("https://attacker.com/douyin.com/")
+    assert not douyin.match("https://douyin.com.attacker.com/")
 
 
 def test_extract_long_article(monkeypatch):
@@ -170,3 +172,16 @@ def test_fetch_detail_combines_errors_when_both_fail(monkeypatch):
     except douyin.VideoSummaryError as exc:
         assert "详情接口失败" in str(exc)
         assert "分享页" in str(exc)
+
+
+def test_share_page_with_semicolon(monkeypatch):
+    html_with_semicolon = SHARE_PAGE_HTML.replace("window._ROUTER_DATA = ", "window._ROUTER_DATA = ").replace("</script>", "; </script>")
+    
+    def api_fails(aweme_id):
+        raise douyin.VideoSummaryError("api failed")
+
+    monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: html_with_semicolon)
+    detail = douyin.fetch_detail("7658669664016338186")
+    assert detail["desc"] == "分享页标题"
+

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import urllib.error
 import urllib.request
@@ -10,6 +11,8 @@ from core import VideoSummaryError, build_document_outline, summarize
 from platforms.base import ContentInfo
 from web.schemas import AnalyzeRequest, DEFAULT_API_BASE
 
+
+logger = logging.getLogger(__name__)
 
 DOCUMENT_TYPES = {"article", "answer", "note", "post"}
 
@@ -339,3 +342,145 @@ def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
         "summary_text": "\n".join(f"- {bullet}" for bullet in local["bullets"]),
         "mode": "local",
     }
+
+
+def rewrite_summary(
+    title: str,
+    current_summary: dict,
+    style: str,
+    custom_prompt: str,
+    config: Any,
+) -> dict:
+    """Rewrite a summary using LLM under a requested style or custom prompt.
+    """
+    style_prompts = {
+        "concise": "极简风格，使用简短的要点，突出最核心的信息，过滤细枝末节。",
+        "professional": "专业深入风格，使用严谨的行业术语，突出商业、技术或学术层面的深度逻辑与洞察。",
+        "colloquial": "通俗易懂风格，使用口语化、接地气的语言，就像向朋友介绍一样，通俗易懂。",
+        "detailed": "详细全面风格，保留尽可能多的关键细节与背景逻辑，论述详实。",
+    }
+    
+    style_instruction = style_prompts.get(style, "")
+    if custom_prompt.strip():
+        style_instruction += f"\n用户特定要求：{custom_prompt.strip()}"
+        
+    system = (
+        "你是一个专业的内容改写助手。你需要将已有的结构化总结按照用户要求的风格和提示词进行改写。"
+        "必须保持输出格式为相同的 JSON 结构。不要胡编乱造，保持原意，只改变表述风格和结构。"
+    )
+    
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": f"""请改写以下总结。
+《{title}》的当前总结：
+{json.dumps(current_summary, ensure_ascii=False, indent=2)}
+
+改写风格要求：
+{style_instruction}
+
+必须返回完全合法的 JSON，字段名与上面一致（title, overview, key_points, chapter_outline, keywords, action_items）。
+格式必须如：
+{{
+  "title": "...",
+  "overview": "...",
+  "key_points": ["...", "..."],
+  "chapter_outline": [{{ "timestamp": "...", "title": "...", "summary": "..." }}, ...],
+  "keywords": ["...", "..."],
+  "action_items": ["...", "..."]
+}}
+"""}
+    ]
+    
+    raw_response = openai_chat_completion(
+        api_base=config.api_base,
+        api_key=config.effective_api_key(),
+        model=config.model,
+        messages=messages,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+        timeout=config.request_timeout,
+    )
+    
+    try:
+        return extract_json_object(raw_response)
+    except Exception as exc:
+        raise VideoSummaryError(f"模型改写后的响应无法解析为 JSON: {raw_response[:200]}") from exc
+
+
+def extract_json_list(text: str) -> list[Any]:
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("[")
+    if start == -1:
+        raise ValueError("no json list found")
+    end = cleaned.rfind("]")
+    if end > start:
+        try:
+            return json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError:
+            pass
+    raise ValueError("no matching bracket found")
+
+
+def proofread_subtitles(
+    title: str,
+    lines: list[dict],
+    config: Any,
+) -> list[dict]:
+    """Proofread subtitle lines to correct typos, homophones, and errors via LLM,
+    preserving the timing and structure of each line.
+    """
+    if not lines:
+        return []
+        
+    chunk_size = 30
+    proofread_lines = []
+    
+    system_prompt = (
+        "你是一个专业的视频字幕校对助手。你需要对给出的 Whisper 语音识别（ASR）文本进行校对。\n"
+        "任务：纠正同音别字、拼写错误、错误的语气词、分词错误并优化标点。\n"
+        "重要规则：\n"
+        "1. 必须保持原有 JSON 列表结构，不要增加、删除、合并或拆分任何行。\n"
+        "2. 保持每一行的 start 和 end 浮点数值绝对不变！只修改 text 字段中的文本。\n"
+        "3. 不要添加任何解释，只返回修改后的 JSON 列表。\n"
+        "4. 输出必须是合法的 JSON 格式列表。"
+    )
+    
+    for i in range(0, len(lines), chunk_size):
+        chunk = lines[i:i+chunk_size]
+        chunk_json = json.dumps(chunk, ensure_ascii=False)
+        
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"请校对以下字幕行：\n{chunk_json}"}
+        ]
+        
+        raw_response = openai_chat_completion(
+            api_base=config.api_base,
+            api_key=config.effective_api_key(),
+            model=config.model,
+            messages=messages,
+            temperature=0.1,
+            max_tokens=4096,
+            timeout=config.request_timeout,
+        )
+        
+        try:
+            corrected_chunk = extract_json_list(raw_response)
+        except Exception:
+            corrected_chunk = None
+                
+        if not isinstance(corrected_chunk, list) or len(corrected_chunk) != len(chunk):
+            logger.warning("Proofreading chunk failed or returned mismatched list, falling back to original lines.")
+            proofread_lines.extend(chunk)
+        else:
+            for orig, corr in zip(chunk, corrected_chunk):
+                proofread_lines.append({
+                    "start": orig["start"],
+                    "end": orig["end"],
+                    "text": corr.get("text", orig["text"])
+                })
+                
+    return proofread_lines
+
