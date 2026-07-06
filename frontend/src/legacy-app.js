@@ -44,6 +44,8 @@ let currentVideoId = null;
 let procAbortController = null;
 let chatHistory = []; // {role, content} turns for the current record's QA
 let chatBusy = false;
+let isProofreading = false;
+let proofreadingVideoId = null;
 let lastParseAction = null;
 let procRunId = 0;
 
@@ -582,6 +584,7 @@ function renderReadingMode(transcript) {
                 el.textContent = b.text;
                 el.style.cssText = "color:var(--fg-2); line-height:1.8; margin:0 0 14px;";
             }
+            el.classList.add("vs-searchable-block");
             container.appendChild(el);
         }
         return;
@@ -1103,6 +1106,10 @@ async function sendChatMessage() {
 }
 
 async function viewDetail(id) {
+    if (isProofreading && id !== proofreadingVideoId) {
+        notify("AI 字幕校对进行中，请稍候再切换", "info");
+        return;
+    }
     try {
         debugLog("[Data] Fetching detail for:", id);
         const data = await getAnalysisDetail(id);
@@ -1466,9 +1473,9 @@ function initApp() {
   };
 
   if ($("btn-wb-proofread")) $("btn-wb-proofread").onclick = async () => {
-      if (!currentVideoId) return;
+      if (!currentVideoId || isProofreading) return;
       $("wb-more-menu")?.classList.add("hidden");
-      
+
       const ok = await confirmDialog({
           title: "AI 字幕校对",
           message: "确定开始 AI 字幕校对吗？这会使用大模型对当前识别的字幕做纠错和润色，可能需要 10-30 秒时间。",
@@ -1476,36 +1483,41 @@ function initApp() {
           danger: false,
       });
       if (!ok) return;
-      
+
+      isProofreading = true;
+      proofreadingVideoId = currentVideoId;
+      const btn = $("btn-wb-proofread");
+      if (btn) btn.disabled = true;
+
       notify("正在进行 AI 字幕校对，请稍候...", "info");
-      
-      const parent = $("wb-reading-col");
-      let overlay = null;
-      if (parent) {
-          parent.style.position = "relative";
-          overlay = document.createElement("div");
-          overlay.id = "proofread-loading-overlay";
-          overlay.style.cssText = "position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(11, 13, 17, 0.85); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:50; border-radius:12px;";
-          overlay.innerHTML = `
-              <span class="vs-spin" style="width: 32px; height: 32px; border-width: 3px;"></span>
-              <span style="font-size: 14px; font-weight: 600; color: var(--fg);">AI 正在智能校对字幕...</span>
-              <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">这大约需要 10-30 秒，完成后将自动刷新页面</span>
-          `;
-          parent.appendChild(overlay);
-      }
-      
+
+      // Fixed to the viewport (not scoped to wb-reading-col) so it stays visible
+      // regardless of which workbench tab is active when the operation starts.
+      const overlay = document.createElement("div");
+      overlay.id = "proofread-loading-overlay";
+      overlay.style.cssText = "position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(11, 13, 17, 0.85); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:9999;";
+      overlay.innerHTML = `
+          <span class="vs-spin" style="width: 32px; height: 32px; border-width: 3px;"></span>
+          <span style="font-size: 14px; font-weight: 600; color: var(--fg);">AI 正在智能校对字幕...</span>
+          <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">这大约需要 10-30 秒，完成后将自动刷新页面</span>
+      `;
+      document.body.appendChild(overlay);
+
       try {
           const res = await proofreadSubtitles(currentVideoId);
           if (res.status === "ok") {
               notify("字幕校对完成", "success");
-              viewDetail(currentVideoId);
+              await viewDetail(currentVideoId);
           } else {
               notify("字幕校对失败", "error");
           }
       } catch (err) {
           notify(`字幕校对错误: ${err.message}`, "error");
       } finally {
-          if (overlay) overlay.remove();
+          overlay.remove();
+          isProofreading = false;
+          proofreadingVideoId = null;
+          if (btn) btn.disabled = false;
       }
   };
 
@@ -1563,31 +1575,20 @@ function initApp() {
 
   const readingSearchInput = $("reading-search-input");
   if (readingSearchInput) {
-      readingSearchInput.oninput = () => {
-          const query = readingSearchInput.value.trim().toLowerCase();
-          document.querySelectorAll("#wb-reading-content .vs-paragraph").forEach(p => {
-              const contentEl = p.querySelector(".content");
-              if (!contentEl) return;
-              
-              if (!query) {
-                  p.style.opacity = "";
-                  p.style.borderColor = "";
-                  p.style.background = "";
-                  return;
-              }
-              
-              const text = contentEl.textContent.toLowerCase();
-              if (text.includes(query)) {
-                  p.style.opacity = "1";
-                  p.style.borderColor = "var(--accent-line)";
-                  p.style.background = "var(--accent-tint)";
-              } else {
-                  p.style.opacity = "0.2";
-                  p.style.borderColor = "";
-                  p.style.background = "";
-              }
-          });
+      const applySearchState = (el, textEl, query) => {
+          el.classList.remove("vs-search-match", "vs-search-dim");
+          if (!query || !textEl) return;
+          const matches = textEl.textContent.toLowerCase().includes(query);
+          el.classList.add(matches ? "vs-search-match" : "vs-search-dim");
       };
+
+      readingSearchInput.oninput = debounce(() => {
+          const query = readingSearchInput.value.trim().toLowerCase();
+          // readingParagraphs is already cached by renderReadingMode, so the
+          // per-line-transcript case avoids a fresh DOM query on every keystroke.
+          readingParagraphs.forEach(({ el }) => applySearchState(el, el.querySelector(".content"), query));
+          document.querySelectorAll("#wb-reading-content .vs-searchable-block").forEach(el => applySearchState(el, el, query));
+      }, 150);
   }
 
   // Drag & Drop / Upload
