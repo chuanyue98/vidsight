@@ -70,6 +70,9 @@ def init_db(db_path: Path) -> None:
                 archive_json TEXT,
                 blocks_json TEXT,
                 content_type TEXT,
+                sync_status TEXT,
+                sync_error TEXT,
+                sync_platforms TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -80,6 +83,9 @@ def init_db(db_path: Path) -> None:
             "platform TEXT",
             "media_url TEXT",
             "images_json TEXT",
+            "sync_status TEXT",
+            "sync_error TEXT",
+            "sync_platforms TEXT",
         ):
             try:
                 conn.execute(f"ALTER TABLE analyses ADD COLUMN {column}")
@@ -563,6 +569,9 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
                 "media_url": row["media_url"],
                 "content_type": row["content_type"],
                 "images": images_data,
+                "sync_status": row["sync_status"],
+                "sync_error": row["sync_error"],
+                "sync_platforms": row["sync_platforms"],
             },
             "transcript": {
                 "plain_text": row["plain_text"],
@@ -591,6 +600,27 @@ def update_analysis_transcript(
             WHERE id = ?
             """,
             (plain_text, timestamped_text, json.dumps(lines, ensure_ascii=False), analysis_id),
+        )
+
+
+
+
+
+def update_analysis_sync_status(
+    analysis_id: str,
+    status: str,
+    error: str | None,
+    platforms: str | None,
+    db_path: Path
+) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE analyses
+            SET sync_status = ?, sync_error = ?, sync_platforms = ?
+            WHERE id = ?
+            """,
+            (status, error, platforms, analysis_id),
         )
 
 

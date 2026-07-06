@@ -828,6 +828,48 @@ function renderWorkbench(data, procTime = "0.0") {
 
   // Default to summary tab
   switchWorkbenchTab('summary');
+  updateSyncStatusBadge(video);
+}
+
+function updateSyncStatusBadge(video) {
+  const badge = $("wb-sync-status-badge");
+  if (!badge) return;
+  
+  const status = video.sync_status;
+  const error = video.sync_error;
+  const platforms = video.sync_platforms;
+  
+  if (!status) {
+    badge.style.display = "none";
+    return;
+  }
+  
+  badge.style.display = "inline-flex";
+  badge.title = "";
+  
+  if (status === "syncing") {
+    badge.style.background = "var(--accent-tint)";
+    badge.style.color = "var(--accent-hi)";
+    badge.style.border = "1px solid var(--accent-line)";
+    badge.innerHTML = `<span class="vs-spin" style="border-top-color: currentColor; width: 10px; height: 10px;"></span>同步中...`;
+  } else if (status === "success") {
+    badge.style.background = "rgba(127, 184, 154, 0.12)";
+    badge.style.color = "var(--ok)";
+    badge.style.border = "1px solid rgba(127, 184, 154, 0.28)";
+    const platLabels = platforms ? platforms.split(",").map(p => {
+        if (p === "notion") return "Notion";
+        if (p === "obsidian") return "Obsidian";
+        if (p === "feishu") return "飞书";
+        return p;
+    }).join("/") : "笔记";
+    badge.innerHTML = `<span class="material-symbols-outlined mi-sm">check_circle</span>已同步 ${platLabels}`;
+  } else if (status === "failed") {
+    badge.style.background = "rgba(219, 122, 106, 0.12)";
+    badge.style.color = "var(--err)";
+    badge.style.border = "1px solid rgba(219, 122, 106, 0.28)";
+    badge.title = error || "未知错误";
+    badge.innerHTML = `<span class="material-symbols-outlined mi-sm">error</span>同步失败 (悬停看详情)`;
+  }
 }
 
 function createLocalPlayerContainer() {
@@ -1330,6 +1372,7 @@ function initApp() {
       const origText = btn.innerHTML;
       btn.disabled = true;
       btn.innerHTML = `<span class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>同步中...`;
+      updateSyncStatusBadge({ sync_status: "syncing" });
       
       try {
           const config = getAnalysisConfig();
@@ -1343,9 +1386,25 @@ function initApp() {
           });
           
           let successMsgs = [];
-          if (results.notion && results.notion !== "Notion credentials missing") successMsgs.push("Notion 同步成功");
-          if (results.obsidian && results.obsidian !== "Obsidian vault path missing") successMsgs.push("Obsidian 同步成功");
-          if (results.feishu && results.feishu !== "Feishu credentials missing") successMsgs.push("飞书同步成功");
+          const syncedPlats = [];
+          if (results.notion) {
+              successMsgs.push("Notion 同步成功");
+              syncedPlats.push("notion");
+          }
+          if (results.obsidian) {
+              successMsgs.push("Obsidian 同步成功");
+              syncedPlats.push("obsidian");
+          }
+          if (results.feishu) {
+              successMsgs.push("飞书同步成功");
+              syncedPlats.push("feishu");
+          }
+          
+          updateSyncStatusBadge({
+              sync_status: results.errors ? "failed" : "success",
+              sync_error: results.errors || null,
+              sync_platforms: syncedPlats.join(",") || null
+          });
           
           if (results.errors) {
               notify(`部分同步失败: ${results.errors}`, "error");
@@ -1355,6 +1414,7 @@ function initApp() {
               notify("同步完成，但未检测到有效的配置", "info");
           }
       } catch (err) {
+          updateSyncStatusBadge({ sync_status: "failed", sync_error: err.message });
           notify(`同步失败: ${err.message}`, "error");
       } finally {
           btn.disabled = false;

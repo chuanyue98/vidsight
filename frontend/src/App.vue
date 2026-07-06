@@ -210,6 +210,7 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
                     <button class="vs-tab" data-tab="thinking">思考</button>
                 </div>
                 <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
+                    <span id="wb-sync-status-badge" style="font-size: 11.5px; padding: 3px 8px; border-radius: 4px; display: none; align-items: center; gap: 4px;"></span>
                     <button class="vs-btn" id="btn-wb-sync"><span class="material-symbols-outlined mi-sm">sync</span>同步笔记</button>
                     <button class="vs-btn" id="btn-wb-copy"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
                     <button class="vs-btn primary" id="btn-wb-chat"><span class="material-symbols-outlined mi-sm">bolt</span>问答</button>

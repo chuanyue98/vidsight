@@ -407,6 +407,24 @@ def rewrite_summary(
         raise VideoSummaryError(f"模型改写后的响应无法解析为 JSON: {raw_response[:200]}") from exc
 
 
+def _repair_truncated_json_list(text: str) -> str:
+    start = text.find("[")
+    if start == -1:
+        return text
+    
+    content = text[start:]
+    idx = content.rfind("}")
+    while idx != -1:
+        candidate = content[:idx+1] + "]"
+        try:
+            json.loads(candidate)
+            return candidate
+        except json.JSONDecodeError:
+            content = content[:idx]
+            idx = content.rfind("}")
+    return text
+
+
 def extract_json_list(text: str) -> list[Any]:
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
@@ -414,13 +432,39 @@ def extract_json_list(text: str) -> list[Any]:
     start = cleaned.find("[")
     if start == -1:
         raise ValueError("no json list found")
+    
+    # Try normal parsing first
     end = cleaned.rfind("]")
     if end > start:
         try:
             return json.loads(cleaned[start : end + 1])
         except json.JSONDecodeError:
             pass
-    raise ValueError("no matching bracket found")
+            
+    # Try repair if normal parsing fails
+    try:
+        repaired = _repair_truncated_json_list(cleaned)
+        return json.loads(repaired)
+    except Exception as exc:
+        raise ValueError("failed to parse or repair json list") from exc
+
+
+def chunk_lines_by_char_limit(lines: list[dict], max_chars: int = 1200, max_lines: int = 40) -> list[list[dict]]:
+    chunks = []
+    current_chunk = []
+    current_char_count = 0
+    for line in lines:
+        text_len = len(line.get("text", ""))
+        if (current_chunk and (current_char_count + text_len > max_chars or len(current_chunk) >= max_lines)):
+            chunks.append(current_chunk)
+            current_chunk = [line]
+            current_char_count = text_len
+        else:
+            current_chunk.append(line)
+            current_char_count += text_len
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
 
 
 def proofread_subtitles(
@@ -434,11 +478,11 @@ def proofread_subtitles(
     if not lines:
         return []
         
-    chunk_size = 30
+    chunks = chunk_lines_by_char_limit(lines, max_chars=1200, max_lines=40)
     proofread_lines = []
     
     system_prompt = (
-        "你是一个专业的视频字幕校对助手。你需要对给出的 Whisper 语音识别（ASR）文本进行校对。\n"
+        f"你是一个专业的视频字幕校对助手。你需要对视频《{title}》的 Whisper 语音识别（ASR）文本进行校对。\n"
         "任务：纠正同音别字、拼写错误、错误的语气词、分词错误并优化标点。\n"
         "重要规则：\n"
         "1. 必须保持原有 JSON 列表结构，不要增加、删除、合并或拆分任何行。\n"
@@ -447,8 +491,7 @@ def proofread_subtitles(
         "4. 输出必须是合法的 JSON 格式列表。"
     )
     
-    for i in range(0, len(lines), chunk_size):
-        chunk = lines[i:i+chunk_size]
+    for chunk in chunks:
         chunk_json = json.dumps(chunk, ensure_ascii=False)
         
         messages = [
@@ -471,16 +514,20 @@ def proofread_subtitles(
         except Exception:
             corrected_chunk = None
                 
-        if not isinstance(corrected_chunk, list) or len(corrected_chunk) != len(chunk) or not all(isinstance(c, dict) for c in corrected_chunk):
+        if not isinstance(corrected_chunk, list) or not all(isinstance(c, dict) for c in corrected_chunk):
             logger.warning("Proofreading chunk failed or returned mismatched list, falling back to original lines.")
             proofread_lines.extend(chunk)
         else:
-            for orig, corr in zip(chunk, corrected_chunk):
+            matched_len = min(len(chunk), len(corrected_chunk))
+            for orig, corr in zip(chunk[:matched_len], corrected_chunk[:matched_len]):
                 proofread_lines.append({
                     "start": orig["start"],
                     "end": orig["end"],
                     "text": corr.get("text", orig["text"])
                 })
+            if matched_len < len(chunk):
+                logger.warning(f"Proofread response truncated: matched {matched_len}/{len(chunk)} lines, falling back to original for the rest.")
+                proofread_lines.extend(chunk[matched_len:])
                 
     return proofread_lines
 
