@@ -80,7 +80,12 @@ def normalize_url(url: str) -> str:
 
 
 def is_douyin_url(url: str) -> bool:
-    return "douyin.com" in url
+    import urllib.parse
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        return host == "douyin.com" or host.endswith(".douyin.com")
+    except ValueError:
+        return False
 
 
 def format_time(seconds: float) -> str:

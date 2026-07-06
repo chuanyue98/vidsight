@@ -19,7 +19,7 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile
+from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile, Form
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -41,6 +41,9 @@ from web.schemas import (
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
     DEFAULT_MODEL,
+    SyncRequest,
+    RewriteRequest,
+    ProofreadRequest,
 )
 from web.library import (
     AnalysisNotFound,
@@ -56,9 +59,16 @@ from web.library import (
     prepare_archive_dir as repo_prepare_archive_dir,
     save_analysis as repo_save_analysis,
     update_analysis_summary as repo_update_analysis_summary,
+    update_analysis_transcript as repo_update_analysis_transcript,
     update_archive as repo_update_archive,
 )
-from web.summarization import answer_question, summarize_locally, summarize_with_llm
+from web.summarization import (
+    answer_question,
+    summarize_locally,
+    summarize_with_llm,
+    rewrite_summary,
+    proofread_subtitles,
+)
 
 
 logging.basicConfig(
@@ -222,6 +232,102 @@ async def ask_question(id: str, request: AskRequest):
     return {"answer": answer}
 
 
+@app.post("/api/analyses/{id}/sync")
+async def sync_record(id: str, request: SyncRequest):
+    from web.sync import sync_analysis
+    try:
+        results = await run_in_threadpool(sync_analysis, id, request, DB_PATH)
+        return results
+    except Exception as exc:
+        logger.warning("Sync endpoint error: %s", exc)
+        raise HTTPException(status_code=500, detail="笔记同步失败，请检查凭证配置后重试")
+
+
+@app.post("/api/analyses/{id}/rewrite")
+async def rewrite_record_summary(id: str, request: RewriteRequest):
+    if not request.effective_api_key():
+        raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
+    try:
+        data = await run_in_threadpool(load_analysis_detail, id)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+
+    current_summary = data.get("summary") or {}
+    title = (data.get("video") or {}).get("title") or "Video Summary"
+
+    try:
+        new_summary = await run_in_threadpool(
+            rewrite_summary,
+            title,
+            current_summary,
+            request.style,
+            request.custom_prompt,
+            request
+        )
+        await run_in_threadpool(
+            repo_update_analysis_summary,
+            id,
+            {**new_summary, "mode": "llm"},
+            DB_PATH,
+        )
+        return {"status": "ok", "summary": new_summary}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/analyses/{id}/proofread")
+async def proofread_record_subtitles(id: str, request: ProofreadRequest):
+    if not request.effective_api_key():
+        raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
+    try:
+        data = await run_in_threadpool(load_analysis_detail, id)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+
+    lines = (data.get("transcript") or {}).get("lines") or []
+    if not lines:
+        raise HTTPException(status_code=400, detail="该记录没有可校对的字幕")
+
+    title = (data.get("video") or {}).get("title") or "Video Summary"
+
+    try:
+        corrected_lines = await run_in_threadpool(
+            proofread_subtitles,
+            title,
+            lines,
+            request
+        )
+
+        from core import SubtitleLine, transcript_lines_to_text, transcript_lines_to_timestamped_text
+        subtitle_objects = [
+            SubtitleLine(start=line["start"], end=line["end"], text=line["text"])
+            for line in corrected_lines
+        ]
+
+        plain_text = transcript_lines_to_text(subtitle_objects)
+        timestamped_text = transcript_lines_to_timestamped_text(subtitle_objects)
+
+        await run_in_threadpool(
+            repo_update_analysis_transcript,
+            id,
+            plain_text,
+            timestamped_text,
+            corrected_lines,
+            DB_PATH
+        )
+
+        return {
+            "status": "ok",
+            "transcript": {
+                "plain_text": plain_text,
+                "timestamped_text": timestamped_text,
+                "lines": corrected_lines
+            }
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
 @app.post("/api/analyze")
 async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
     return await prepare_video_content_stream(request, background_tasks)
@@ -231,13 +337,20 @@ async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
 async def analyze_local(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    use_llm: bool = True,
-    api_base: str = DEFAULT_API_BASE,
-    api_key: str = "",
-    model: str = DEFAULT_MODEL,
-    temperature: float = 0.2,
-    asr_model: str = DEFAULT_ASR_MODEL,
-    asr_language: str = DEFAULT_ASR_LANGUAGE,
+    use_llm: bool = Form(True),
+    api_base: str = Form(DEFAULT_API_BASE),
+    api_key: str = Form(""),
+    model: str = Form(DEFAULT_MODEL),
+    temperature: float = Form(0.2),
+    asr_model: str = Form(DEFAULT_ASR_MODEL),
+    asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
+    notion_api_key: str = Form(""),
+    notion_parent_id: str = Form(""),
+    obsidian_vault_path: str = Form(""),
+    feishu_app_id: str = Form(""),
+    feishu_app_secret: str = Form(""),
+    feishu_folder_token: str = Form(""),
+    sync_on_complete: bool = Form(False),
 ):
     filename = file.filename or "local_file"
     # 为上传文件创建临时分析配置
@@ -250,6 +363,13 @@ async def analyze_local(
         temperature=temperature,
         asr_model=asr_model,
         asr_language=asr_language,
+        notion_api_key=notion_api_key,
+        notion_parent_id=notion_parent_id,
+        obsidian_vault_path=obsidian_vault_path,
+        feishu_app_id=feishu_app_id,
+        feishu_app_secret=feishu_app_secret,
+        feishu_folder_token=feishu_folder_token,
+        sync_on_complete=sync_on_complete,
     )
 
     async def event_generator():
@@ -271,6 +391,7 @@ async def analyze_local(
                 filename=filename,
                 config=config,
                 digest=digest,
+                background_tasks=background_tasks,
             ):
                 yield sse_message(event)
 

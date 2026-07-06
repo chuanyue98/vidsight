@@ -39,6 +39,19 @@ class AnalysisDependencies:
     update_archive: Callable[[str, dict[str, Any], Path], None]
 
 
+def _sync_request_from_config(config: AnalyzeRequest) -> "SyncRequest":
+    """Extract sync-related fields from an AnalyzeRequest into a SyncRequest."""
+    from web.schemas import SyncRequest
+    return SyncRequest(
+        notion_api_key=config.notion_api_key,
+        notion_parent_id=config.notion_parent_id,
+        obsidian_vault_path=config.obsidian_vault_path,
+        feishu_app_id=config.feishu_app_id,
+        feishu_app_secret=config.feishu_app_secret,
+        feishu_folder_token=config.feishu_folder_token,
+    )
+
+
 class AnalysisService:
     def __init__(
         self,
@@ -116,6 +129,16 @@ class AnalysisService:
                 )
                 archive_scheduled = True
 
+            if config.sync_on_complete:
+                from web.sync import sync_analysis
+                sync_req = _sync_request_from_config(config)
+                background_tasks.add_task(
+                    sync_analysis,
+                    entry_id,
+                    sync_req,
+                    self.db_path
+                )
+
             yield {"done": True, "payload": payload}
         except VideoSummaryError as exc:
             yield {"error": str(exc)}
@@ -133,6 +156,7 @@ class AnalysisService:
         filename: str,
         config: AnalyzeRequest,
         digest: Any,
+        background_tasks: BackgroundTasks,
     ) -> AsyncIterator[dict[str, Any]]:
         try:
             yield {"step": 1, "msg": "上传完成，启动本地 ASR 转写..."}
@@ -175,6 +199,17 @@ class AnalysisService:
                 transcript_extra={},
             )
             yield {"step": 4, "msg": "摘要生成完成"}
+
+            if config.sync_on_complete:
+                from web.sync import sync_analysis
+                sync_req = _sync_request_from_config(config)
+                background_tasks.add_task(
+                    sync_analysis,
+                    entry_id,
+                    sync_req,
+                    self.db_path
+                )
+
             yield {"done": True, "payload": payload}
         except Exception as exc:
             logger.exception("Local file analysis failed")

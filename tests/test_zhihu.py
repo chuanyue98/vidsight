@@ -45,8 +45,12 @@ def test_extract_initial_state_from_js_initialdata():
 
 def test_extract_initial_state_window_fallback():
     payload = json.dumps({"initialState": {"entities": {"articles": {}}}})
+    # With semicolon
     html = f"<script>window.__INITIAL_STATE__ = {payload};</script>"
     assert zhihu.extract_initial_state(html) == {"entities": {"articles": {}}}
+    # Without semicolon
+    html_no_semi = f"<script>window.__INITIAL_STATE__ = {payload}</script>"
+    assert zhihu.extract_initial_state(html_no_semi) == {"entities": {"articles": {}}}
 
 
 def test_extract_initial_state_without_initialstate_key_returns_empty():

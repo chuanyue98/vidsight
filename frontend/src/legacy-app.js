@@ -7,6 +7,10 @@ import {
     getAnalysisDetail,
     listAnalyses,
     uploadLocalAnalysis,
+    syncAnalysis,
+    rewriteSummary,
+    proofreadSubtitles,
+    getAnalysisConfig,
 } from "./lib/api.js";
 import {
     contentTypeLabel,
@@ -44,7 +48,10 @@ let lastParseAction = null;
 let procRunId = 0;
 
 // --- Config Keys ---
-const CONFIG_KEYS = ["api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive"];
+const CONFIG_KEYS = [
+    "api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "zhihu_cookies", "use_llm", "allow_asr", "allow_archive",
+    "notion_api_key", "notion_parent_id", "obsidian_vault_path", "feishu_app_id", "feishu_app_secret", "feishu_folder_token", "sync_on_complete"
+];
 
 // --- Formatting & Helpers ---
 const debounce = (fn, delay) => {
@@ -1317,6 +1324,111 @@ function initApp() {
   if ($("btn-wb-export-vtt")) $("btn-wb-export-vtt").onclick = wbExport("vtt");
   if ($("btn-wb-export-txt")) $("btn-wb-export-txt").onclick = wbExport("text");
 
+  if ($("btn-wb-sync")) $("btn-wb-sync").onclick = async () => {
+      if (!currentVideoId) return;
+      const btn = $("btn-wb-sync");
+      const origText = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<span class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>同步中...`;
+      
+      try {
+          const config = getAnalysisConfig();
+          const results = await syncAnalysis(currentVideoId, {
+              notion_api_key: config.notion_api_key,
+              notion_parent_id: config.notion_parent_id,
+              obsidian_vault_path: config.obsidian_vault_path,
+              feishu_app_id: config.feishu_app_id,
+              feishu_app_secret: config.feishu_app_secret,
+              feishu_folder_token: config.feishu_folder_token,
+          });
+          
+          let successMsgs = [];
+          if (results.notion && results.notion !== "Notion credentials missing") successMsgs.push("Notion 同步成功");
+          if (results.obsidian && results.obsidian !== "Obsidian vault path missing") successMsgs.push("Obsidian 同步成功");
+          if (results.feishu && results.feishu !== "Feishu credentials missing") successMsgs.push("飞书同步成功");
+          
+          if (results.errors) {
+              notify(`部分同步失败: ${results.errors}`, "error");
+          } else if (successMsgs.length > 0) {
+              notify(successMsgs.join(" / "), "success");
+          } else {
+              notify("同步完成，但未检测到有效的配置", "info");
+          }
+      } catch (err) {
+          notify(`同步失败: ${err.message}`, "error");
+      } finally {
+          btn.disabled = false;
+          btn.innerHTML = origText;
+      }
+  };
+
+  const toggleRewriteModal = (show) => {
+      const modal = $("rewrite-modal");
+      if (modal) {
+          modal.classList.toggle("hidden", !show);
+          modal.style.display = show ? 'flex' : 'none';
+      }
+  };
+  if ($("btn-wb-rewrite-menu")) $("btn-wb-rewrite-menu").onclick = () => {
+      $("wb-more-menu")?.classList.add("hidden");
+      toggleRewriteModal(true);
+  };
+  if ($("btn-rewrite-close")) $("btn-rewrite-close").onclick = () => toggleRewriteModal(false);
+  
+  if ($("btn-rewrite-submit")) $("btn-rewrite-submit").onclick = async () => {
+      if (!currentVideoId) return;
+      const style = $("rewrite_style").value;
+      const customPrompt = $("rewrite_custom_prompt").value;
+      
+      const btn = $("btn-rewrite-submit");
+      const spinner = $("rewrite-spinner");
+      btn.disabled = true;
+      spinner?.classList.remove("hidden");
+      
+      try {
+          const res = await rewriteSummary(currentVideoId, { style, custom_prompt: customPrompt });
+          if (res.status === "ok") {
+              notify("改写成功", "success");
+              toggleRewriteModal(false);
+              viewDetail(currentVideoId);
+          } else {
+              notify("改写失败", "error");
+          }
+      } catch (err) {
+          notify(`改写错误: ${err.message}`, "error");
+      } finally {
+          btn.disabled = false;
+          spinner?.classList.add("hidden");
+      }
+  };
+
+  if ($("btn-wb-proofread")) $("btn-wb-proofread").onclick = async () => {
+      if (!currentVideoId) return;
+      $("wb-more-menu")?.classList.add("hidden");
+      
+      const ok = await confirmDialog({
+          title: "AI 字幕校对",
+          message: "确定开始 AI 字幕校对吗？这会使用大模型对当前识别的字幕做纠错和润色，可能需要 10-30 秒时间。",
+          okText: "开始校对",
+          danger: false,
+      });
+      if (!ok) return;
+      
+      notify("正在进行 AI 字幕校对，请稍候...", "info");
+      
+      try {
+          const res = await proofreadSubtitles(currentVideoId);
+          if (res.status === "ok") {
+              notify("字幕校对完成", "success");
+              viewDetail(currentVideoId);
+          } else {
+              notify("字幕校对失败", "error");
+          }
+      } catch (err) {
+          notify(`字幕校对错误: ${err.message}`, "error");
+      }
+  };
+
   // Settings Modal
   if ($("btn-sidebar-settings")) $("btn-sidebar-settings").onclick = () => toggleSettings(true);
   if ($("btn-settings-close")) $("btn-settings-close").onclick = () => toggleSettings(false);
@@ -1347,7 +1459,7 @@ function initApp() {
     const el = $(k);
     if (el) {
         if (el.type === 'checkbox') {
-            if (k === 'allow_archive') {
+            if (k === 'allow_archive' || k === 'sync_on_complete') {
                 el.checked = localStorage.getItem(k) === 'true';
             } else {
                 el.checked = localStorage.getItem(k) !== 'false';
