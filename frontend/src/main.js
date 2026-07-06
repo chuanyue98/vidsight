@@ -4,7 +4,8 @@ import "./style.css";
 
 document.body.classList.add("theme-light");
 
-createApp(App).mount("#app");
+const app = createApp(App).mount("#app");
+window.__vidsightApp = app;
 
 nextTick(async () => {
   await import("./legacy-app.js");
