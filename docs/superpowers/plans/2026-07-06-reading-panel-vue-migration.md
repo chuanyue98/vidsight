@@ -874,7 +874,12 @@ describe("ReadingPanel playback sync", () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     await wrapper.setProps({ activeTab: "reading" });
-    wrapper.vm.updatePlaybackTime(9);
+    // linesTranscript groups into paragraph 0 (starts 0,2,4,6,8) and paragraph 1
+    // (starts 10,12); t=9 is still within paragraph 0 (no transition, so no
+    // scroll — matches the original app's "only scroll when the active
+    // paragraph actually changes" behavior). Use t=11 to actually cross into
+    // paragraph 1.
+    wrapper.vm.updatePlaybackTime(11);
     await wrapper.vm.$nextTick();
     expect(scrollIntoView).toHaveBeenCalled();
   });
