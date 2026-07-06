@@ -43,7 +43,7 @@ def test_sync_to_obsidian_success():
         }
     }
 
-    with tempfile.TemporaryDirectory() as temp_dir:
+    with tempfile.TemporaryDirectory(dir=Path.home()) as temp_dir:
         result_path = sync_to_obsidian(data, temp_dir)
         path = Path(result_path)
         assert path.exists()
@@ -57,8 +57,12 @@ def test_sync_to_obsidian_success():
 
 def test_sync_to_obsidian_forbidden_path():
     data = {"video": {"title": "Test"}}
-    with pytest.raises(ValueError, match="仓库路径"):
+    # System path outside home directory
+    with pytest.raises(ValueError, match="主目录"):
         sync_to_obsidian(data, "/etc")
+    # Sensitive hidden directory under home
+    with pytest.raises(ValueError, match="仓库路径"):
+        sync_to_obsidian(data, str(Path.home() / ".ssh"))
 
 
 @patch("urllib.request.urlopen")

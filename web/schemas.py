@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -87,7 +88,7 @@ class SyncRequest(BaseModel):
 
 
 class RewriteRequest(BaseModel):
-    style: str = ""
+    style: Literal["concise", "professional", "colloquial", "detailed", ""] = ""
     custom_prompt: str = ""
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""

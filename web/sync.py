@@ -190,8 +190,14 @@ def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
         raise ValueError("Obsidian vault path missing")
 
     path = Path(vault_path).expanduser().resolve()
-    # Prevent writing to root or system directories
-    if path == Path("/") or path.parts[:2] in [("/", "etc"), ("/", "sys"), ("/", "proc"), ("/", "dev"), ("/", "bin"), ("/", "sbin"), ("/", "lib"), ("/", "lib64"), ("/", "usr"), ("/", "var")]:
+    # Only allow vault paths under user home directory
+    home = Path.home().resolve()
+    if not path.is_relative_to(home):
+        raise ValueError("Obsidian 仓库路径必须位于用户主目录下")
+    # Also block hidden config dirs that could be sensitive
+    rel = path.relative_to(home)
+    first_part = rel.parts[0] if rel.parts else ""
+    if first_part.startswith(".") and first_part in (".ssh", ".gnupg", ".config", ".gemini"):
         raise ValueError("Obsidian 仓库路径无效或是不允许的系统目录")
 
     if not path.exists():
@@ -313,7 +319,7 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             children.append({
                 "block_type": 12,  # bullet list
                 "bullet": {
-                    "elements": [{"text_run": {"content": pt}}]
+                    "elements": [{"text_run": {"content": pt, "text_element_style": {}}}]
                 }
             })
 
@@ -333,14 +339,14 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             children.append({
                 "block_type": 5,  # heading 3
                 "heading3": {
-                    "elements": [{"text_run": {"content": f"[{ts}] {c_title}"}}]
+                    "elements": [{"text_run": {"content": f"[{ts}] {c_title}", "text_element_style": {}}}]
                 }
             })
             if c_sum:
                 children.append({
                     "block_type": 2,
                     "text": {
-                        "elements": [{"text_run": {"content": c_sum}}]
+                        "elements": [{"text_run": {"content": c_sum, "text_element_style": {}}}]
                     }
                 })
 
@@ -357,10 +363,13 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             children.append({
                 "block_type": 17,  # todo list
                 "todo": {
-                    "elements": [{"text_run": {"content": item}}],
+                    "elements": [{"text_run": {"content": item, "text_element_style": {}}}],
                     "style": {"done": False}
                 }
             })
+
+    # Truncate children to avoid Feishu API limits
+    children = children[:50]
 
     # Post children to doc
     append_url = f"https://open.feishu.cn/open-apis/docx/v1/documents/{doc_id}/blocks/root/children"

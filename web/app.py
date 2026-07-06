@@ -239,7 +239,8 @@ async def sync_record(id: str, request: SyncRequest):
         results = await run_in_threadpool(sync_analysis, id, request, DB_PATH)
         return results
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        logger.warning("Sync endpoint error: %s", exc)
+        raise HTTPException(status_code=500, detail="笔记同步失败，请检查凭证配置后重试")
 
 
 @app.post("/api/analyses/{id}/rewrite")

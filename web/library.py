@@ -590,7 +590,7 @@ def update_analysis_transcript(
             SET plain_text = ?, timestamped_text = ?, lines_json = ?
             WHERE id = ?
             """,
-            (plain_text, timestamped_text, json.dumps(lines), analysis_id),
+            (plain_text, timestamped_text, json.dumps(lines, ensure_ascii=False), analysis_id),
         )
 
 
