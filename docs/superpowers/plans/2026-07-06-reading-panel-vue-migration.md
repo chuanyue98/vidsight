@@ -982,10 +982,15 @@ let lastActiveLineIndex = -1;
 // previous `readingLines` cache, needed for the incremental scan below.
 const flatLines = computed(() => paragraphs.value.flat());
 
-// Reset collected refs whenever the paragraph list changes shape, so a
-// transcript with fewer paragraphs than the previous one doesn't leave
-// stale trailing entries pointing at detached elements.
-watch(paragraphs, () => { paragraphRefs.length = 0; });
+// Reset collected refs and the line-scan cursor whenever the paragraph list
+// changes shape, so a transcript with fewer paragraphs/lines than the
+// previous one doesn't leave stale trailing ref entries pointing at detached
+// elements, and doesn't leave `lastActiveLineIndex` pointing past the end of
+// the new (shorter) `flatLines` array on the next `updatePlaybackTime` call.
+watch(paragraphs, () => {
+  paragraphRefs.length = 0;
+  lastActiveLineIndex = -1;
+});
 
 function updatePlaybackTime(currentTime) {
   if (paragraphs.value.length === 0) return;
