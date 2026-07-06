@@ -465,6 +465,11 @@ const blocksTranscript = {
 
 beforeEach(() => {
   readingBridge.seekTo = null;
+  // jsdom doesn't implement scrollIntoView; mock it globally (not just in the
+  // one test that asserts on it) so every playback-sync test that triggers a
+  // paragraph transition doesn't throw an unhandled rejection from inside the
+  // component's own `nextTick(() => el?.scrollIntoView(...))` callback.
+  Element.prototype.scrollIntoView = vi.fn();
 });
 
 describe("ReadingPanel transcript parsing", () => {
@@ -865,8 +870,9 @@ describe("ReadingPanel playback sync", () => {
   });
 
   it("only auto-scrolls when activeTab is reading/subs and autoScroll is enabled", async () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    // Element.prototype.scrollIntoView is already mocked in the top-level
+    // beforeEach; reference it directly instead of reassigning.
+    const scrollIntoView = Element.prototype.scrollIntoView;
 
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "summary" } });
     wrapper.vm.updatePlaybackTime(5);
