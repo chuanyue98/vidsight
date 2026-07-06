@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, nextTick } from "vue";
+import { computed, ref, nextTick, watch } from "vue";
 import { escapeHtml, formatDuration } from "../lib/content.js";
 import { readingBridge } from "../lib/readingBridge.js";
 
@@ -78,6 +78,10 @@ const activeParaIndex = ref(-1);
 const activeLineIndex = ref(-1);
 const autoScrollEnabled = ref(true);
 const paragraphRefs = [];
+// Reset collected refs whenever the paragraph list changes shape, so a
+// transcript with fewer paragraphs than the previous one doesn't leave
+// stale trailing entries pointing at detached elements.
+watch(paragraphs, () => { paragraphRefs.length = 0; });
 let lastActiveLineIndex = -1;
 
 // Flat list of every line across all paragraphs, in order, mirroring the
