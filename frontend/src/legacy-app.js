@@ -24,6 +24,7 @@ import {
     platformLabel,
 } from "./lib/content.js";
 import { debugLog, debugWarn, reportError } from "./lib/debug.js";
+import { notify, confirmDialog } from "./lib/ui.js";
 
 // --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
@@ -63,63 +64,6 @@ const debounce = (fn, delay) => {
         timeout = setTimeout(() => fn(...args), delay);
     };
 };
-
-// --- UI Feedback ---
-function notify(msg, type = "info") {
-    debugLog(`[Notify] ${type}: ${msg}`);
-    const root = $("toast-root");
-    if (!root) return;
-    const toast = document.createElement("div");
-    const icon = type === "success" ? "check_circle" : type === "error" ? "error" : type === "warning" ? "warning" : "info";
-    toast.className = `vs-toast ${type}`;
-    toast.innerHTML = `
-      <span class="material-symbols-outlined">${icon}</span>
-      <div class="msg">${escapeHtml(msg)}</div>
-      <button class="close" type="button" aria-label="关闭通知"><span class="material-symbols-outlined" style="font-size:16px;">close</span></button>
-    `;
-    const close = () => toast.remove();
-    toast.querySelector(".close").onclick = close;
-    root.appendChild(toast);
-    setTimeout(close, type === "error" ? 7000 : 3600);
-}
-
-function confirmDialog({ title = "确认操作", message = "此操作不可撤销。", okText = "确认", danger = true } = {}) {
-    const modal = $("confirm-modal");
-    if (!modal) return Promise.resolve(false);
-    const titleEl = $("confirm-title");
-    const msgEl = $("confirm-message");
-    const cancelBtn = $("confirm-cancel");
-    const okBtn = $("confirm-ok");
-    if (titleEl) titleEl.textContent = title;
-    if (msgEl) msgEl.textContent = message;
-    if (okBtn) {
-        okBtn.textContent = okText;
-        okBtn.classList.toggle("danger", danger);
-    }
-    modal.classList.remove("hidden");
-
-    return new Promise(resolve => {
-        const finish = (value) => {
-            modal.classList.add("hidden");
-            cancelBtn?.removeEventListener("click", onCancel);
-            okBtn?.removeEventListener("click", onOk);
-            modal.removeEventListener("click", onBackdrop);
-            document.removeEventListener("keydown", onKeydown);
-            resolve(value);
-        };
-        const onCancel = () => finish(false);
-        const onOk = () => finish(true);
-        const onBackdrop = (e) => { if (e.target === modal) finish(false); };
-        const onKeydown = (e) => {
-            if (e.key === "Escape") finish(false);
-        };
-        cancelBtn?.addEventListener("click", onCancel);
-        okBtn?.addEventListener("click", onOk);
-        modal.addEventListener("click", onBackdrop);
-        document.addEventListener("keydown", onKeydown);
-        okBtn?.focus();
-    });
-}
 
 // --- View Management ---
 const showScreen = (name) => {
