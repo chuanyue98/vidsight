@@ -939,15 +939,23 @@ const props = defineProps({
 
 Add playback-sync state and the exposed method. Add after the `paragraphs` computed and before `const hasBlocks = ...`:
 
+**Note on DOM lookup:** an earlier draft of this plan used `document.querySelectorAll(".vs-paragraph")[index]` to find the scroll target. That fails under `@vue/test-utils`' default `mount()`, which renders into a detached container not attached to `document` — so a global `document.querySelectorAll` can never find the rendered elements in tests (this was verified experimentally: reverting to `document.querySelectorAll` reintroduces the exact test failure that motivated switching away from it). Use a Vue template-ref array instead, which captures element references directly from the render regardless of DOM attachment. Clear the array whenever `paragraphs` changes so it doesn't accumulate stale references from a previous transcript with more paragraphs.
+
 ```javascript
 const activeParaIndex = ref(-1);
 const activeLineIndex = ref(-1);
 const autoScrollEnabled = ref(true);
+const paragraphRefs = [];
 let lastActiveLineIndex = -1;
 
 // Flat list of every line across all paragraphs, in order, mirroring the
 // previous `readingLines` cache, needed for the incremental scan below.
 const flatLines = computed(() => paragraphs.value.flat());
+
+// Reset collected refs whenever the paragraph list changes shape, so a
+// transcript with fewer paragraphs than the previous one doesn't leave
+// stale trailing entries pointing at detached elements.
+watch(paragraphs, () => { paragraphRefs.length = 0; });
 
 function updatePlaybackTime(currentTime) {
   if (paragraphs.value.length === 0) return;
@@ -964,7 +972,7 @@ function updatePlaybackTime(currentTime) {
     activeParaIndex.value = newActiveParaIndex;
     if (autoScrollEnabled.value && (props.activeTab === "reading" || props.activeTab === "subs") && newActiveParaIndex >= 0) {
       nextTick(() => {
-        const el = document.querySelectorAll(".vs-paragraph")[newActiveParaIndex];
+        const el = paragraphRefs[newActiveParaIndex];
         el?.scrollIntoView({ behavior: "smooth", block: "center" });
       });
     }
@@ -992,7 +1000,7 @@ import { computed, ref } from "vue";
 (this import statement was introduced piecemeal across Tasks 4-5; consolidate it to:)
 
 ```javascript
-import { computed, ref, nextTick } from "vue";
+import { computed, ref, nextTick, watch } from "vue";
 ```
 
 Wire `activeParaIndex`/`activeLineIndex` into the template and add the auto-scroll checkbox. Find:
@@ -1034,6 +1042,7 @@ Replace with (adds `active` class per paragraph, `line-active` per line via a ru
       <div
         v-for="(para, pi) in paragraphs"
         :key="pi"
+        :ref="el => { if (el) paragraphRefs[pi] = el; }"
         class="vs-paragraph"
         :class="{ ...searchClass(para.map(l => l.text).join(' ')), active: pi === activeParaIndex }"
       >
