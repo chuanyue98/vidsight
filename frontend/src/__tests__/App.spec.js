@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount } from "@vue/test-utils";
 import App from "../App.vue";
 import { readingBridge } from "../lib/readingBridge.js";
+import { router } from "../router.js";
 
 vi.mock("../lib/ui.js", () => ({
   notify: vi.fn(),
@@ -31,12 +32,27 @@ describe("App.vue ReadingPanel bridge", () => {
     readingBridge.videoId = null;
   });
 
+  it("can mount with the router", () => {
+    const wrapper = mount(App, {
+      global: {
+        plugins: [router]
+      }
+    });
+    expect(wrapper.vm.$route).toBeDefined();
+    wrapper.unmount();
+  });
+
   it("updatePlaybackTime delegates to the mounted ReadingPanel and affects its rendered output", async () => {
     // A no-op stub exposed method would pass a "doesn't throw" check but
     // could never make this assertion pass — this proves the call actually
     // reached ReadingPanel's internal state and re-rendered the DOM.
     readingBridge.transcript = { lines: [{ start: 0, text: "a" }, { start: 5, text: "b" }] };
-    const wrapper = mount(App, { attachTo: document.body });
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router]
+      }
+    });
 
     wrapper.vm.updatePlaybackTime(5);
     await wrapper.vm.$nextTick();
@@ -47,7 +63,12 @@ describe("App.vue ReadingPanel bridge", () => {
 
   it("requestProofread delegates to the mounted ReadingPanel's confirm/API flow, not a no-op stub", async () => {
     readingBridge.videoId = "vid-1";
-    const wrapper = mount(App, { attachTo: document.body });
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router]
+      }
+    });
 
     const promise = wrapper.vm.requestProofread();
     expect(wrapper.vm.isProofreading).toBe(false); // still awaiting confirmDialog
@@ -63,7 +84,12 @@ describe("App.vue ReadingPanel bridge", () => {
   });
 
   it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
-    const wrapper = mount(App, { attachTo: document.body });
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router]
+      }
+    });
     const panel = wrapper.findComponent(LibraryPanel);
     expect(panel.exists()).toBe(true);
     expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
@@ -77,13 +103,23 @@ describe("App.vue ReadingPanel bridge", () => {
   });
 
   it("mounts ProcessingPanel inside #screen-processing", () => {
-    const wrapper = mount(App, { attachTo: document.body });
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router]
+      }
+    });
     expect(wrapper.find("#screen-processing").findComponent(ProcessingPanel).exists()).toBe(true);
     wrapper.unmount();
   });
 
   it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
-    const wrapper = mount(App, { attachTo: document.body });
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [router]
+      }
+    });
 
     wrapper.vm.startParse("https://example.com/video");
     await flushPromises();
