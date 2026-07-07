@@ -24,7 +24,7 @@
 
 ### 新增文件
 - `frontend/src/components/ReadingPanel.vue` — 新组件。内部持有：解析后的段落/行数组、`searchQuery`、播放高亮索引（`activeParaIndex`/`activeLineIndex`）、`isProofreading`/`proofreadingVideoId`、`autoScrollEnabled`。
-- `frontend/src/lib/readingBridge.js` — 导出 `export const readingBridge = reactive({ transcript: null, videoId: null, title: "", activeTab: "summary" })`，作为 legacy-app.js 与 Vue 树之间唯一的数据入口。
+- `frontend/src/lib/readingBridge.js` — 导出 `export const readingBridge = reactive({ transcript: null, videoId: null, activeTab: "summary", seekTo: null })`，作为 legacy-app.js 与 Vue 树之间唯一的数据入口（`seekTo` 由 legacy-app.js 赋值一次，供 `ReadingPanel` 点击跳转时调用；未引入 `title` 字段，组件不需要它）。
 - `frontend/src/lib/ui.js` — 从 `legacy-app.js` 抽出的 `notify()`、`confirmDialog()`，操作 `App.vue` 里共享的 `#toast-root`/`#confirm-modal` 节点。legacy-app.js 和 ReadingPanel.vue 都从这里 import，避免两处逻辑各写一份操作同一批 DOM 节点。
 - `frontend/src/components/__tests__/ReadingPanel.spec.js` — Vitest 单测。
 
@@ -33,7 +33,7 @@
 - **`main.js`**：`const app = createApp(App).mount("#app"); window.__vidsightApp = app;`——赋值必须在 `nextTick(() => import("./legacy-app.js"))` 之前完成（当前代码结构已经保证这个顺序：`mount()` 同步执行，`nextTick` 回调之后才跑，只需把赋值加在 `mount()` 后一行）。
 - **`legacy-app.js`**：
   - 删除：`renderReadingMode`、`updateProgress`、`readingParagraphs`/`readingLines`/`activeLineEl`/`lastActiveLineIndex`/`isProofreading`/`proofreadingVideoId` 模块级变量、`#reading-search-input` 的 oninput 绑定、proofread 按钮 onclick 里的确认弹窗/overlay/状态机代码。
-  - `renderWorkbench(data)` 里对应位置改为 `readingBridge.transcript = data.transcript; readingBridge.videoId = currentVideoId; readingBridge.title = data.title;`
+  - `renderWorkbench(data)` 里对应位置改为 `readingBridge.transcript = data.transcript; readingBridge.videoId = currentVideoId;`（`readingBridge.seekTo` 只在 `seekTo` 函数定义处赋值一次，不随每次 `renderWorkbench` 重复写入）
   - `switchWorkbenchTab(tabId)` 里新增一行 `readingBridge.activeTab = tabId;`
   - `window.addEventListener("message", ...)` 里 `updateProgress(currentTime)` 改成 `window.__vidsightApp?.updatePlaybackTime?.(currentTime);`
   - `"更多操作"` 菜单里 `btn-wb-proofread` 的 onclick 改成调用 `window.__vidsightApp?.requestProofread?.()`
