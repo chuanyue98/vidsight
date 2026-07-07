@@ -12,13 +12,17 @@ vi.mock("../lib/api.js", () => ({
   listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
   deleteAnalyses: vi.fn(() => Promise.resolve({})),
   clearAllAnalyses: vi.fn(() => Promise.resolve({})),
+  createAnalyzePayload: vi.fn((url) => ({ url })),
+  fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
+  uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
 }));
 
 import { flushPromises } from "@vue/test-utils";
 import LibraryPanel from "../components/LibraryPanel.vue";
+import ProcessingPanel from "../components/ProcessingPanel.vue";
 import { libraryBridge } from "../lib/libraryBridge.js";
 import { confirmDialog } from "../lib/ui.js";
-import { proofreadSubtitles, listAnalyses } from "../lib/api.js";
+import { proofreadSubtitles, listAnalyses, createAnalyzePayload, fetchAnalysisStream } from "../lib/api.js";
 
 describe("App.vue ReadingPanel bridge", () => {
   beforeEach(() => {
@@ -68,6 +72,26 @@ describe("App.vue ReadingPanel bridge", () => {
     libraryBridge.refreshTick++;
     await flushPromises();
     expect(listAnalyses).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("mounts ProcessingPanel inside #screen-processing", () => {
+    const wrapper = mount(App, { attachTo: document.body });
+    expect(wrapper.find("#screen-processing").findComponent(ProcessingPanel).exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
+    const wrapper = mount(App, { attachTo: document.body });
+
+    wrapper.vm.startParse("https://example.com/video");
+    await flushPromises();
+
+    // A no-op stub could never reach these — proves the call reached
+    // ProcessingPanel's real startParse/runPipeline implementation.
+    expect(createAnalyzePayload).toHaveBeenCalledWith("https://example.com/video");
+    expect(fetchAnalysisStream).toHaveBeenCalled();
 
     wrapper.unmount();
   });
