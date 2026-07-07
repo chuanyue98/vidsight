@@ -4,6 +4,7 @@ import { formatDuration } from "../lib/content.js";
 import { readingBridge } from "../lib/readingBridge.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { proofreadSubtitles } from "../lib/api.js";
+import ImageCarousel from "./ImageCarousel.vue";
 
 const props = defineProps({
   transcript: {
@@ -188,9 +189,7 @@ function seek(seconds) {
     </div>
     <template v-if="hasBlocks">
       <template v-for="(item, i) in renderableBlocks" :key="i">
-        <div v-if="item.kind === 'carousel'" class="vs-image-carousel">
-          <img v-for="(src, j) in item.srcs" :key="j" :src="src" loading="lazy" referrerpolicy="no-referrer" />
-        </div>
+        <ImageCarousel v-if="item.kind === 'carousel'" :srcs="item.srcs" />
         <component
           v-else
           :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
