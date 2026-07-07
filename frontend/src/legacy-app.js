@@ -1,10 +1,7 @@
 import {
     askQuestion,
-    createAnalyzePayload,
-    fetchAnalysisStream,
     getAnalysisDetail,
     listAnalyses,
-    uploadLocalAnalysis,
     syncAnalysis,
     rewriteSummary,
     getAnalysisConfig,
@@ -20,10 +17,11 @@ import {
     isDocumentItem,
     platformLabel,
 } from "./lib/content.js";
-import { debugLog, debugWarn, reportError } from "./lib/debug.js";
-import { notify } from "./lib/ui.js";
+import { debugLog, reportError } from "./lib/debug.js";
+import { notify, copyToClipboard } from "./lib/ui.js";
 import { readingBridge } from "./lib/readingBridge.js";
 import { libraryBridge } from "./lib/libraryBridge.js";
+import { processingBridge } from "./lib/processingBridge.js";
 
 // --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
@@ -31,14 +29,9 @@ const $ = (id) => document.getElementById(id);
 // --- Global State ---
 let libraryItems = [];
 let libraryTotal = 0;
-let procStartTime = 0;
-let procInterval = null;
 let currentVideoId = null;
-let procAbortController = null;
 let chatHistory = []; // {role, content} turns for the current record's QA
 let chatBusy = false;
-let lastParseAction = null;
-let procRunId = 0;
 
 // --- Config Keys ---
 const CONFIG_KEYS = [
@@ -63,6 +56,12 @@ const toggleSettings = (show) => {
     const el = $("settings-modal");
     if (el) el.classList.toggle("hidden", !show);
     $("btn-sidebar-settings")?.classList.toggle("active", !!show);
+};
+
+const triggerStartParse = () => {
+    const input = $("home-url-input");
+    const url = input ? input.value.trim() : "";
+    window.__vidsightApp?.startParse(url);
 };
 
 // --- Data Layer ---
@@ -124,274 +123,6 @@ async function loadLibrary() {
         }
     }
   } catch (e) { reportError("Library sync failed", e); }
-}
-
-// --- Analysis Workflow ---
-function addLog(k, s) {
-  const logBox = $("proc-log");
-  if (!logBox) return;
-  const div = document.createElement("div");
-  const span = document.createElement("span");
-  span.className = k;
-  span.textContent = s;
-  div.appendChild(span);
-  logBox.appendChild(div);
-  logBox.scrollTop = logBox.scrollHeight;
-}
-
-const STEPS = [
-    { label: '拉取视频信息', detail: '正在识别平台并读取标题、作者和封面。' },
-    { label: '下载字幕轨', detail: '正在获取字幕；没有字幕时会按配置尝试本地转写。' },
-    { label: '分段与章节', detail: '正在整理时间线、章节和可跳转片段。' },
-    { label: '生成总结', detail: '正在调用模型生成摘要、关键词和结构化结果。' },
-    { label: '提取亮点', detail: '正在提取关键观点和可复用片段。' }
-];
-
-function beginProcessingRequest() {
-  if (procAbortController) {
-      procAbortController.abort();
-  }
-  procAbortController = new AbortController();
-  procRunId += 1;
-  return { runId: procRunId, signal: procAbortController.signal };
-}
-
-function isActiveProcessingRun(runId) {
-  return runId === procRunId;
-}
-
-function resetProcessingUi(commandLabel) {
-  showScreen('processing');
-  const logBox = $("proc-log");
-  if (logBox) logBox.innerHTML = "";
-  addLog('pl', commandLabel);
-
-  const doneBtn = $("proc-done-btn");
-  if (doneBtn) {
-      doneBtn.disabled = true;
-      doneBtn.style.opacity = "0.55";
-      doneBtn.onclick = null;
-  }
-  const btnText = $("proc-btn-text");
-  if (btnText) btnText.textContent = "解析中…";
-  const btnSpin = $("proc-btn-spinner");
-  if (btnSpin) btnSpin.style.display = "";
-  $("proc-copy-log-btn")?.classList.add("hidden");
-  $("proc-retry-btn")?.classList.add("hidden");
-  if ($("proc-footer-msg")) $("proc-footer-msg").textContent = STEPS[0].detail;
-  if ($("proc-status-title")) $("proc-status-title").textContent = "解析中";
-  if ($("proc-status-tag")) $("proc-status-tag").textContent = "RUNNING";
-  if ($("proc-percent")) $("proc-percent").textContent = "0%";
-  if ($("proc-steps-done")) $("proc-steps-done").textContent = "0";
-  if ($("proc-tokens")) $("proc-tokens").textContent = "—";
-  if ($("proc-title")) $("proc-title").textContent = "...";
-  if ($("proc-platform-label")) $("proc-platform-label").textContent = "...";
-  if ($("proc-source-label")) $("proc-source-label").textContent = "...";
-  if ($("proc-duration-label")) $("proc-duration-label").textContent = "--:--";
-
-  procStartTime = Date.now();
-  if (procInterval) clearInterval(procInterval);
-  procInterval = setInterval(() => {
-    const elapsed = ((Date.now() - procStartTime) / 1000).toFixed(1);
-    const el = $("proc-elapsed");
-    if (el) el.textContent = elapsed;
-  }, 100);
-
-  renderSteps(0, 0);
-  const pb = $("proc-progress-bar");
-  if (pb) pb.style.width = "5%";
-}
-
-function finishProcessingUi(state, message, finalData, finalDuration) {
-  clearInterval(procInterval);
-  procAbortController = null;
-  const doneBtn = $("proc-done-btn");
-  const btnText = $("proc-btn-text");
-  const btnSpin = $("proc-btn-spinner");
-  if (btnSpin) btnSpin.style.display = "none";
-  if (doneBtn) {
-      doneBtn.disabled = false;
-      doneBtn.style.opacity = "1";
-  }
-  if ($("proc-footer-msg")) $("proc-footer-msg").textContent = message;
-  if ($("proc-status-title")) $("proc-status-title").textContent = state === "done" ? "解析完成" : state === "cancelled" ? "已取消" : "解析失败";
-  if ($("proc-status-tag")) $("proc-status-tag").textContent = state === "done" ? "DONE" : state === "cancelled" ? "CANCELLED" : "ERROR";
-
-  if (state === "done") {
-      if (btnText) btnText.textContent = "查看结果";
-      if (doneBtn) doneBtn.onclick = () => { renderWorkbench(finalData, finalDuration); showScreen('workbench'); };
-      return;
-  }
-
-  $("proc-copy-log-btn")?.classList.remove("hidden");
-  $("proc-retry-btn")?.classList.toggle("hidden", !lastParseAction);
-  if (btnText) btnText.textContent = "返回首页";
-  if (doneBtn) doneBtn.onclick = () => showScreen('home');
-}
-
-function renderSteps(activeIdx, doneCount) {
-  const container = $("proc-stepper");
-  if (!container) return;
-  container.innerHTML = STEPS.map((st, i) => {
-    const state = i < doneCount ? 'done' : (i === activeIdx ? 'active' : 'pending');
-    return `
-      <div class="vs-step ${state}">
-        <span class="${state === 'active' ? 'vs-spin' : 'chk'}">
-            ${state === 'done' ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>' : ''}
-        </span>
-        <div>
-            <div class="lbl">${st.label}</div>
-            <div class="dt">${i < doneCount ? '已完成' : (i === activeIdx ? '处理中...' : '等待中')}</div>
-        </div>
-        <span class="tm">${i < doneCount ? '✓' : ''}</span>
-      </div>
-    `;
-  }).join("");
-}
-
-async function readStream(res, runId) {
-    if (!res.body) {
-        throw new Error("未收到有效的响应流");
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let finalData = null;
-    let buffer = "";
-    const pb = $("proc-progress-bar");
-
-    try {
-        while (true) {
-            if (!isActiveProcessingRun(runId)) {
-                const err = new Error("请求已被新的解析替换");
-                err.name = "AbortError";
-                throw err;
-            }
-            const { value, done } = await reader.read();
-            if (done) break;
-            
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop(); // Keep the last (potentially partial) line in the buffer
-            
-            for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed || !trimmed.startsWith("data: ")) continue;
-                
-                let data;
-                try {
-                    data = JSON.parse(trimmed.slice(6));
-                } catch(e) {
-                    debugWarn("[Stream] Failed to parse JSON line:", trimmed);
-                    continue;
-                }
-                
-                if (data.error) throw new Error(data.error);
-                
-                if (data.msg) {
-                    addLog('ar', `→ ${data.msg}`);
-                }
-                
-                if (typeof data.step === 'number') {
-                    renderSteps(data.step, data.step);
-                    if (pb) pb.style.width = `${(data.step + 1) * 20}%`;
-                    const stepCount = $("proc-steps-done");
-                    if (stepCount) stepCount.textContent = Math.min(data.step + 1, STEPS.length);
-                    if ($("proc-percent")) $("proc-percent").textContent = `${Math.min((data.step + 1) * 20, 95)}%`;
-                    if ($("proc-footer-msg")) $("proc-footer-msg").textContent = STEPS[data.step]?.detail || "正在处理解析结果。";
-                    if ($("proc-status-title")) $("proc-status-title").textContent = STEPS[data.step]?.label || "解析中";
-                    if ($("proc-status-tag")) $("proc-status-tag").textContent = `STEP ${Math.min(data.step + 1, STEPS.length)}/${STEPS.length}`;
-                }
-
-                if (data.video) {
-                    if ($("proc-title")) $("proc-title").textContent = data.video.title;
-                    if ($("proc-platform-label")) $("proc-platform-label").textContent = data.video.platform || "VIDEO";
-                    if ($("proc-source-label")) $("proc-source-label").textContent = data.video.owner || data.video.source || data.video.id || "";
-                    if ($("proc-duration-label")) $("proc-duration-label").textContent = formatDuration(data.video.duration);
-                }
-
-                if (data.done) {
-                    finalData = data.payload;
-                }
-            }
-        }
-    } finally {
-        reader.releaseLock();
-    }
-    return finalData;
-}
-
-async function startParse() {
-  const input = $("home-url-input");
-  const url = input ? input.value.trim() : "";
-  if (!url) return notify("请输入 URL", "warning");
-
-  lastParseAction = () => {
-    const currentInput = $("home-url-input");
-    if (currentInput) currentInput.value = url;
-    startParse();
-  };
-  const procRequest = beginProcessingRequest();
-  resetProcessingUi(`$ vidsight parse ${url}`);
-  
-  const payload = createAnalyzePayload(url);
-
-  try {
-    addLog('ar', '→ opening analysis stream...');
-    const res = await fetchAnalysisStream(payload, procRequest.signal);
-
-    const finalData = await readStream(res, procRequest.runId);
-    if (!isActiveProcessingRun(procRequest.runId)) return;
-    if (!finalData) throw new Error("未收到有效解析结果");
-
-    const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
-    clearInterval(procInterval);
-    
-    addLog('ok', `✓ analysis complete in ${finalDuration}s`);
-    renderSteps(-1, 5);
-    const pb = $("proc-progress-bar");
-    if (pb) pb.style.width = "100%";
-    if ($("proc-percent")) $("proc-percent").textContent = "100%";
-    finishProcessingUi("done", "解析完成，可以查看结果。", finalData, finalDuration);
-  } catch (e) {
-    if (!isActiveProcessingRun(procRequest.runId)) return;
-    const aborted = e.name === "AbortError";
-    addLog('err', `Error: ${e.message}`);
-    notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
-    finishProcessingUi(aborted ? "cancelled" : "error", aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。");
-  }
-}
-
-async function handleFileUpload(file) {
-    if (!file) return;
-
-    lastParseAction = () => handleFileUpload(file);
-    const procRequest = beginProcessingRequest();
-    resetProcessingUi(`$ vidsight upload ${file.name}`);
-
-    try {
-        addLog('ar', '→ uploading and starting analysis...');
-        const res = await uploadLocalAnalysis(file, procRequest.signal);
-
-        const finalData = await readStream(res, procRequest.runId);
-        if (!isActiveProcessingRun(procRequest.runId)) return;
-        if (!finalData) throw new Error("未收到有效解析结果");
-
-        const finalDuration = ((Date.now() - procStartTime) / 1000).toFixed(1);
-        clearInterval(procInterval);
-        
-        addLog('ok', `✓ upload analysis complete in ${finalDuration}s`);
-        renderSteps(-1, 5);
-        const pb = $("proc-progress-bar");
-        if (pb) pb.style.width = "100%";
-        if ($("proc-percent")) $("proc-percent").textContent = "100%";
-        finishProcessingUi("done", "解析完成，可以查看结果。", finalData, finalDuration);
-    } catch (e) {
-        if (!isActiveProcessingRun(procRequest.runId)) return;
-        const aborted = e.name === "AbortError";
-        addLog('err', `Error: ${e.message}`);
-        notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
-        finishProcessingUi(aborted ? "cancelled" : "error", aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。");
-    }
 }
 
 // --- Video Player Controls ---
@@ -829,16 +560,6 @@ async function viewDetail(id) {
     }
 }
 
-async function copyToClipboard(text) {
-    try {
-        await navigator.clipboard.writeText(text);
-        notify("已复制到剪贴板", "success");
-    } catch (err) {
-        reportError('Failed to copy: ', err);
-        notify("复制失败，请手动选择文字复制", "error");
-    }
-}
-
 // --- Init ---
 let appInitialized = false;
 
@@ -850,27 +571,11 @@ function initApp() {
   loadLibrary();
   
   // Navigation
-  if ($("btn-home-parse")) $("btn-home-parse").onclick = startParse;
+  if ($("btn-home-parse")) $("btn-home-parse").onclick = triggerStartParse;
   if ($("btn-sidebar-new")) $("btn-sidebar-new").onclick = () => showScreen('home');
   if ($("btn-sidebar-lib")) $("btn-sidebar-lib").onclick = () => showScreen('library');
   if ($("btn-brand-home")) $("btn-brand-home").onclick = () => showScreen('home');
   if ($("btn-wordmark-home")) $("btn-wordmark-home").onclick = () => showScreen('home');
-  if ($("btn-proc-cancel")) $("btn-proc-cancel").onclick = () => {
-      if (procAbortController) {
-          addLog('ar', '→ cancelling analysis...');
-          procAbortController.abort();
-      } else {
-          showScreen('home');
-      }
-  };
-  if ($("proc-copy-log-btn")) $("proc-copy-log-btn").onclick = () => {
-      const text = $("proc-log")?.textContent?.trim() || "";
-      if (!text) return notify("暂无日志可复制", "warning");
-      copyToClipboard(text);
-  };
-  if ($("proc-retry-btn")) $("proc-retry-btn").onclick = () => {
-      if (lastParseAction) lastParseAction();
-  };
   if ($("btn-chat-close")) $("btn-chat-close").onclick = () => $("chat-drawer").style.display = 'none';
   if ($("btn-chat-send")) $("btn-chat-send").onclick = sendChatMessage;
   if ($("chat-input")) $("chat-input").onkeydown = (e) => {
@@ -1067,7 +772,7 @@ function initApp() {
   if (urlInput) {
     urlInput.onfocus = () => $("home-url-box").classList.add("focus");
     urlInput.onblur = () => $("home-url-box").classList.remove("focus");
-    urlInput.onkeydown = (e) => { if(e.key === 'Enter') startParse(); };
+    urlInput.onkeydown = (e) => { if(e.key === 'Enter') triggerStartParse(); };
   }
 
   // Drag & Drop / Upload
@@ -1085,11 +790,11 @@ function initApp() {
       dropZone.ondrop = (e) => {
           e.preventDefault();
           dropZone.classList.remove("hover");
-          if (e.dataTransfer.files.length) handleFileUpload(e.dataTransfer.files[0]);
+          if (e.dataTransfer.files.length) window.__vidsightApp?.handleFileUpload(e.dataTransfer.files[0]);
       };
-      
+
       fileInput.onchange = () => {
-          if (fileInput.files.length) handleFileUpload(fileInput.files[0]);
+          if (fileInput.files.length) window.__vidsightApp?.handleFileUpload(fileInput.files[0]);
       };
   }
 
@@ -1106,7 +811,16 @@ if (document.readyState === "loading") {
 libraryBridge.viewDetail = viewDetail;
 libraryBridge.onLibraryChanged = loadLibrary;
 
+// Bridge callbacks: ProcessingPanel 开始时切到解析屏幕，完成后渲染工作台，
+// 取消/失败态退出返回首页
+processingBridge.onStart = () => showScreen('processing');
+processingBridge.onComplete = (finalData, finalDuration) => {
+    renderWorkbench(finalData, finalDuration);
+    showScreen('workbench');
+};
+processingBridge.onExit = () => showScreen('home');
+
 // Global exports
 window.viewDetail = viewDetail;
 window.showScreen = showScreen;
-window.startParse = startParse;
+window.startParse = triggerStartParse;

@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { notify, confirmDialog } from "../ui.js";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { notify, confirmDialog, copyToClipboard } from "../ui.js";
 
 function mountConfirmModalDom() {
   document.body.innerHTML = `
@@ -40,5 +40,26 @@ describe("confirmDialog", () => {
     const promise = confirmDialog({});
     document.getElementById("confirm-cancel").click();
     await expect(promise).resolves.toBe(false);
+  });
+});
+
+describe("copyToClipboard", () => {
+  beforeEach(() => {
+    mountConfirmModalDom();
+    Object.assign(navigator, { clipboard: { writeText: vi.fn(() => Promise.resolve()) } });
+  });
+
+  it("writes text to clipboard and notifies success", async () => {
+    await copyToClipboard("hello");
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("hello");
+    const toast = document.querySelector("#toast-root .vs-toast.success");
+    expect(toast).not.toBeNull();
+  });
+
+  it("notifies error when clipboard write rejects", async () => {
+    navigator.clipboard.writeText = vi.fn(() => Promise.reject(new Error("denied")));
+    await copyToClipboard("hello");
+    const toast = document.querySelector("#toast-root .vs-toast.error");
+    expect(toast).not.toBeNull();
   });
 });
