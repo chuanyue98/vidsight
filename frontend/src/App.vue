@@ -1,5 +1,17 @@
 <script setup>
+import { ref } from "vue";
+import ReadingPanel from "./components/ReadingPanel.vue";
+import { readingBridge } from "./lib/readingBridge.js";
+
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
+const readingPanelRef = ref(null);
+
+defineExpose({
+  requestProofread: () => readingPanelRef.value?.requestProofread(),
+  updatePlaybackTime: (t) => readingPanelRef.value?.updatePlaybackTime(t),
+  get isProofreading() { return readingPanelRef.value?.isProofreading ?? false; },
+  get proofreadingVideoId() { return readingPanelRef.value?.proofreadingVideoId ?? null; },
+});
 </script>
 
 <template>
@@ -299,18 +311,12 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
 
                     <!-- Reading Mode View (Transcript) -->
                     <div id="wb-reading-col" class="vs-reading" style="display: none;">
-                        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; padding: 0 4px;">
-                            <span class="vs-eyebrow">全文字幕转写</span>
-                            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="chk-auto-scroll" checked style="accent-color: var(--accent);" />
-                                <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">自动跟进播放进度</span>
-                            </label>
-                        </div>
-                        <div style="margin-bottom: 12px; position: relative;">
-                            <span class="material-symbols-outlined" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--fg-subtle);">search</span>
-                            <input id="reading-search-input" type="text" class="vs-url" style="width: 100%; padding: 6px 10px 6px 32px; font-size: 12.5px;" placeholder="在字幕中搜索..." />
-                        </div>
-                        <div id="wb-reading-content"></div>
+                        <span class="vs-eyebrow" style="display: block; margin-bottom: 12px;">全文字幕转写</span>
+                        <ReadingPanel
+                            ref="readingPanelRef"
+                            :transcript="readingBridge.transcript"
+                            :active-tab="readingBridge.activeTab"
+                        />
                     </div>
                 </div>
             </div>

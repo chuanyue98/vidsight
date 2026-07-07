@@ -9,7 +9,6 @@ import {
     uploadLocalAnalysis,
     syncAnalysis,
     rewriteSummary,
-    proofreadSubtitles,
     getAnalysisConfig,
 } from "./lib/api.js";
 import {
@@ -24,6 +23,8 @@ import {
     platformLabel,
 } from "./lib/content.js";
 import { debugLog, debugWarn, reportError } from "./lib/debug.js";
+import { notify, confirmDialog } from "./lib/ui.js";
+import { readingBridge } from "./lib/readingBridge.js";
 
 // --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
@@ -33,19 +34,12 @@ let libraryItems = [];
 let libraryTotal = 0;
 let procStartTime = 0;
 let procInterval = null;
-let readingParagraphs = []; // Cached references for performance
-let readingLines = []; // Per-line {el, start} for fine-grained seek/highlight
-let activeLineEl = null; // Currently highlighted transcript line element
-let lastActiveLineIndex = -1; // Cursor into readingLines for incremental scan
-let autoScrollEnabled = true;
 let isBatchMode = false;
 let selectedIds = new Set();
 let currentVideoId = null;
 let procAbortController = null;
 let chatHistory = []; // {role, content} turns for the current record's QA
 let chatBusy = false;
-let isProofreading = false;
-let proofreadingVideoId = null;
 let lastParseAction = null;
 let procRunId = 0;
 
@@ -63,63 +57,6 @@ const debounce = (fn, delay) => {
         timeout = setTimeout(() => fn(...args), delay);
     };
 };
-
-// --- UI Feedback ---
-function notify(msg, type = "info") {
-    debugLog(`[Notify] ${type}: ${msg}`);
-    const root = $("toast-root");
-    if (!root) return;
-    const toast = document.createElement("div");
-    const icon = type === "success" ? "check_circle" : type === "error" ? "error" : type === "warning" ? "warning" : "info";
-    toast.className = `vs-toast ${type}`;
-    toast.innerHTML = `
-      <span class="material-symbols-outlined">${icon}</span>
-      <div class="msg">${escapeHtml(msg)}</div>
-      <button class="close" type="button" aria-label="关闭通知"><span class="material-symbols-outlined" style="font-size:16px;">close</span></button>
-    `;
-    const close = () => toast.remove();
-    toast.querySelector(".close").onclick = close;
-    root.appendChild(toast);
-    setTimeout(close, type === "error" ? 7000 : 3600);
-}
-
-function confirmDialog({ title = "确认操作", message = "此操作不可撤销。", okText = "确认", danger = true } = {}) {
-    const modal = $("confirm-modal");
-    if (!modal) return Promise.resolve(false);
-    const titleEl = $("confirm-title");
-    const msgEl = $("confirm-message");
-    const cancelBtn = $("confirm-cancel");
-    const okBtn = $("confirm-ok");
-    if (titleEl) titleEl.textContent = title;
-    if (msgEl) msgEl.textContent = message;
-    if (okBtn) {
-        okBtn.textContent = okText;
-        okBtn.classList.toggle("danger", danger);
-    }
-    modal.classList.remove("hidden");
-
-    return new Promise(resolve => {
-        const finish = (value) => {
-            modal.classList.add("hidden");
-            cancelBtn?.removeEventListener("click", onCancel);
-            okBtn?.removeEventListener("click", onOk);
-            modal.removeEventListener("click", onBackdrop);
-            document.removeEventListener("keydown", onKeydown);
-            resolve(value);
-        };
-        const onCancel = () => finish(false);
-        const onOk = () => finish(true);
-        const onBackdrop = (e) => { if (e.target === modal) finish(false); };
-        const onKeydown = (e) => {
-            if (e.key === "Escape") finish(false);
-        };
-        cancelBtn?.addEventListener("click", onCancel);
-        okBtn?.addEventListener("click", onOk);
-        modal.addEventListener("click", onBackdrop);
-        document.addEventListener("keydown", onKeydown);
-        okBtn?.focus();
-    });
-}
 
 // --- View Management ---
 const showScreen = (name) => {
@@ -502,6 +439,8 @@ const seekTo = (seconds) => {
     }
 };
 
+readingBridge.seekTo = seekTo;
+
 const parseTimestamp = (ts) => {
     if (!ts) return 0;
     const parts = ts.split(':').map(Number);
@@ -515,7 +454,8 @@ function switchWorkbenchTab(tabId) {
     const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
     tabs.forEach(t => t.classList.toggle("active", t.getAttribute("data-tab") === tabId));
     debugLog("[Workbench] Switch to tab:", tabId);
-    
+    readingBridge.activeTab = tabId;
+
     const summaryCol = $("wb-summary-col");
     const readingCol = $("wb-reading-col");
     
@@ -539,181 +479,6 @@ function switchWorkbenchTab(tabId) {
             if (readingCol) readingCol.style.display = 'block';
             break;
     }
-}
-
-function renderReadingMode(transcript) {
-    const container = $("wb-reading-content");
-    if (!container) return;
-
-    const searchInput = $("reading-search-input");
-    if (searchInput) searchInput.value = "";
-
-    container.innerHTML = "";
-    readingParagraphs = [];
-    readingLines = [];
-    activeLineEl = null;
-    lastActiveLineIndex = -1;
-
-    // Documents carry ordered blocks (text/heading/image) — render them in place
-    // so images stay next to the text they belong with.
-    const blocks = transcript.blocks || [];
-    if (blocks.length > 0) {
-        for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i];
-            if (!b || !b.type) continue;
-            if (b.type === "image") {
-                // Group consecutive images into one swipeable carousel (small-image
-                // notes like 小红书 show a photo deck you flip left/right, not a stack).
-                const srcs = [];
-                while (i < blocks.length && blocks[i] && blocks[i].type === "image") {
-                    if (blocks[i].src) srcs.push(blocks[i].src);
-                    i++;
-                }
-                i--;
-                if (srcs.length > 0) container.appendChild(createCarousel(srcs));
-                continue;
-            }
-            let el;
-            if (b.type === "heading") {
-                const level = Math.min(Math.max(b.level || 2, 1), 4);
-                el = document.createElement("h" + level);
-                el.textContent = b.text;
-                el.style.cssText = "font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;";
-            } else {
-                el = document.createElement("p");
-                el.textContent = b.text;
-                el.style.cssText = "color:var(--fg-2); line-height:1.8; margin:0 0 14px;";
-            }
-            el.classList.add("vs-searchable-block");
-            container.appendChild(el);
-        }
-        return;
-    }
-
-    const lines = transcript.lines || [];
-    if (lines.length === 0) {
-        container.innerHTML = '<div style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>';
-        return;
-    }
-
-    // Group lines into paragraphs (e.g., every 5 lines or by semantic gaps if available)
-    const paragraphs = [];
-    let currentPara = [];
-    lines.forEach((line, i) => {
-        currentPara.push(line);
-        if (currentPara.length >= 5 || i === lines.length - 1) {
-            paragraphs.push([...currentPara]);
-            currentPara = [];
-        }
-    });
-
-    paragraphs.forEach(para => {
-        const div = document.createElement("div");
-        div.className = "vs-paragraph";
-        const startTime = para[0].start;
-        const ts = formatDuration(Math.floor(startTime));
-        
-        // Each line becomes its own clickable span so the user can jump to any
-        // sentence (finer than the paragraph anchor) and the currently-playing
-        // line can be highlighted as playback advances.
-        const lineHtml = para.map((l) => {
-            const start = typeof l.start === "number" ? l.start : 0;
-            return `<span class="rline" data-start="${start}" title="跳转到 ${formatDuration(Math.floor(start))}">${escapeHtml(l.text)}</span>`;
-        }).join(" ");
-
-        div.innerHTML = `
-            <div class="time-anchor" data-time="${startTime}">
-                <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
-                ${ts}
-            </div>
-            <div class="content">${lineHtml}</div>
-        `;
-
-        div.querySelector(".time-anchor").onclick = () => seekTo(startTime);
-        div.querySelectorAll(".rline").forEach((span) => {
-            const start = Number(span.dataset.start) || 0;
-            span.onclick = () => seekTo(start);
-            readingLines.push({ el: span, start });
-        });
-        container.appendChild(div);
-
-        readingParagraphs.push({
-            el: div,
-            start: startTime
-        });
-    });
-}
-
-// Build a single-image-at-a-time carousel with left/right navigation, matching
-// the native photo-deck feel of 小红书 / image-text notes.
-function createCarousel(srcs) {
-    const wrap = document.createElement("div");
-    if (srcs.length === 1) {
-        const img = document.createElement("img");
-        img.src = srcs[0];
-        img.loading = "lazy";
-        // WeChat (mmbiz.qpic.cn) returns a tiny placeholder when a cross-origin
-        // referer is sent; suppress it so the real image loads.
-        img.referrerPolicy = "no-referrer";
-        img.style.cssText = "max-width:100%; border-radius:8px; margin:14px 0; display:block;";
-        wrap.appendChild(img);
-        return wrap;
-    }
-
-    wrap.style.cssText = "position:relative; margin:14px 0; border-radius:8px; overflow:hidden; background:var(--bg-2, #1a1a1a);";
-
-    const track = document.createElement("div");
-    track.style.cssText = "display:flex; transition:transform .25s ease;";
-    srcs.forEach(src => {
-        const slide = document.createElement("div");
-        slide.style.cssText = "flex:0 0 100%; display:flex; align-items:center; justify-content:center;";
-        const img = document.createElement("img");
-        img.src = src;
-        img.loading = "lazy";
-        img.referrerPolicy = "no-referrer";
-        img.style.cssText = "max-width:100%; max-height:70vh; display:block; object-fit:contain;";
-        slide.appendChild(img);
-        track.appendChild(slide);
-    });
-    wrap.appendChild(track);
-
-    let idx = 0;
-    const counter = document.createElement("div");
-    counter.style.cssText = "position:absolute; top:10px; right:12px; padding:2px 9px; border-radius:11px; background:rgba(0,0,0,.55); color:#fff; font-size:12px; pointer-events:none;";
-
-    const dots = document.createElement("div");
-    dots.style.cssText = "position:absolute; bottom:10px; left:0; right:0; display:flex; gap:6px; justify-content:center; pointer-events:none;";
-    const dotEls = srcs.map(() => {
-        const d = document.createElement("span");
-        d.style.cssText = "width:6px; height:6px; border-radius:50%; background:rgba(255,255,255,.45); transition:background .2s;";
-        dots.appendChild(d);
-        return d;
-    });
-
-    function update() {
-        track.style.transform = `translateX(-${idx * 100}%)`;
-        counter.textContent = `${idx + 1} / ${srcs.length}`;
-        dotEls.forEach((d, i) => d.style.background = i === idx ? "#fff" : "rgba(255,255,255,.45)");
-    }
-
-    function makeArrow(side) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.textContent = side === "prev" ? "‹" : "›";
-        btn.style.cssText = `position:absolute; top:50%; ${side === "prev" ? "left" : "right"}:8px; transform:translateY(-50%); width:34px; height:34px; border:none; border-radius:50%; background:rgba(0,0,0,.45); color:#fff; font-size:22px; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center;`;
-        btn.onclick = () => {
-            idx = (idx + (side === "prev" ? -1 : 1) + srcs.length) % srcs.length;
-            update();
-        };
-        return btn;
-    }
-
-    wrap.appendChild(makeArrow("prev"));
-    wrap.appendChild(makeArrow("next"));
-    wrap.appendChild(counter);
-    wrap.appendChild(dots);
-    update();
-    return wrap;
 }
 
 function renderWorkbench(data, procTime = "0.0") {
@@ -751,7 +516,7 @@ function renderWorkbench(data, procTime = "0.0") {
       const safePath = escapeHtml(videoFile.path);
       localPlayerContainer.innerHTML = `<video id="local-video" controls src="${safePath}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
       const lv = $("local-video");
-      lv.ontimeupdate = () => updateProgress(lv.currentTime);
+      lv.ontimeupdate = () => window.__vidsightApp?.updatePlaybackTime?.(lv.currentTime);
   } else {
       player.style.display = "block";
       localPlayerContainer.style.display = "none";
@@ -769,7 +534,7 @@ function renderWorkbench(data, procTime = "0.0") {
               const safeSrc = escapeHtml(video.media_url);
               localPlayerContainer.innerHTML = `<video id="local-video" controls src="${safeSrc}" style="width:100%; height:100%; border-radius:8px; background:#000;"></video>`;
               const lv = $("local-video");
-              if (lv) lv.ontimeupdate = () => updateProgress(lv.currentTime);
+              if (lv) lv.ontimeupdate = () => window.__vidsightApp?.updatePlaybackTime?.(lv.currentTime);
           } else {
               localPlayerContainer.style.cssText = "display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;";
               localPlayerContainer.innerHTML = `
@@ -830,7 +595,8 @@ function renderWorkbench(data, procTime = "0.0") {
   renderSummaryView(summary, video, procTime, transcript);
 
   // Render Reading view
-  if (transcript) renderReadingMode(transcript);
+  readingBridge.transcript = transcript || null;
+  readingBridge.videoId = currentVideoId;
 
   // Default to summary tab
   switchWorkbenchTab('summary');
@@ -995,60 +761,14 @@ window.addEventListener("message", (event) => {
         
         // Handle YouTube progress updates
         if (data.event === 'infoDelivery' && data.info && data.info.currentTime) {
-            updateProgress(data.info.currentTime);
+            window.__vidsightApp?.updatePlaybackTime?.(data.info.currentTime);
         }
         // Handle Bilibili progress updates
         else if (data.type === 'timeupdate' && typeof data.data === 'number') {
-            updateProgress(data.data);
+            window.__vidsightApp?.updatePlaybackTime?.(data.data);
         }
     } catch(e) {}
 });
-
-function updateProgress(currentTime) {
-    if (readingParagraphs.length === 0) return;
-
-    let activeParaObj = null;
-    for (let i = 0; i < readingParagraphs.length; i++) {
-        if (currentTime >= readingParagraphs[i].start) {
-            activeParaObj = readingParagraphs[i];
-        } else {
-            break;
-        }
-    }
-
-    if (activeParaObj && !activeParaObj.el.classList.contains("active")) {
-        readingParagraphs.forEach(p => p.el.classList.remove("active"));
-        activeParaObj.el.classList.add("active");
-
-        if (autoScrollEnabled) {
-            const tabs = document.querySelectorAll("#workbench-tabs .vs-tab");
-            const activeTab = Array.from(tabs).find(t => t.classList.contains("active"));
-            const currentTabId = activeTab ? activeTab.getAttribute("data-tab") : '';
-
-            if (currentTabId === 'reading' || currentTabId === 'subs') {
-                activeParaObj.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-        }
-    }
-
-    // Highlight the exact line currently being spoken (finer than the paragraph).
-    // Scan incrementally from the last position so the per-tick cost is amortized
-    // O(1) for normal playback and bounded for seeks (forward or backward).
-    if (readingLines.length > 0) {
-        let idx = lastActiveLineIndex;
-        while (idx + 1 < readingLines.length && currentTime >= readingLines[idx + 1].start) idx++;
-        while (idx >= 0 && currentTime < readingLines[idx].start) idx--;
-        lastActiveLineIndex = idx;
-
-        const nextEl = idx >= 0 ? readingLines[idx].el : null;
-        if (nextEl !== activeLineEl) {
-            if (activeLineEl) activeLineEl.classList.remove("line-active");
-            if (nextEl) nextEl.classList.add("line-active");
-            activeLineEl = nextEl; // null when seeked before the first line: clears highlight
-        }
-    }
-}
-
 
 // --- Record QA (single-record context chat) ---
 function resetChat() {
@@ -1106,7 +826,7 @@ async function sendChatMessage() {
 }
 
 async function viewDetail(id) {
-    if (isProofreading && id !== proofreadingVideoId) {
+    if (window.__vidsightApp?.isProofreading && id !== window.__vidsightApp?.proofreadingVideoId) {
         notify("AI 字幕校对进行中，请稍候再切换", "info");
         return;
     }
@@ -1473,52 +1193,12 @@ function initApp() {
   };
 
   if ($("btn-wb-proofread")) $("btn-wb-proofread").onclick = async () => {
-      if (!currentVideoId || isProofreading) return;
+      if (!currentVideoId) return;
       $("wb-more-menu")?.classList.add("hidden");
-
-      const ok = await confirmDialog({
-          title: "AI 字幕校对",
-          message: "确定开始 AI 字幕校对吗？这会使用大模型对当前识别的字幕做纠错和润色，可能需要 10-30 秒时间。",
-          okText: "开始校对",
-          danger: false,
-      });
-      if (!ok) return;
-
-      isProofreading = true;
-      proofreadingVideoId = currentVideoId;
-      const btn = $("btn-wb-proofread");
-      if (btn) btn.disabled = true;
-
-      notify("正在进行 AI 字幕校对，请稍候...", "info");
-
-      // Fixed to the viewport (not scoped to wb-reading-col) so it stays visible
-      // regardless of which workbench tab is active when the operation starts.
-      const overlay = document.createElement("div");
-      overlay.id = "proofread-loading-overlay";
-      overlay.style.cssText = "position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(11, 13, 17, 0.85); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:9999;";
-      overlay.innerHTML = `
-          <span class="vs-spin" style="width: 32px; height: 32px; border-width: 3px;"></span>
-          <span style="font-size: 14px; font-weight: 600; color: var(--fg);">AI 正在智能校对字幕...</span>
-          <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">这大约需要 10-30 秒，完成后将自动刷新页面</span>
-      `;
-      document.body.appendChild(overlay);
-
-      try {
-          const res = await proofreadSubtitles(currentVideoId);
-          if (res.status === "ok") {
-              notify("字幕校对完成", "success");
-              await viewDetail(currentVideoId);
-          } else {
-              notify("字幕校对失败", "error");
-          }
-      } catch (err) {
-          notify(`字幕校对错误: ${err.message}`, "error");
-      } finally {
-          overlay.remove();
-          isProofreading = false;
-          proofreadingVideoId = null;
-          if (btn) btn.disabled = false;
-      }
+      await window.__vidsightApp?.requestProofread?.();
+      // requestProofread() only mutates the transcript server-side; reload
+      // so the panel picks up the corrected subtitles.
+      if (currentVideoId) await viewDetail(currentVideoId);
   };
 
   // Settings Modal
@@ -1566,29 +1246,6 @@ function initApp() {
     urlInput.onfocus = () => $("home-url-box").classList.add("focus");
     urlInput.onblur = () => $("home-url-box").classList.remove("focus");
     urlInput.onkeydown = (e) => { if(e.key === 'Enter') startParse(); };
-  }
-
-  const chkAutoScroll = $("chk-auto-scroll");
-  if (chkAutoScroll) {
-      chkAutoScroll.onchange = () => { autoScrollEnabled = chkAutoScroll.checked; };
-  }
-
-  const readingSearchInput = $("reading-search-input");
-  if (readingSearchInput) {
-      const applySearchState = (el, textEl, query) => {
-          el.classList.remove("vs-search-match", "vs-search-dim");
-          if (!query || !textEl) return;
-          const matches = textEl.textContent.toLowerCase().includes(query);
-          el.classList.add(matches ? "vs-search-match" : "vs-search-dim");
-      };
-
-      readingSearchInput.oninput = debounce(() => {
-          const query = readingSearchInput.value.trim().toLowerCase();
-          // readingParagraphs is already cached by renderReadingMode, so the
-          // per-line-transcript case avoids a fresh DOM query on every keystroke.
-          readingParagraphs.forEach(({ el }) => applySearchState(el, el.querySelector(".content"), query));
-          document.querySelectorAll("#wb-reading-content .vs-searchable-block").forEach(el => applySearchState(el, el, query));
-      }, 150);
   }
 
   // Drag & Drop / Upload

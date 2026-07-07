@@ -3,7 +3,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "postbuild": "node scripts/prune-static-assets.cjs",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "vitest run"
   },
   "dependencies": {
     "@vitejs/plugin-vue": "^5.2.0",
@@ -11,6 +12,9 @@
     "vue": "^3.5.0"
   },
   "devDependencies": {
-    "playwright": "^1.60.0"
+    "playwright": "^1.60.0",
+    "vitest": "^3.0.0",
+    "@vue/test-utils": "^2.4.6",
+    "jsdom": "^25.0.1"
   }
 }

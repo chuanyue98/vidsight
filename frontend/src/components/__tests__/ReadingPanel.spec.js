@@ -1,0 +1,273 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount } from "@vue/test-utils";
+import ReadingPanel from "../ReadingPanel.vue";
+import { readingBridge } from "../../lib/readingBridge.js";
+
+vi.mock("../../lib/ui.js", () => ({
+  notify: vi.fn(),
+  confirmDialog: vi.fn(() => Promise.resolve(true)),
+}));
+vi.mock("../../lib/api.js", () => ({
+  proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
+}));
+
+const linesTranscript = {
+  lines: Array.from({ length: 7 }, (_, i) => ({ start: i * 2, text: `句子${i}` })),
+};
+
+const blocksTranscript = {
+  blocks: [
+    { type: "heading", level: 2, text: "标题" },
+    { type: "text", text: "第一段" },
+    { type: "image", src: "a.jpg" },
+    { type: "text", text: "第二段" },
+  ],
+};
+
+beforeEach(() => {
+  readingBridge.seekTo = null;
+  // jsdom doesn't implement scrollIntoView; mock it globally (not just in the
+  // one test that asserts on it) so every playback-sync test that triggers a
+  // paragraph transition doesn't throw an unhandled rejection from inside the
+  // component's own `nextTick(() => el?.scrollIntoView(...))` callback.
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe("ReadingPanel transcript parsing", () => {
+  it("shows a placeholder when transcript is null", () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: null } });
+    expect(wrapper.text()).toContain("无转写数据");
+  });
+
+  it("groups lines transcripts into paragraphs of up to 5 lines", () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    const paragraphs = wrapper.findAll(".vs-paragraph");
+    // 7 lines -> [5, 2]
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0].findAll(".rline")).toHaveLength(5);
+    expect(paragraphs[1].findAll(".rline")).toHaveLength(2);
+  });
+
+  it("renders blocks transcripts as searchable text nodes plus a carousel for images", () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: blocksTranscript } });
+    // The original renderReadingMode applied `vs-searchable-block` to both
+    // headings and paragraphs (see legacy-app.js pre-migration), so headings
+    // are searchable too — 3 matches total (1 heading + 2 paragraphs).
+    const searchableBlocks = wrapper.findAll(".vs-searchable-block");
+    expect(searchableBlocks).toHaveLength(3);
+    expect(wrapper.find("h2.vs-searchable-block").text()).toBe("标题");
+    const paragraphs = wrapper.findAll("p.vs-searchable-block");
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0].text()).toBe("第一段");
+    expect(paragraphs[1].text()).toBe("第二段");
+  });
+
+  it("calls readingBridge.seekTo when a time-anchor is clicked", async () => {
+    const seekTo = vi.fn();
+    readingBridge.seekTo = seekTo;
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.find(".vs-paragraph .time-anchor").trigger("click");
+    expect(seekTo).toHaveBeenCalledWith(0);
+  });
+
+  it("calls readingBridge.seekTo when a line span is clicked", async () => {
+    const seekTo = vi.fn();
+    readingBridge.seekTo = seekTo;
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    const secondLine = wrapper.findAll(".rline")[1];
+    await secondLine.trigger("click");
+    expect(seekTo).toHaveBeenCalledWith(2);
+  });
+});
+
+describe("ReadingPanel search", () => {
+  it("debounces input and marks matching/non-matching paragraphs", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    const input = wrapper.find("input.vs-reading-search-input");
+    await input.setValue("句子1");
+    // Not yet applied: debounced.
+    expect(wrapper.findAll(".vs-search-match")).toHaveLength(0);
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    const matched = wrapper.findAll(".vs-search-match");
+    const dimmed = wrapper.findAll(".vs-search-dim");
+    expect(matched.length).toBeGreaterThan(0);
+    expect(dimmed.length).toBeGreaterThan(0);
+    vi.useRealTimers();
+  });
+
+  it("clears match/dim classes when the query is emptied", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    const input = wrapper.find("input.vs-reading-search-input");
+    await input.setValue("句子1");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    await input.setValue("");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll(".vs-search-match")).toHaveLength(0);
+    expect(wrapper.findAll(".vs-search-dim")).toHaveLength(0);
+    vi.useRealTimers();
+  });
+
+  it("matches blocks-based (document) transcripts too", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: blocksTranscript } });
+    const input = wrapper.find("input.vs-reading-search-input");
+    await input.setValue("第一段");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+    // Select by tag, not raw findAll index — the heading also carries
+    // .vs-searchable-block (see Task 4), so index 0 would be the heading.
+    const paragraphs = wrapper.findAll("p.vs-searchable-block");
+    expect(paragraphs[0].classes()).toContain("vs-search-match");
+    expect(paragraphs[1].classes()).toContain("vs-search-dim");
+    vi.useRealTimers();
+  });
+});
+
+describe("ReadingPanel playback sync", () => {
+  it("highlights the paragraph and line containing the current time", async () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    wrapper.vm.updatePlaybackTime(5);
+    await wrapper.vm.$nextTick();
+    const activeParas = wrapper.findAll(".vs-paragraph.active");
+    expect(activeParas).toHaveLength(1);
+    // start times are 0,2,4,6,8,10,12 grouped [0,2,4,6,8],[10,12] -> t=5 is within first paragraph
+    expect(activeParas[0].findAll(".rline")[0].classes()).not.toContain("line-active");
+    const activeLine = wrapper.find(".rline.line-active");
+    expect(activeLine.text()).toBe("句子2"); // start=4 is the active line at t=5
+  });
+
+  it("updates highlight correctly on backward seek", async () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    wrapper.vm.updatePlaybackTime(11);
+    await wrapper.vm.$nextTick();
+    wrapper.vm.updatePlaybackTime(1);
+    await wrapper.vm.$nextTick();
+    const activeLine = wrapper.find(".rline.line-active");
+    expect(activeLine.text()).toBe("句子0");
+  });
+
+  it("only auto-scrolls when activeTab is reading/subs and autoScroll is enabled", async () => {
+    // Element.prototype.scrollIntoView is already mocked in the top-level
+    // beforeEach; reference it directly instead of reassigning.
+    const scrollIntoView = Element.prototype.scrollIntoView;
+
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "summary" } });
+    wrapper.vm.updatePlaybackTime(5);
+    await wrapper.vm.$nextTick();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    await wrapper.setProps({ activeTab: "reading" });
+    wrapper.vm.updatePlaybackTime(11);
+    await wrapper.vm.$nextTick();
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("regression: a search-dimmed paragraph that is also the active (currently playing) one keeps both classes, deferring the visual suppression to the existing CSS :not(.active) rule rather than JS", async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    // t=5 falls in paragraph 0 (lines starting 0,2,4,6,8); query "句子6" only matches paragraph 1.
+    wrapper.vm.updatePlaybackTime(5);
+    await wrapper.vm.$nextTick();
+    await wrapper.find("input.vs-reading-search-input").setValue("句子6");
+    vi.advanceTimersByTime(200);
+    await wrapper.vm.$nextTick();
+
+    const paragraphs = wrapper.findAll(".vs-paragraph");
+    expect(paragraphs[0].classes()).toContain("active");
+    expect(paragraphs[0].classes()).toContain("vs-search-dim");
+    // The component does not special-case this combination in JS; style.css's
+    // `.vs-paragraph.vs-search-dim:not(.active)` rule is what keeps it visible.
+    vi.useRealTimers();
+  });
+
+  it("clears stale paragraph refs when the transcript shrinks to fewer paragraphs", async () => {
+    const scrollIntoView = Element.prototype.scrollIntoView;
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript, activeTab: "reading" } });
+    wrapper.vm.updatePlaybackTime(11); // activates paragraph 1 (of 2: [0,2,4,6,8] / [10,12])
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+
+    // Shrink to a transcript with only 1 paragraph (3 lines, all under 5).
+    const shorterTranscript = { lines: linesTranscript.lines.slice(0, 3) };
+    await wrapper.setProps({ transcript: shorterTranscript });
+    await wrapper.vm.$nextTick();
+
+    scrollIntoView.mockClear();
+    wrapper.vm.updatePlaybackTime(0); // activates the only remaining paragraph (index 0)
+    await wrapper.vm.$nextTick();
+    // If paragraphRefs still held a stale reference to the old paragraph-1
+    // element (removed from the DOM by the shrink), scrollIntoView would
+    // either not be called or would scroll a detached node — this asserts
+    // it was called (so the ref pointed at a real, current element) and
+    // that exactly one paragraph is active in the now-shorter list.
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+  });
+});
+
+import { confirmDialog } from "../../lib/ui.js";
+import { proofreadSubtitles } from "../../lib/api.js";
+
+describe("ReadingPanel proofread", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    confirmDialog.mockResolvedValue(true);
+    proofreadSubtitles.mockResolvedValue({ status: "ok" });
+    readingBridge.videoId = "vid-1";
+  });
+
+  it("shows the overlay (teleported to body) while proofreading and hides it after", async () => {
+    let resolveProofread;
+    proofreadSubtitles.mockReturnValue(new Promise((r) => { resolveProofread = r; }));
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript }, attachTo: document.body });
+
+    const promise = wrapper.vm.requestProofread();
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.isProofreading).toBe(true);
+    expect(document.getElementById("proofread-loading-overlay")).not.toBeNull();
+
+    resolveProofread({ status: "ok" });
+    await promise;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.vm.isProofreading).toBe(false);
+    expect(document.getElementById("proofread-loading-overlay")).toBeNull();
+
+    wrapper.unmount();
+  });
+
+  it("rejects a concurrent requestProofread call while one is in flight", async () => {
+    let resolveProofread;
+    proofreadSubtitles.mockReturnValue(new Promise((r) => { resolveProofread = r; }));
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript }, attachTo: document.body });
+
+    const first = wrapper.vm.requestProofread();
+    await wrapper.vm.$nextTick();
+    await wrapper.vm.requestProofread(); // should no-op immediately
+    expect(proofreadSubtitles).toHaveBeenCalledTimes(1);
+
+    resolveProofread({ status: "ok" });
+    await first;
+    wrapper.unmount();
+  });
+
+  it("does not call the API if the user cancels the confirm dialog", async () => {
+    confirmDialog.mockResolvedValue(false);
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.vm.requestProofread();
+    expect(proofreadSubtitles).not.toHaveBeenCalled();
+    expect(wrapper.vm.isProofreading).toBe(false);
+  });
+
+  it("resets isProofreading after a failed proofread", async () => {
+    proofreadSubtitles.mockResolvedValue({ status: "error" });
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.vm.requestProofread();
+    expect(wrapper.vm.isProofreading).toBe(false);
+  });
+});
