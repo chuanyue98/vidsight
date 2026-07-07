@@ -1,5 +1,5 @@
 import { escapeHtml } from "./content.js";
-import { debugLog } from "./debug.js";
+import { debugLog, reportError } from "./debug.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -57,4 +57,14 @@ export function confirmDialog({ title = "确认操作", message = "此操作不�
         document.addEventListener("keydown", onKeydown);
         okBtn?.focus();
     });
+}
+
+export async function copyToClipboard(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        notify("已复制到剪贴板", "success");
+    } catch (err) {
+        reportError('Failed to copy: ', err);
+        notify("复制失败，请手动选择文字复制", "error");
+    }
 }
