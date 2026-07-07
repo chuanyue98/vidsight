@@ -61,14 +61,16 @@ const renderableBlocks = computed(() => {
 
 const lines = computed(() => props.transcript?.lines || []);
 
-// Groups lines into paragraphs of up to 5, same as the previous imperative
-// renderReadingMode grouping.
+const PARAGRAPH_SIZE = 5;
+
+// Groups lines into paragraphs of up to PARAGRAPH_SIZE, same as the previous
+// imperative renderReadingMode grouping.
 const paragraphs = computed(() => {
   const out = [];
   let current = [];
   lines.value.forEach((line, i) => {
     current.push(line);
-    if (current.length >= 5 || i === lines.value.length - 1) {
+    if (current.length >= PARAGRAPH_SIZE || i === lines.value.length - 1) {
       out.push(current);
       current = [];
     }
@@ -80,6 +82,7 @@ const activeParaIndex = ref(-1);
 const activeLineIndex = ref(-1);
 const autoScrollEnabled = ref(true);
 const paragraphRefs = [];
+let lastActiveLineIndex = -1;
 // Reset collected refs and the line-scan cursor whenever the paragraph list
 // changes shape, so a transcript with fewer paragraphs/lines than the
 // previous one doesn't leave stale trailing ref entries pointing at detached
@@ -89,7 +92,6 @@ watch(paragraphs, () => {
   paragraphRefs.length = 0;
   lastActiveLineIndex = -1;
 });
-let lastActiveLineIndex = -1;
 
 // Flat list of every line across all paragraphs, in order, mirroring the
 // previous `readingLines` cache, needed for the incremental scan below.
@@ -222,7 +224,7 @@ function seek(seconds) {
             v-for="(l, li) in para"
             :key="li"
             class="rline"
-            :class="{ 'line-active': flatLines.indexOf(l) === activeLineIndex }"
+            :class="{ 'line-active': pi * PARAGRAPH_SIZE + li === activeLineIndex }"
             :data-start="typeof l.start === 'number' ? l.start : 0"
             :title="`跳转到 ${formatDuration(Math.floor(typeof l.start === 'number' ? l.start : 0))}`"
             @click="seek(typeof l.start === 'number' ? l.start : 0)"
