@@ -1,8 +1,6 @@
 import {
     askQuestion,
-    clearAllAnalyses,
     createAnalyzePayload,
-    deleteAnalyses,
     fetchAnalysisStream,
     getAnalysisDetail,
     listAnalyses,
@@ -23,8 +21,9 @@ import {
     platformLabel,
 } from "./lib/content.js";
 import { debugLog, debugWarn, reportError } from "./lib/debug.js";
-import { notify, confirmDialog } from "./lib/ui.js";
+import { notify } from "./lib/ui.js";
 import { readingBridge } from "./lib/readingBridge.js";
+import { libraryBridge } from "./lib/libraryBridge.js";
 
 // --- Vidsight App JS ---
 const $ = (id) => document.getElementById(id);
@@ -34,8 +33,6 @@ let libraryItems = [];
 let libraryTotal = 0;
 let procStartTime = 0;
 let procInterval = null;
-let isBatchMode = false;
-let selectedIds = new Set();
 let currentVideoId = null;
 let procAbortController = null;
 let chatHistory = []; // {role, content} turns for the current record's QA
@@ -49,15 +46,6 @@ const CONFIG_KEYS = [
     "notion_api_key", "notion_parent_id", "obsidian_vault_path", "feishu_app_id", "feishu_app_secret", "feishu_folder_token", "sync_on_complete"
 ];
 
-// --- Formatting & Helpers ---
-const debounce = (fn, delay) => {
-    let timeout;
-    return (...args) => {
-        clearTimeout(timeout);
-        timeout = setTimeout(() => fn(...args), delay);
-    };
-};
-
 // --- View Management ---
 const showScreen = (name) => {
   debugLog("[View] Switching to:", name);
@@ -68,7 +56,7 @@ const showScreen = (name) => {
   $("btn-sidebar-lib")?.classList.toggle("active", name === "library");
   $("btn-sidebar-settings")?.classList.remove("active");
   if (name === 'home') loadLibrary();
-  if (name === 'library') loadLibraryFull();
+  if (name === 'library') libraryBridge.refreshTick++;
 };
 
 const toggleSettings = (show) => {
@@ -841,164 +829,6 @@ async function viewDetail(id) {
     }
 }
 
-// --- Library Management ---
-async function loadLibraryFull() {
-    const q = $("lib-search-input").value;
-    const platform = $("lib-filter-platform").value;
-    const date = $("lib-filter-date").value;
-
-    try {
-        const data = await listAnalyses({
-            q,
-            source: platform,
-            date_range: date,
-            limit: 100,
-        });
-        renderLibraryGrid(data.items);
-    } catch(e) {
-        reportError("Load library full failed:", e);
-        notify("无法加载内容库", "error");
-    }
-}
-
-function renderLibraryGrid(items) {
-    const grid = $("lib-grid");
-    const empty = $("lib-empty");
-    if (!grid) return;
-
-    grid.innerHTML = "";
-    if (!items || items.length === 0) {
-        empty.classList.remove("hidden");
-        return;
-    }
-    empty.classList.add("hidden");
-
-    items.forEach(item => {
-        if (!item) return;
-        const card = document.createElement("div");
-        card.className = "vs-recent-card lib-card";
-        card.style.cursor = "pointer";
-        card.style.position = "relative";
-
-        const isSelected = selectedIds.has(item.id);
-        const imageUrl = firstImage(item);
-        const picUrl = imageUrl ? escapeHtml(imageUrl) : null;
-        const sourceLabel = escapeHtml(platformLabel(item));
-        const ownerLabel = escapeHtml(item.owner || platformLabel(item));
-        const pillLabel = isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration);
-
-        card.innerHTML = `
-            <div class="thumb">
-                ${picUrl ? `<img class="lib-thumb-img" src="${picUrl}" alt="" loading="lazy" />` : `<div class="lib-thumb-placeholder">${sourceLabel}</div>`}
-                <span class="pill">${escapeHtml(pillLabel)}</span>
-                <div class="lib-checkbox-wrapper ${isBatchMode ? '' : 'hidden'}" style="position:absolute; top:8px; left:8px; z-index:10;">
-                    <input type="checkbox" class="lib-item-check" data-id="${escapeHtml(item.id)}" ${isSelected ? 'checked' : ''} style="width:18px; height:18px; cursor:pointer;" />
-                </div>
-                <div class="lib-card-actions ${isBatchMode ? 'hidden' : ''}">
-                    <button class="lib-action-btn" title="导出 Markdown" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/markdown', '_blank')">
-                        <span class="material-symbols-outlined" style="font-size:16px;">description</span>
-                    </button>
-                    <button class="lib-action-btn" title="导出字幕" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/srt', '_blank')">
-                        <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
-                    </button>
-                    <button class="lib-action-btn" title="导出文本" onclick="event.stopPropagation(); window.open('/api/analyses/${encodeURIComponent(item.id)}/export/text', '_blank')">
-                        <span class="material-symbols-outlined" style="font-size:16px;">article</span>
-                    </button>
-                </div>
-            </div>
-            <div class="rt">${escapeHtml(displayTitle(item))}</div>
-            <div class="rm">${escapeHtml(formatDate(item.created_at))} · ${sourceLabel} · @${ownerLabel}</div>
-        `;
-
-        card.onclick = (e) => {
-            if (isBatchMode || e.target.classList.contains('lib-item-check')) {
-                toggleSelectItem(item.id);
-                return;
-            }
-            viewDetail(item.id);
-        };
-
-        grid.appendChild(card);
-    });
-}
-
-function toggleSelectItem(id) {
-    if (selectedIds.has(id)) selectedIds.delete(id);
-    else selectedIds.add(id);
-    updateSelectedCount();
-    updateBatchCheckboxes();
-}
-
-function updateBatchCheckboxes() {
-    document.querySelectorAll(".lib-item-check").forEach(cb => {
-        const id = cb.getAttribute("data-id");
-        cb.checked = selectedIds.has(id);
-    });
-}
-
-function updateSelectedCount() {
-    const count = selectedIds.size;
-    const countEl = $("lib-selected-count");
-    if (countEl) countEl.textContent = count;
-
-    const delBtn = $("btn-lib-batch-delete");
-    if (delBtn) delBtn.classList.toggle("hidden", count === 0);
-}
-
-function toggleBatchMode() {
-    isBatchMode = !isBatchMode;
-    const btn = $("btn-lib-batch-toggle");
-    if (btn) {
-        btn.classList.toggle("primary", isBatchMode);
-        btn.innerHTML = isBatchMode ? '<span class="material-symbols-outlined mi-sm">close</span> 取消选择' : '<span class="material-symbols-outlined mi-sm">checklist</span> 批量管理';
-    }
-    if (!isBatchMode) {
-        selectedIds.clear();
-        updateSelectedCount();
-    }
-    loadLibraryFull();
-}
-
-async function deleteSelected() {
-    if (selectedIds.size === 0) return;
-    const confirmed = await confirmDialog({
-        title: "删除选中记录",
-        message: `将永久删除选中的 ${selectedIds.size} 项分析记录，此操作不可撤销。`,
-        okText: "删除"
-    });
-    if (!confirmed) return;
-    
-    try {
-        await deleteAnalyses(Array.from(selectedIds));
-        notify("删除成功", "success");
-        selectedIds.clear();
-        updateSelectedCount();
-        loadLibraryFull();
-        loadLibrary(); // Update sidebar too
-    } catch(e) {
-        reportError("Delete selected failed:", e);
-        notify("删除失败: " + e.message, "error");
-    }
-}
-
-async function clearAll() {
-    const confirmed = await confirmDialog({
-        title: "清空所有记录",
-        message: "将永久删除所有分析结果，此操作不可撤销。",
-        okText: "清空"
-    });
-    if (!confirmed) return;
-    try {
-        await clearAllAnalyses();
-        notify("记录已清空", "success");
-        loadLibraryFull();
-        loadLibrary();
-    } catch(e) {
-        reportError("Clear all failed:", e);
-        notify("操作失败: " + e.message, "error");
-    }
-}
-
 async function copyToClipboard(text) {
     try {
         await navigator.clipboard.writeText(text);
@@ -1050,14 +880,6 @@ function initApp() {
           sendChatMessage();
       }
   };
-
-  // Library Actions
-  if ($("lib-search-input")) $("lib-search-input").oninput = debounce(loadLibraryFull, 300);
-  if ($("lib-filter-platform")) $("lib-filter-platform").onchange = loadLibraryFull;
-  if ($("lib-filter-date")) $("lib-filter-date").onchange = loadLibraryFull;
-  if ($("btn-lib-batch-toggle")) $("btn-lib-batch-toggle").onclick = toggleBatchMode;
-  if ($("btn-lib-batch-delete")) $("btn-lib-batch-delete").onclick = deleteSelected;
-  if ($("btn-lib-clear-all")) $("btn-lib-clear-all").onclick = clearAll;
 
   // Workbench Actions
   if ($("btn-wb-copy")) $("btn-wb-copy").onclick = () => {
@@ -1279,6 +1101,10 @@ if (document.readyState === "loading") {
 } else {
   initApp();
 }
+
+// Bridge callbacks: LibraryPanel 点卡片打开详情、删改后刷新侧边栏
+libraryBridge.viewDetail = viewDetail;
+libraryBridge.onLibraryChanged = loadLibrary;
 
 // Global exports
 window.viewDetail = viewDetail;
