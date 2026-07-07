@@ -898,6 +898,10 @@ input, textarea { font-family: inherit; }
 .vs-recent-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    /* auto 行高在 Chromium 下会按 aspect-ratio 生效前的缩略图高度计算，
+       导致行轨道比卡片矮、下一行卡片叠在上一行之上；max-content 强制按
+       实际内容高度铺行。 */
+    grid-auto-rows: max-content;
     gap: 16px;
     align-content: start;
     align-items: start;
