@@ -62,6 +62,7 @@ function mountPanel() {
 describe("ProcessingPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    processingBridge.onStart = vi.fn();
     processingBridge.onComplete = vi.fn();
     processingBridge.onExit = vi.fn();
   });
@@ -69,6 +70,7 @@ describe("ProcessingPanel", () => {
   afterEach(() => {
     mounted.forEach((w) => w.unmount());
     mounted = [];
+    processingBridge.onStart = null;
     processingBridge.onComplete = null;
     processingBridge.onExit = null;
   });
@@ -78,6 +80,18 @@ describe("ProcessingPanel", () => {
     wrapper.vm.startParse("");
     expect(notify).toHaveBeenCalledWith("请输入 URL", "warning");
     expect(fetchAnalysisStream).not.toHaveBeenCalled();
+    expect(processingBridge.onStart).not.toHaveBeenCalled();
+  });
+
+  it("startParse(url) with a valid URL calls processingBridge.onStart so legacy switches to the processing screen", async () => {
+    const sse = makeSseStream();
+    mockStreamOnce(fetchAnalysisStream, sse);
+    const wrapper = mountPanel();
+
+    wrapper.vm.startParse("https://a.example/x");
+    await flushPromises();
+
+    expect(processingBridge.onStart).toHaveBeenCalledTimes(1);
   });
 
   it("handleFileUpload(null) is a no-op", () => {

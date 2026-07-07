@@ -811,7 +811,9 @@ if (document.readyState === "loading") {
 libraryBridge.viewDetail = viewDetail;
 libraryBridge.onLibraryChanged = loadLibrary;
 
-// Bridge callbacks: ProcessingPanel 完成后渲染工作台、取消/失败态退出返回首页
+// Bridge callbacks: ProcessingPanel 开始时切到解析屏幕，完成后渲染工作台，
+// 取消/失败态退出返回首页
+processingBridge.onStart = () => showScreen('processing');
 processingBridge.onComplete = (finalData, finalDuration) => {
     renderWorkbench(finalData, finalDuration);
     showScreen('workbench');

@@ -31,10 +31,13 @@
 
   ```js
   export const processingBridge = reactive({
+    onStart: null,    // () => void — 一次有效的解析/上传真正开始（已过空值校验），legacy 切到解析屏幕
     onComplete: null, // (finalData, finalDuration) => void — 解析完成，legacy 渲染工作台并切屏
     onExit: null,     // () => void — 取消/失败态点"返回首页"，或空闲时点"取消"，legacy 切回首页
   });
   ```
+
+  （`onStart` 是端到端验证阶段发现的补充：原 `resetProcessingUi` 的第一行就是 `showScreen('processing')`，这一步在最初设计里遗漏了——组件本身不知道"处理屏幕"这个概念，必须由 legacy 在 `resetUi()` 触发时切屏。）
 
 - `frontend/src/components/__tests__/ProcessingPanel.spec.js` — Vitest 单测。
 

@@ -80,6 +80,7 @@ function isActiveRun(id) {
 }
 
 function resetUi() {
+  processingBridge.onStart?.();
   phase.value = "running";
   logLines.value = [];
   statusTitle.value = "解析中";
