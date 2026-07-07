@@ -571,6 +571,10 @@ async function viewDetail(id) {
     try {
         debugLog("[Data] Fetching detail for:", id);
         const data = await getAnalysisDetail(id);
+        if (currentlyLoadingId !== id) {
+            debugLog("[Data] Discarding stale fetch for:", id);
+            return;
+        }
         renderWorkbench(data);
         showScreen('workbench');
     } catch(e) {
