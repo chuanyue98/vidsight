@@ -79,6 +79,34 @@ describe("Router Module", () => {
     expect(window.notify).toHaveBeenCalledWith("AI 字幕校对进行中，请稍候再切换", "info");
   });
 
+  it("handles string vs number comparisons correctly", async () => {
+    const showScreenSpy = vi.fn();
+    const viewDetailSpy = vi.fn().mockResolvedValue(undefined);
+    window.showScreen = showScreenSpy;
+    window.viewDetail = viewDetailSpy;
+    window.notify = vi.fn();
+    
+    // Test case 1: currentVideoId is numeric, navigation target is equivalent string
+    window.currentVideoId = 123;
+    await router.push("/workbench/123");
+    expect(viewDetailSpy).not.toHaveBeenCalled();
+    expect(showScreenSpy).toHaveBeenCalledWith("workbench");
+
+    // Test case 2: proofreadingVideoId is numeric, should allow same ID but block different ID
+    window.__vidsightApp = {
+      isProofreading: true,
+      proofreadingVideoId: 123
+    };
+    
+    // Allow same video ID navigation
+    await expect(router.push("/workbench/123")).resolves.toBeDefined();
+
+    // Block different video ID navigation
+    await router.push("/workbench/456").catch(() => {});
+    expect(router.currentRoute.value.path).toBe("/workbench/123");
+    expect(window.notify).toHaveBeenCalledWith("AI 字幕校对进行中，请稍候再切换", "info");
+  });
+
   it("does not throw if showScreen or viewDetail are undefined", async () => {
     await expect(router.push("/library")).resolves.toBeUndefined();
   });

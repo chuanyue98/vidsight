@@ -36,7 +36,7 @@ router.beforeEach((to) => {
   // Prevent switching workbench video if proofreading is in progress
   if (to.name === 'workbench' && window.__vidsightApp?.isProofreading) {
     const newId = to.params.id;
-    if (newId && newId !== window.__vidsightApp.proofreadingVideoId) {
+    if (newId && String(newId) !== String(window.__vidsightApp.proofreadingVideoId)) {
       if (window.notify) {
         window.notify("AI 字幕校对进行中，请稍候再切换", "info");
       }
@@ -54,7 +54,7 @@ router.afterEach((to) => {
   if (to.name === 'workbench') {
     const id = to.params.id;
     if (id) {
-      if (window.currentVideoId !== id) {
+      if (window.currentVideoId === null || window.currentVideoId === undefined || String(window.currentVideoId) !== String(id)) {
         window.viewDetail(id).catch((err) => {
           console.error("Failed to load workbench video detail:", err);
         });
