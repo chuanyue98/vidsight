@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from "vue";
+import LibraryPanel from "./components/LibraryPanel.vue";
 import ReadingPanel from "./components/ReadingPanel.vue";
 import { readingBridge } from "./lib/readingBridge.js";
 
@@ -94,58 +95,7 @@ defineExpose({
 
         <!-- LIBRARY SCREEN -->
         <section id="screen-library" class="vs-screen hidden" style="flex-direction: column; padding: 24px 32px;">
-            <div class="lib-header">
-                <div>
-                    <span class="vs-eyebrow">内容库</span>
-                    <h1 style="font-size: 24px; font-weight: 600; margin-top: 4px;">管理你的视频知识。</h1>
-                </div>
-                <div style="display: flex; gap: 8px;">
-                    <button class="vs-btn" id="btn-lib-batch-toggle">
-                        <span class="material-symbols-outlined mi-sm">checklist</span>
-                        批量管理
-                    </button>
-                    <button class="vs-btn danger hidden" id="btn-lib-batch-delete">
-                        <span class="material-symbols-outlined mi-sm">delete</span>
-                        删除选中 (<span id="lib-selected-count">0</span>)
-                    </button>
-                    <button class="vs-btn danger ghost" id="btn-lib-clear-all">
-                        清空记录
-                    </button>
-                </div>
-            </div>
-
-            <div class="lib-filters">
-                <div class="lib-search-wrapper">
-                    <span class="material-symbols-outlined lib-search-icon">search</span>
-                    <input id="lib-search-input" type="text" class="vs-url" style="width: 100%; padding: 10px 12px 10px 40px;" placeholder="搜索标题、作者、描述或摘要关键词..." />
-                </div>
-                <select id="lib-filter-platform" class="vs-url lib-select">
-                    <option value="">所有平台</option>
-                    <option value="bilibili">B站</option>
-                    <option value="douyin">抖音</option>
-                    <option value="xiaohongshu">小红书</option>
-                    <option value="twitter">X / Twitter</option>
-                    <option value="zhihu">知乎</option>
-                    <option value="weixin">微信</option>
-                    <option value="asr">本地转写</option>
-                </select>
-                <select id="lib-filter-date" class="vs-url lib-select">
-                    <option value="">所有时间</option>
-                    <option value="today">今天</option>
-                    <option value="3days">最近 3 天</option>
-                    <option value="7days">最近一周</option>
-                    <option value="30days">最近一月</option>
-                </select>
-            </div>
-
-            <div id="lib-grid" class="vs-recent-grid" style="flex: 1; overflow-y: auto; padding-bottom: 20px;">
-                <!-- Records will be rendered here -->
-            </div>
-            
-            <div id="lib-empty" class="hidden" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
-                <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">inventory_2</span>
-                <p>没有找到匹配的记录</p>
-            </div>
+            <LibraryPanel />
         </section>
 
         <!-- PROCESSING SCREEN -->
