@@ -30,6 +30,8 @@ const $ = (id) => document.getElementById(id);
 let libraryItems = [];
 let libraryTotal = 0;
 let currentVideoId = null;
+let activeScreen = null;
+let currentlyLoadingId = null;
 let chatHistory = []; // {role, content} turns for the current record's QA
 let chatBusy = false;
 
@@ -41,7 +43,18 @@ const CONFIG_KEYS = [
 
 // --- View Management ---
 const showScreen = (name) => {
+  if (activeScreen === name) return;
+  activeScreen = name;
   debugLog("[View] Switching to:", name);
+  const currentRoute = window.__vidsightRouter?.currentRoute.value;
+  if (currentRoute && currentRoute.name !== name) {
+    if (name === 'workbench' && currentVideoId) {
+      window.__vidsightRouter.push({ name, params: { id: currentVideoId } });
+    } else {
+      window.__vidsightRouter.push({ name });
+    }
+  }
+
   ['home', 'processing', 'workbench', 'library'].forEach(s => {
     const el = $(`screen-${s}`);
     if (el) el.classList.toggle('hidden', s !== name);
@@ -207,7 +220,7 @@ function renderWorkbench(data, procTime = "0.0") {
       return;
   }
   
-  currentVideoId = video.bvid || video.id;
+  currentVideoId = video.id || video.bvid;
   resetChat(); // QA is scoped to the open record; clear prior conversation.
 
   // Documents (articles/notes) have no player or timeline — hide media chrome.
@@ -549,6 +562,12 @@ async function viewDetail(id) {
         notify("AI 字幕校对进行中，请稍候再切换", "info");
         return;
     }
+    if (currentlyLoadingId === id) return;
+    currentlyLoadingId = id;
+    const currentRoute = window.__vidsightRouter?.currentRoute.value;
+    if (currentRoute && (currentRoute.name !== 'workbench' || String(currentRoute.params.id) !== String(id))) {
+        window.__vidsightRouter.push({ name: 'workbench', params: { id } });
+    }
     try {
         debugLog("[Data] Fetching detail for:", id);
         const data = await getAnalysisDetail(id);
@@ -557,6 +576,10 @@ async function viewDetail(id) {
     } catch(e) {
         reportError("View detail failed:", e);
         notify("无法加载记录: " + e.message, "error");
+    } finally {
+        if (currentlyLoadingId === id) {
+            currentlyLoadingId = null;
+        }
     }
 }
 
@@ -798,7 +821,14 @@ function initApp() {
       };
   }
 
-  showScreen('home');
+  const currentRoute = window.__vidsightRouter?.currentRoute.value;
+  if (currentRoute && currentRoute.name === 'workbench' && currentRoute.params.id) {
+    viewDetail(currentRoute.params.id);
+  } else if (currentRoute && currentRoute.name && currentRoute.name !== 'home') {
+    showScreen(currentRoute.name);
+  } else {
+    showScreen('home');
+  }
 }
 
 if (document.readyState === "loading") {
@@ -824,3 +854,8 @@ processingBridge.onExit = () => showScreen('home');
 window.viewDetail = viewDetail;
 window.showScreen = showScreen;
 window.startParse = triggerStartParse;
+
+Object.defineProperty(window, "currentVideoId", {
+  get: () => currentVideoId,
+  set: (val) => { currentVideoId = val; }
+});

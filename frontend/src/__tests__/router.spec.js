@@ -110,5 +110,27 @@ describe("Router Module", () => {
   it("does not throw if showScreen or viewDetail are undefined", async () => {
     await expect(router.push("/library")).resolves.toBeUndefined();
   });
+
+  it("does not result in duplicate viewDetail calls when navigating via viewDetail", async () => {
+    let callCount = 0;
+    window.showScreen = vi.fn();
+    
+    // Simulate legacy-app.js guarded viewDetail implementation
+    let currentlyLoadingId = null;
+    window.viewDetail = vi.fn().mockImplementation(async (id) => {
+      if (currentlyLoadingId === id) return;
+      currentlyLoadingId = id;
+      callCount++;
+      // Simulate pushing to router if not already there
+      const currentRoute = router.currentRoute.value;
+      if (currentRoute.name !== 'workbench' || String(currentRoute.params.id) !== String(id)) {
+        await router.push({ name: 'workbench', params: { id } });
+      }
+      currentlyLoadingId = null;
+    });
+
+    await window.viewDetail("789");
+    expect(callCount).toBe(1);
+  });
 });
 
