@@ -111,6 +111,11 @@ describe("Router Module", () => {
     await expect(router.push("/library")).resolves.toBeUndefined();
   });
 
+  it("redirects unmatched routes to the home route", async () => {
+    await router.push("/non-existent-route");
+    expect(router.currentRoute.value.path).toBe("/");
+  });
+
   it("does not result in duplicate viewDetail calls when navigating via viewDetail", async () => {
     let callCount = 0;
     window.showScreen = vi.fn();

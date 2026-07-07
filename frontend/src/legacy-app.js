@@ -585,6 +585,11 @@ async function viewDetail(id) {
     } catch(e) {
         reportError("View detail failed:", e);
         notify("无法加载记录: " + e.message, "error");
+        const fallbackScreen = ['home', 'processing', 'library'].find(s => {
+            const el = $(`screen-${s}`);
+            return el && !el.classList.contains('hidden');
+        }) || 'home';
+        window.__vidsightRouter?.push({ name: fallbackScreen }).catch(() => {});
     } finally {
         if (currentlyLoadingId === id) {
             currentlyLoadingId = null;
