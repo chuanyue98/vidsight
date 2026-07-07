@@ -1,0 +1,339 @@
+<script setup>
+import { ref, computed, nextTick } from "vue";
+import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis } from "../lib/api.js";
+import { notify, copyToClipboard } from "../lib/ui.js";
+import { debugWarn } from "../lib/debug.js";
+import { formatDuration } from "../lib/content.js";
+import { processingBridge } from "../lib/processingBridge.js";
+
+const STEPS = [
+  { label: "拉取视频信息", detail: "正在识别平台并读取标题、作者和封面。" },
+  { label: "下载字幕轨", detail: "正在获取字幕；没有字幕时会按配置尝试本地转写。" },
+  { label: "分段与章节", detail: "正在整理时间线、章节和可跳转片段。" },
+  { label: "生成总结", detail: "正在调用模型生成摘要、关键词和结构化结果。" },
+  { label: "提取亮点", detail: "正在提取关键观点和可复用片段。" },
+];
+
+// 初始默认值对应原静态 HTML 里屏幕在任何交互之前的样子；这个屏幕在
+// 首次触发解析前始终被 `showScreen` 隐藏，所以这里的默认值只影响
+// 代码可读性，不影响用户可见行为。
+const phase = ref("running"); // 'running' | 'done' | 'cancelled' | 'error'
+const statusTitle = ref("解析中");
+const statusTag = ref("RUNNING");
+const elapsedStr = ref("0.0");
+const durationLabel = ref("--:--");
+const platformLabel = ref("...");
+const sourceLabel = ref("...");
+const titleText = ref("...");
+const progressWidth = ref("0%");
+const stepsDoneText = ref("0");
+const percentText = ref("0%");
+const footerMsg = ref("正在处理，请稍候…");
+const activeStepIdx = ref(0);
+const doneStepCount = ref(0);
+const logLines = ref([]); // { cls, text }
+const logBoxRef = ref(null);
+const hasLastAction = ref(false);
+
+let abortController = null;
+let runId = 0;
+let startTime = 0;
+let intervalHandle = null;
+let lastAction = null;
+let finalData = null;
+let finalDuration = "0.0";
+
+const stepStates = computed(() =>
+  STEPS.map((st, i) => {
+    const state = i < doneStepCount.value ? "done" : i === activeStepIdx.value ? "active" : "pending";
+    return {
+      label: st.label,
+      state,
+      detailText: i < doneStepCount.value ? "已完成" : i === activeStepIdx.value ? "处理中..." : "等待中",
+    };
+  }),
+);
+
+const doneBtnText = computed(() =>
+  phase.value === "running" ? "解析中…" : phase.value === "done" ? "查看结果" : "返回首页",
+);
+const copyLogVisible = computed(() => phase.value === "cancelled" || phase.value === "error");
+const retryVisible = computed(() => (phase.value === "cancelled" || phase.value === "error") && hasLastAction.value);
+
+function addLog(cls, text) {
+  logLines.value.push({ cls, text });
+  nextTick(() => {
+    const el = logBoxRef.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
+
+function beginRequest() {
+  if (abortController) abortController.abort();
+  abortController = new AbortController();
+  runId += 1;
+  return { runId, signal: abortController.signal };
+}
+
+function isActiveRun(id) {
+  return id === runId;
+}
+
+function resetUi() {
+  phase.value = "running";
+  logLines.value = [];
+  statusTitle.value = "解析中";
+  statusTag.value = "RUNNING";
+  percentText.value = "0%";
+  stepsDoneText.value = "0";
+  titleText.value = "...";
+  platformLabel.value = "...";
+  sourceLabel.value = "...";
+  durationLabel.value = "--:--";
+  footerMsg.value = STEPS[0].detail;
+  activeStepIdx.value = 0;
+  doneStepCount.value = 0;
+  progressWidth.value = "5%";
+
+  startTime = Date.now();
+  if (intervalHandle) clearInterval(intervalHandle);
+  intervalHandle = setInterval(() => {
+    elapsedStr.value = ((Date.now() - startTime) / 1000).toFixed(1);
+  }, 100);
+}
+
+function finish(newPhase, message) {
+  clearInterval(intervalHandle);
+  abortController = null;
+  phase.value = newPhase;
+  footerMsg.value = message;
+  statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
+  statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
+}
+
+async function readStream(res, activeRunId) {
+  if (!res.body) throw new Error("未收到有效的响应流");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let result = null;
+  let buffer = "";
+
+  try {
+    while (true) {
+      if (!isActiveRun(activeRunId)) {
+        const err = new Error("请求已被新的解析替换");
+        err.name = "AbortError";
+        throw err;
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.startsWith("data: ")) continue;
+
+        let data;
+        try {
+          data = JSON.parse(trimmed.slice(6));
+        } catch (e) {
+          debugWarn("[Stream] Failed to parse JSON line:", trimmed);
+          continue;
+        }
+
+        if (data.error) throw new Error(data.error);
+        if (data.msg) addLog("ar", `→ ${data.msg}`);
+
+        if (typeof data.step === "number") {
+          activeStepIdx.value = data.step;
+          doneStepCount.value = data.step;
+          progressWidth.value = `${(data.step + 1) * 20}%`;
+          stepsDoneText.value = String(Math.min(data.step + 1, STEPS.length));
+          percentText.value = `${Math.min((data.step + 1) * 20, 95)}%`;
+          footerMsg.value = STEPS[data.step]?.detail || "正在处理解析结果。";
+          statusTitle.value = STEPS[data.step]?.label || "解析中";
+          statusTag.value = `STEP ${Math.min(data.step + 1, STEPS.length)}/${STEPS.length}`;
+        }
+
+        if (data.video) {
+          titleText.value = data.video.title;
+          platformLabel.value = data.video.platform || "VIDEO";
+          sourceLabel.value = data.video.owner || data.video.source || data.video.id || "";
+          durationLabel.value = formatDuration(data.video.duration);
+        }
+
+        if (data.done) result = data.payload;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return result;
+}
+
+async function runPipeline(commandLabel, requestFn, successNote) {
+  const req = beginRequest();
+  resetUi();
+  addLog("pl", commandLabel);
+
+  try {
+    addLog("ar", "→ opening analysis stream...");
+    const res = await requestFn(req.signal);
+
+    const data = await readStream(res, req.runId);
+    if (!isActiveRun(req.runId)) return;
+    if (!data) throw new Error("未收到有效解析结果");
+
+    finalDuration = ((Date.now() - startTime) / 1000).toFixed(1);
+    finalData = data;
+    clearInterval(intervalHandle);
+
+    addLog("ok", `✓ ${successNote} complete in ${finalDuration}s`);
+    activeStepIdx.value = -1;
+    doneStepCount.value = STEPS.length;
+    progressWidth.value = "100%";
+    percentText.value = "100%";
+    finish("done", "解析完成，可以查看结果。");
+  } catch (e) {
+    if (!isActiveRun(req.runId)) return;
+    const aborted = e.name === "AbortError";
+    addLog("err", `Error: ${e.message}`);
+    notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
+    finish(
+      aborted ? "cancelled" : "error",
+      aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。",
+    );
+  }
+}
+
+function startParse(url) {
+  if (!url) return notify("请输入 URL", "warning");
+  lastAction = () => startParse(url);
+  hasLastAction.value = true;
+  runPipeline(
+    `$ vidsight parse ${url}`,
+    (signal) => fetchAnalysisStream(createAnalyzePayload(url), signal),
+    "analysis",
+  );
+}
+
+function handleFileUpload(file) {
+  if (!file) return;
+  lastAction = () => handleFileUpload(file);
+  hasLastAction.value = true;
+  runPipeline(
+    `$ vidsight upload ${file.name}`,
+    (signal) => uploadLocalAnalysis(file, signal),
+    "upload analysis",
+  );
+}
+
+function onCancelClick() {
+  if (abortController) {
+    addLog("ar", "→ cancelling analysis...");
+    abortController.abort();
+  } else {
+    processingBridge.onExit?.();
+  }
+}
+
+function onDoneClick() {
+  if (phase.value === "done") {
+    processingBridge.onComplete?.(finalData, finalDuration);
+  } else if (phase.value === "cancelled" || phase.value === "error") {
+    processingBridge.onExit?.();
+  }
+}
+
+function onCopyLog() {
+  // 忠实复刻原 `$("proc-log").textContent` 的拼接方式：块级元素之间没有
+  // 分隔符，所以这里也用 join("")，不加换行。
+  const text = logLines.value.map((l) => l.text).join("");
+  if (!text) return notify("暂无日志可复制", "warning");
+  copyToClipboard(text);
+}
+
+function onRetry() {
+  lastAction?.();
+}
+
+defineExpose({ startParse, handleFileUpload });
+</script>
+
+<template>
+  <div class="vs-procbar">
+    <span class="vs-eyebrow" id="proc-status-title">{{ statusTitle }}</span>
+    <span class="vs-tag accent" id="proc-status-tag">{{ statusTag }}</span>
+    <span class="vs-mono" style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);">
+      <span id="proc-elapsed">{{ elapsedStr }}</span>s · <span id="proc-tokens">—</span>
+    </span>
+    <button class="vs-btn sm ghost" id="btn-proc-cancel" style="margin-left: 8px;" @click="onCancelClick">
+      <span class="material-symbols-outlined mi-sm">chevron_left</span>取消
+    </button>
+  </div>
+
+  <div style="display: flex; gap: 14px; align-items: center; background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px;">
+    <div id="proc-thumb" style="width: 112px; height: 63px; border-radius: 7px; flex-shrink: 0; background: #000; border: 1px solid var(--line); overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center;">
+      <div class="vs-mark-triangle" style="border-left-width: 13px; border-top-width: 9px; border-bottom-width: 9px; margin-left: 3px;"></div>
+      <span id="proc-duration-label" style="position: absolute; bottom: 4px; right: 5px; font-family: var(--font-mono); font-size: 8.5px; color: #F4F1EA; background: rgba(0,0,0,0.6); padding: 0 4px; border-radius: 3px;">{{ durationLabel }}</span>
+    </div>
+    <div style="flex: 1; min-width: 0;">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 5px;">
+        <span class="vs-tag sm" id="proc-platform-label">{{ platformLabel }}</span>
+        <span id="proc-source-label" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle); letter-spacing: 0.04em;">{{ sourceLabel }}</span>
+      </div>
+      <div id="proc-title" style="font-size: 14.5px; font-weight: 600; color: var(--fg); line-height: 1.35; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ titleText }}</div>
+    </div>
+  </div>
+
+  <div>
+    <div class="vs-progress"><div id="proc-progress-bar" class="bar" :style="{ width: progressWidth }"></div></div>
+    <div style="display: flex; justify-content: space-between; margin-top: 8px;">
+      <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+        <span id="proc-steps-done">{{ stepsDoneText }}</span> / 5 步完成
+      </span>
+      <span id="proc-percent" class="vs-mono" style="font-size: 11px; color: var(--accent); font-weight: 600;">{{ percentText }}</span>
+    </div>
+  </div>
+
+  <div style="flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+    <div id="proc-stepper" style="background: var(--ink-2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 16px; overflow-y: auto;">
+      <div v-for="(st, i) in stepStates" :key="i" class="vs-step" :class="st.state">
+        <span :class="st.state === 'active' ? 'vs-spin' : 'chk'">
+          <svg v-if="st.state === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+        </span>
+        <div>
+          <div class="lbl">{{ st.label }}</div>
+          <div class="dt">{{ st.detailText }}</div>
+        </div>
+        <span class="tm">{{ st.state === 'done' ? '✓' : '' }}</span>
+      </div>
+    </div>
+    <div class="vs-term">
+      <div class="bar">
+        <span class="dotr"><i style="background: #E0625C"></i><i style="background: #E0A340"></i><i style="background: #7FB89A"></i></span>
+        <span class="ttl">parse.log</span>
+      </div>
+      <div id="proc-log" class="out" ref="logBoxRef">
+        <div v-for="(line, i) in logLines" :key="i"><span :class="line.cls">{{ line.text }}</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 12px;">
+    <span id="proc-footer-msg" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">{{ footerMsg }}</span>
+    <button v-show="copyLogVisible" id="proc-copy-log-btn" class="vs-btn sm" type="button" @click="onCopyLog">
+      <span class="material-symbols-outlined mi-sm">content_copy</span>复制日志
+    </button>
+    <button v-show="retryVisible" id="proc-retry-btn" class="vs-btn sm" type="button" @click="onRetry">
+      <span class="material-symbols-outlined mi-sm">refresh</span>重试
+    </button>
+    <button id="proc-done-btn" class="vs-btn lg" :disabled="phase === 'running'" :style="{ marginLeft: 'auto', opacity: phase === 'running' ? '0.55' : '1' }" @click="onDoneClick">
+      <span v-if="phase === 'running'" class="vs-spin" id="proc-btn-spinner" style="border-top-color: currentColor;"></span>
+      <span id="proc-btn-text">{{ doneBtnText }}</span>
+    </button>
+  </div>
+</template>
