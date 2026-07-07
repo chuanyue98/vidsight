@@ -9,10 +9,16 @@ vi.mock("../lib/ui.js", () => ({
 }));
 vi.mock("../lib/api.js", () => ({
   proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
+  listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
+  deleteAnalyses: vi.fn(() => Promise.resolve({})),
+  clearAllAnalyses: vi.fn(() => Promise.resolve({})),
 }));
 
+import { flushPromises } from "@vue/test-utils";
+import LibraryPanel from "../components/LibraryPanel.vue";
+import { libraryBridge } from "../lib/libraryBridge.js";
 import { confirmDialog } from "../lib/ui.js";
-import { proofreadSubtitles } from "../lib/api.js";
+import { proofreadSubtitles, listAnalyses } from "../lib/api.js";
 
 describe("App.vue ReadingPanel bridge", () => {
   beforeEach(() => {
@@ -48,6 +54,20 @@ describe("App.vue ReadingPanel bridge", () => {
     expect(confirmDialog).toHaveBeenCalledTimes(1);
     expect(proofreadSubtitles).toHaveBeenCalledWith("vid-1");
     expect(wrapper.vm.isProofreading).toBe(false); // reset after completion
+
+    wrapper.unmount();
+  });
+
+  it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
+    const wrapper = mount(App, { attachTo: document.body });
+    const panel = wrapper.findComponent(LibraryPanel);
+    expect(panel.exists()).toBe(true);
+    expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
+
+    // 桥接真的通：拨 refreshTick 触发面板拉数据
+    libraryBridge.refreshTick++;
+    await flushPromises();
+    expect(listAnalyses).toHaveBeenCalled();
 
     wrapper.unmount();
   });
