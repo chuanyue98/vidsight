@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount } from "@vue/test-utils";
 import ReadingPanel from "../ReadingPanel.vue";
+import ImageCarousel from "../ImageCarousel.vue";
 import { readingBridge } from "../../lib/readingBridge.js";
 
 vi.mock("../../lib/ui.js", () => ({
@@ -269,5 +270,37 @@ describe("ReadingPanel proofread", () => {
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     await wrapper.vm.requestProofread();
     expect(wrapper.vm.isProofreading).toBe(false);
+  });
+});
+
+describe("ImageCarousel integration", () => {
+  it("mounts ImageCarousel for carousel blocks", () => {
+    const transcript = {
+      blocks: [
+        { type: "image", src: "/img1.jpg" },
+        { type: "image", src: "/img2.jpg" },
+      ],
+    };
+    const wrapper = mount(ReadingPanel, {
+      props: { transcript, activeTab: "reading" },
+    });
+    const carousel = wrapper.findComponent(ImageCarousel);
+    expect(carousel.exists()).toBe(true);
+    expect(carousel.props("srcs")).toEqual(["/img1.jpg", "/img2.jpg"]);
+    wrapper.unmount();
+  });
+
+  it("does not mount ImageCarousel when there are no image blocks", () => {
+    const transcript = {
+      blocks: [
+        { type: "heading", level: 2, text: "标题" },
+        { type: "text", text: "段落" },
+      ],
+    };
+    const wrapper = mount(ReadingPanel, {
+      props: { transcript, activeTab: "reading" },
+    });
+    expect(wrapper.findComponent(ImageCarousel).exists()).toBe(false);
+    wrapper.unmount();
   });
 });
