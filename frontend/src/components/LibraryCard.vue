@@ -1,0 +1,67 @@
+<script setup>
+import { computed } from "vue";
+import {
+  contentTypeLabel,
+  displayTitle,
+  firstImage,
+  formatDate,
+  formatDuration,
+  isDocumentItem,
+  platformLabel,
+} from "../lib/content.js";
+
+const props = defineProps({
+  item: { type: Object, required: true },
+  batchMode: { type: Boolean, default: false },
+  selected: { type: Boolean, default: false },
+});
+const emit = defineEmits(["open", "toggle-select"]);
+
+const imageUrl = computed(() => firstImage(props.item));
+const sourceLabel = computed(() => platformLabel(props.item));
+const ownerLabel = computed(() => props.item.owner || platformLabel(props.item));
+const pillLabel = computed(() =>
+  isDocumentItem(props.item) ? contentTypeLabel(props.item) : formatDuration(props.item.duration),
+);
+
+function onCardClick() {
+  if (props.batchMode) emit("toggle-select");
+  else emit("open");
+}
+
+function openExport(format) {
+  window.open(`/api/analyses/${encodeURIComponent(props.item.id)}/export/${format}`, "_blank");
+}
+</script>
+
+<template>
+  <div class="vs-recent-card lib-card" style="cursor: pointer; position: relative;" @click="onCardClick">
+    <div class="thumb">
+      <img v-if="imageUrl" class="lib-thumb-img" :src="imageUrl" alt="" loading="lazy" />
+      <div v-else class="lib-thumb-placeholder">{{ sourceLabel }}</div>
+      <span class="pill">{{ pillLabel }}</span>
+      <div v-if="batchMode" class="lib-checkbox-wrapper" style="position:absolute; top:8px; left:8px; z-index:10;">
+        <input
+          type="checkbox"
+          class="lib-item-check"
+          :checked="selected"
+          style="width:18px; height:18px; cursor:pointer;"
+          @click.stop="emit('toggle-select')"
+        />
+      </div>
+      <div v-else class="lib-card-actions">
+        <button class="lib-action-btn" title="导出 Markdown" @click.stop="openExport('markdown')">
+          <span class="material-symbols-outlined" style="font-size:16px;">description</span>
+        </button>
+        <button class="lib-action-btn" title="导出字幕" @click.stop="openExport('srt')">
+          <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
+        </button>
+        <button class="lib-action-btn" title="导出文本" @click.stop="openExport('text')">
+          <span class="material-symbols-outlined" style="font-size:16px;">article</span>
+        </button>
+      </div>
+    </div>
+    <div class="rt">{{ displayTitle(item) }}</div>
+    <div class="rm">{{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}</div>
+  </div>
+</template>

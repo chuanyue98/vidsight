@@ -1,0 +1,170 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import LibraryPanel from "../LibraryPanel.vue";
+import { libraryBridge } from "../../lib/libraryBridge.js";
+
+vi.mock("../../lib/api.js", () => ({
+  listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
+  deleteAnalyses: vi.fn(() => Promise.resolve({})),
+  clearAllAnalyses: vi.fn(() => Promise.resolve({})),
+}));
+vi.mock("../../lib/ui.js", () => ({
+  notify: vi.fn(),
+  confirmDialog: vi.fn(() => Promise.resolve(true)),
+}));
+
+import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../../lib/api.js";
+import { confirmDialog, notify } from "../../lib/ui.js";
+
+const item = (id) => ({
+  id,
+  title: `标题${id}`,
+  created_at: "2026-07-07T10:00:00Z",
+  duration: 60,
+  source: "bilibili",
+});
+
+// 组件 watch 的是模块级 libraryBridge 单例；不卸载会把 watcher 泄漏给后续
+// 用例（旧组件也响应 refreshTick），所以统一登记、afterEach 卸载。
+let mounted = [];
+
+function mountPanel() {
+  const wrapper = mount(LibraryPanel);
+  mounted.push(wrapper);
+  return wrapper;
+}
+
+async function mountWithItems(items) {
+  listAnalyses.mockResolvedValue({ items, total: items.length });
+  const wrapper = mountPanel();
+  libraryBridge.refreshTick++;
+  await flushPromises();
+  return wrapper;
+}
+
+describe("LibraryPanel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    libraryBridge.refreshTick = 0;
+    libraryBridge.viewDetail = vi.fn();
+    libraryBridge.onLibraryChanged = vi.fn();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    mounted.forEach((w) => w.unmount());
+    mounted = [];
+    libraryBridge.viewDetail = null;
+    libraryBridge.onLibraryChanged = null;
+  });
+
+  it("loads and renders cards when refreshTick bumps", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b")]);
+    expect(listAnalyses).toHaveBeenCalledTimes(1);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(2);
+  });
+
+  it("shows empty state when no items", async () => {
+    const wrapper = await mountWithItems([]);
+    expect(wrapper.text()).toContain("没有找到匹配的记录");
+    expect(wrapper.findAll(".lib-card")).toHaveLength(0);
+  });
+
+  it("shows error notify when listAnalyses rejects", async () => {
+    listAnalyses.mockRejectedValueOnce(new Error("boom"));
+    mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+    expect(notify).toHaveBeenCalledWith("无法加载内容库", "error");
+  });
+
+  it("debounces search input by 300ms and passes q to listAnalyses", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    vi.useFakeTimers();
+    const input = wrapper.find("input[type='text']");
+    await input.setValue("关键");
+    await input.setValue("关键词");
+    expect(listAnalyses).toHaveBeenCalledTimes(1); // 只有挂载后的首次
+    vi.advanceTimersByTime(300);
+    vi.useRealTimers();
+    await flushPromises();
+    expect(listAnalyses).toHaveBeenCalledTimes(2);
+    expect(listAnalyses).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: "关键词" }),
+    );
+  });
+
+  it("platform filter change reloads immediately with source param", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    await wrapper.find("select.lib-select").setValue("douyin");
+    await flushPromises();
+    expect(listAnalyses).toHaveBeenCalledTimes(2);
+    expect(listAnalyses).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: "douyin" }),
+    );
+  });
+
+  it("batch flow: select two, delete calls deleteAnalyses and onLibraryChanged", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b"), item("c")]);
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    const checks = wrapper.findAll("input.lib-item-check");
+    expect(checks).toHaveLength(3);
+    await checks[0].trigger("click");
+    await checks[2].trigger("click");
+    const delBtn = wrapper.findAll("button").find((b) => b.text().includes("删除选中"));
+    expect(delBtn.text()).toContain("(2)");
+    await delBtn.trigger("click");
+    await flushPromises();
+    expect(confirmDialog).toHaveBeenCalledTimes(1);
+    expect(deleteAnalyses).toHaveBeenCalledWith(["a", "c"]);
+    expect(libraryBridge.onLibraryChanged).toHaveBeenCalledTimes(1);
+    // 成功后选中清空 → 删除按钮消失
+    expect(wrapper.findAll("button").find((b) => b.text().includes("删除选中"))).toBeUndefined();
+  });
+
+  it("cancelled confirm does not delete", async () => {
+    confirmDialog.mockResolvedValueOnce(false);
+    const wrapper = await mountWithItems([item("a")]);
+    await wrapper.find("button.vs-btn").trigger("click");
+    await wrapper.find("input.lib-item-check").trigger("click");
+    const delBtn = wrapper.findAll("button").find((b) => b.text().includes("删除选中"));
+    await delBtn.trigger("click");
+    await flushPromises();
+    expect(deleteAnalyses).not.toHaveBeenCalled();
+  });
+
+  it("clear all calls clearAllAnalyses after confirm and notifies legacy", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    const clearBtn = wrapper.findAll("button").find((b) => b.text().includes("清空记录"));
+    await clearBtn.trigger("click");
+    await flushPromises();
+    expect(clearAllAnalyses).toHaveBeenCalledTimes(1);
+    expect(libraryBridge.onLibraryChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("card click outside batch mode calls libraryBridge.viewDetail", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    await wrapper.find(".lib-card").trigger("click");
+    expect(libraryBridge.viewDetail).toHaveBeenCalledWith("a");
+  });
+
+  it("card click in batch mode toggles selection, not viewDetail", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    await wrapper.find("button.vs-btn").trigger("click");
+    await wrapper.find(".lib-card").trigger("click");
+    expect(libraryBridge.viewDetail).not.toHaveBeenCalled();
+    const delBtn = wrapper.findAll("button").find((b) => b.text().includes("删除选中"));
+    expect(delBtn.text()).toContain("(1)");
+  });
+
+  it("exiting batch mode clears selection without a network request", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    const toggleBtn = wrapper.find("button.vs-btn");
+    await toggleBtn.trigger("click"); // 进入
+    await wrapper.find("input.lib-item-check").trigger("click");
+    await toggleBtn.trigger("click"); // 退出
+    expect(listAnalyses).toHaveBeenCalledTimes(1); // 无新请求
+    await toggleBtn.trigger("click"); // 再进入
+    expect(wrapper.find("input.lib-item-check").element.checked).toBe(false);
+  });
+});

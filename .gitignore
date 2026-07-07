@@ -17,6 +17,8 @@ vidsight-work/
 library.db
 *cookies.txt
 download/
+downloads/
+downloads_360p/
 
 # Media Archives and Caches
 data/archives/

@@ -1,0 +1,160 @@
+<script setup>
+import { ref, watch } from "vue";
+import LibraryCard from "./LibraryCard.vue";
+import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
+import { notify, confirmDialog } from "../lib/ui.js";
+import { reportError } from "../lib/debug.js";
+import { libraryBridge } from "../lib/libraryBridge.js";
+
+const items = ref([]);
+const query = ref("");
+const platform = ref("");
+const dateRange = ref("");
+const batchMode = ref(false);
+const selectedIds = ref(new Set());
+
+async function load() {
+  try {
+    const data = await listAnalyses({
+      q: query.value,
+      source: platform.value,
+      date_range: dateRange.value,
+      limit: 100,
+    });
+    items.value = data.items || [];
+  } catch (e) {
+    reportError("Load library full failed:", e);
+    notify("无法加载内容库", "error");
+  }
+}
+
+watch(() => libraryBridge.refreshTick, load);
+watch([platform, dateRange], load);
+
+let searchDebounceHandle = null;
+watch(query, () => {
+  clearTimeout(searchDebounceHandle);
+  searchDebounceHandle = setTimeout(load, 300);
+});
+
+function toggleSelect(id) {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedIds.value = next;
+}
+
+function toggleBatchMode() {
+  batchMode.value = !batchMode.value;
+  if (!batchMode.value) selectedIds.value = new Set();
+}
+
+function openDetail(id) {
+  libraryBridge.viewDetail?.(id);
+}
+
+async function deleteSelected() {
+  if (selectedIds.value.size === 0) return;
+  const confirmed = await confirmDialog({
+    title: "删除选中记录",
+    message: `将永久删除选中的 ${selectedIds.value.size} 项分析记录，此操作不可撤销。`,
+    okText: "删除",
+  });
+  if (!confirmed) return;
+
+  try {
+    await deleteAnalyses(Array.from(selectedIds.value));
+    notify("删除成功", "success");
+    selectedIds.value = new Set();
+    await load();
+    libraryBridge.onLibraryChanged?.();
+  } catch (e) {
+    reportError("Delete selected failed:", e);
+    notify("删除失败: " + e.message, "error");
+  }
+}
+
+async function clearAll() {
+  const confirmed = await confirmDialog({
+    title: "清空所有记录",
+    message: "将永久删除所有分析结果，此操作不可撤销。",
+    okText: "清空",
+  });
+  if (!confirmed) return;
+  try {
+    await clearAllAnalyses();
+    notify("记录已清空", "success");
+    await load();
+    libraryBridge.onLibraryChanged?.();
+  } catch (e) {
+    reportError("Clear all failed:", e);
+    notify("操作失败: " + e.message, "error");
+  }
+}
+</script>
+
+<template>
+  <div class="lib-header">
+    <div>
+      <span class="vs-eyebrow">内容库</span>
+      <h1 style="font-size: 24px; font-weight: 600; margin-top: 4px;">管理你的视频知识。</h1>
+    </div>
+    <div style="display: flex; gap: 8px;">
+      <button class="vs-btn" :class="{ primary: batchMode }" @click="toggleBatchMode">
+        <span class="material-symbols-outlined mi-sm">{{ batchMode ? "close" : "checklist" }}</span>
+        {{ batchMode ? "取消选择" : "批量管理" }}
+      </button>
+      <button v-if="selectedIds.size > 0" class="vs-btn danger" @click="deleteSelected">
+        <span class="material-symbols-outlined mi-sm">delete</span>
+        删除选中 ({{ selectedIds.size }})
+      </button>
+      <button class="vs-btn danger ghost" @click="clearAll">清空记录</button>
+    </div>
+  </div>
+
+  <div class="lib-filters">
+    <div class="lib-search-wrapper">
+      <span class="material-symbols-outlined lib-search-icon">search</span>
+      <input
+        v-model="query"
+        type="text"
+        class="vs-url"
+        style="width: 100%; padding: 10px 12px 10px 40px;"
+        placeholder="搜索标题、作者、描述或摘要关键词..."
+      />
+    </div>
+    <select v-model="platform" class="vs-url lib-select">
+      <option value="">所有平台</option>
+      <option value="bilibili">B站</option>
+      <option value="douyin">抖音</option>
+      <option value="xiaohongshu">小红书</option>
+      <option value="twitter">X / Twitter</option>
+      <option value="zhihu">知乎</option>
+      <option value="weixin">微信</option>
+      <option value="asr">本地转写</option>
+    </select>
+    <select v-model="dateRange" class="vs-url lib-select">
+      <option value="">所有时间</option>
+      <option value="today">今天</option>
+      <option value="3days">最近 3 天</option>
+      <option value="7days">最近一周</option>
+      <option value="30days">最近一月</option>
+    </select>
+  </div>
+
+  <div v-if="items.length > 0" class="vs-recent-grid" style="flex: 1; overflow-y: auto; padding-bottom: 20px;">
+    <LibraryCard
+      v-for="it in items"
+      :key="it.id"
+      :item="it"
+      :batch-mode="batchMode"
+      :selected="selectedIds.has(it.id)"
+      @open="openDetail(it.id)"
+      @toggle-select="toggleSelect(it.id)"
+    />
+  </div>
+  <div v-else style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
+    <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">inventory_2</span>
+    <p>没有找到匹配的记录</p>
+  </div>
+</template>
