@@ -23,6 +23,10 @@ const routes = [
     path: '/workbench/:id',
     name: 'workbench',
     component: { render: () => null }
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: '/'
   }
 ];
 

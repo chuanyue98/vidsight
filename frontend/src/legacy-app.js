@@ -48,10 +48,14 @@ const showScreen = (name) => {
   debugLog("[View] Switching to:", name);
   const currentRoute = window.__vidsightRouter?.currentRoute.value;
   if (currentRoute && currentRoute.name !== name) {
-    if (name === 'workbench' && currentVideoId) {
-      window.__vidsightRouter.push({ name, params: { id: currentVideoId } });
+    if (name === 'workbench') {
+      if (currentVideoId) {
+        window.__vidsightRouter.push({ name, params: { id: currentVideoId } }).catch(() => {});
+      } else {
+        window.__vidsightRouter.push({ name: 'home' }).catch(() => {});
+      }
     } else {
-      window.__vidsightRouter.push({ name });
+      window.__vidsightRouter.push({ name }).catch(() => {});
     }
   }
 
@@ -566,7 +570,7 @@ async function viewDetail(id) {
     currentlyLoadingId = id;
     const currentRoute = window.__vidsightRouter?.currentRoute.value;
     if (currentRoute && (currentRoute.name !== 'workbench' || String(currentRoute.params.id) !== String(id))) {
-        window.__vidsightRouter.push({ name: 'workbench', params: { id } });
+        window.__vidsightRouter.push({ name: 'workbench', params: { id } }).catch(() => {});
     }
     try {
         debugLog("[Data] Fetching detail for:", id);
