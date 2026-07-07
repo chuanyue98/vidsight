@@ -80,7 +80,7 @@ describe("ImageCarousel.vue", () => {
     wrapper.unmount();
   });
 
-  it("clamps activeIndex when srcs prop shortens", async () => {
+  it("resets activeIndex to 0 when srcs prop changes", async () => {
     const wrapper = mount(ImageCarousel, {
       props: {
         srcs: ["/img1.jpg", "/img2.jpg", "/img3.jpg"]
@@ -92,9 +92,9 @@ describe("ImageCarousel.vue", () => {
     await wrapper.find(".vs-carousel-btn.right").trigger("click");
     expect(wrapper.find(".vs-carousel-badge").text()).toBe("3 / 3");
 
-    // Update props to shorter list
-    await wrapper.setProps({ srcs: ["/img1.jpg", "/img2.jpg"] });
-    expect(wrapper.find(".vs-carousel-badge").text()).toBe("2 / 2");
+    // Update props to different list
+    await wrapper.setProps({ srcs: ["/img4.jpg", "/img5.jpg"] });
+    expect(wrapper.find(".vs-carousel-badge").text()).toBe("1 / 2");
 
     wrapper.unmount();
   });

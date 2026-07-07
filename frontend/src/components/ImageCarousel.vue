@@ -31,10 +31,8 @@ function setIndex(idx) {
   }
 }
 
-watch(() => props.srcs, (newSrcs) => {
-  if (activeIndex.value >= newSrcs.length) {
-    activeIndex.value = Math.max(0, newSrcs.length - 1);
-  }
+watch(() => props.srcs, () => {
+  activeIndex.value = 0;
 });
 </script>
 
@@ -46,8 +44,8 @@ watch(() => props.srcs, (newSrcs) => {
     role="region"
     aria-roledescription="carousel"
     aria-label="Image gallery"
-    @keydown.left="prev"
-    @keydown.right="next"
+    @keydown.left.prevent="prev"
+    @keydown.right.prevent="next"
   >
     <!-- Upper Right Corner Page Badge -->
     <div v-if="hasMultiple" class="vs-carousel-badge" aria-live="polite">
@@ -95,6 +93,7 @@ watch(() => props.srcs, (newSrcs) => {
         role="tab"
         :aria-selected="idx === activeIndex"
         :aria-label="`Go to slide ${idx + 1}`"
+        tabindex="-1"
         @click="setIndex(idx)"
       ></button>
     </div>
