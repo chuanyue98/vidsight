@@ -23,6 +23,8 @@ const ownerLabel = computed(() => props.item.owner || platformLabel(props.item))
 const pillLabel = computed(() =>
   isDocumentItem(props.item) ? contentTypeLabel(props.item) : formatDuration(props.item.duration),
 );
+const overview = computed(() => props.item.overview || "");
+const tags = computed(() => (props.item.keywords || []).slice(0, 3));
 
 function onCardClick() {
   if (props.batchMode) emit("toggle-select");
@@ -62,6 +64,10 @@ function openExport(format) {
       </div>
     </div>
     <div class="rt">{{ displayTitle(item) }}</div>
+    <div v-if="overview" class="rp">{{ overview }}</div>
+    <div v-if="tags.length" class="rk">
+      <span v-for="k in tags" :key="k" class="vs-tag-inline sm"><span class="hash">#</span>{{ k }}</span>
+    </div>
     <div class="rm">{{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}</div>
   </div>
 </template>

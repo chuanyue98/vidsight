@@ -63,4 +63,31 @@ describe("LibraryCard", () => {
     expect(openSpy).toHaveBeenCalledWith("/api/analyses/id-1/export/markdown", "_blank");
     expect(wrapper.emitted("open")).toBeUndefined();
   });
+
+  it("renders overview preview when present", () => {
+    const wrapper = mount(LibraryCard, {
+      props: { item: { ...baseItem, overview: "这是一段摘要预览文字" } },
+    });
+    expect(wrapper.find(".rp").exists()).toBe(true);
+    expect(wrapper.find(".rp").text()).toBe("这是一段摘要预览文字");
+  });
+
+  it("does not render the overview row when overview is empty/missing", () => {
+    const wrapper = mount(LibraryCard, { props: { item: baseItem } });
+    expect(wrapper.find(".rp").exists()).toBe(false);
+  });
+
+  it("renders at most 3 tags even when keywords has more", () => {
+    const wrapper = mount(LibraryCard, {
+      props: { item: { ...baseItem, keywords: ["a", "b", "c", "d", "e"] } },
+    });
+    const chips = wrapper.findAll(".rk .vs-tag-inline");
+    expect(chips).toHaveLength(3);
+    expect(chips.map((c) => c.text())).toEqual(["#a", "#b", "#c"]);
+  });
+
+  it("does not render the tags row when keywords is empty/missing", () => {
+    const wrapper = mount(LibraryCard, { props: { item: baseItem } });
+    expect(wrapper.find(".rk").exists()).toBe(false);
+  });
 });
