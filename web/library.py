@@ -446,6 +446,7 @@ def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
         "content_type": r["content_type"] or "video",
         "created_at": r["created_at"],
         "keywords": summary_data.get("keywords") or [],
+        "overview": (summary_data.get("overview") or "").strip(),
     }
 
 
