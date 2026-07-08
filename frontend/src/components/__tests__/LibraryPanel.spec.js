@@ -241,6 +241,31 @@ describe("LibraryPanel", () => {
     expect(wrapper.findAll(".lib-card")).toHaveLength(1);
   });
 
+  it("a stale loadMore() response does not corrupt items after an intervening filter-change load()", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a"), item("b")], total: 5 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+
+    let resolveLoadMore;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveLoadMore = resolve; }));
+    const moreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    await moreBtn.trigger("click"); // loadMore() now in flight, unresolved
+
+    // A filter change fires and resolves before the in-flight loadMore().
+    listAnalyses.mockResolvedValueOnce({ items: [item("x")], total: 1 });
+    await wrapper.find("select.lib-select").setValue("douyin");
+    await flushPromises();
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+
+    // The stale loadMore() now resolves late — it must be discarded, not appended.
+    resolveLoadMore({ items: [item("c"), item("d")], total: 5 });
+    await flushPromises();
+
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card").at(0).text()).toContain(item("x").title);
+  });
+
   // 按钮文本里还含有 material-symbols 图标的连字文本（如 "select_all全选"），
   // 用 includes 而不是精确匹配；"取消全选" 本身包含子串 "全选"，所以要先排除它
   // 才能唯一定位纯"全选"按钮。

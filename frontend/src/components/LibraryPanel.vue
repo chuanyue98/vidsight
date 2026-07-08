@@ -18,8 +18,10 @@ const offset = ref(0);
 const loading = ref(false);
 const loadingMore = ref(false);
 const PAGE_SIZE = 60;
+let requestSeq = 0;
 
 async function load() {
+  const seq = ++requestSeq;
   loading.value = true;
   try {
     const data = await listAnalyses({
@@ -29,10 +31,12 @@ async function load() {
       limit: PAGE_SIZE,
       offset: 0,
     });
+    if (seq !== requestSeq) return;
     items.value = data.items || [];
     total.value = data.total || 0;
     offset.value = items.value.length;
   } catch (e) {
+    if (seq !== requestSeq) return;
     reportError("Load library full failed:", e);
     notify("无法加载内容库", "error");
   } finally {
@@ -42,6 +46,7 @@ async function load() {
 
 async function loadMore() {
   if (loadingMore.value || items.value.length >= total.value) return;
+  const seq = ++requestSeq;
   loadingMore.value = true;
   try {
     const data = await listAnalyses({
@@ -51,10 +56,12 @@ async function loadMore() {
       limit: PAGE_SIZE,
       offset: offset.value,
     });
+    if (seq !== requestSeq) return;
     items.value = [...items.value, ...(data.items || [])];
     total.value = data.total || total.value;
     offset.value = items.value.length;
   } catch (e) {
+    if (seq !== requestSeq) return;
     reportError("Load more failed:", e);
     notify("加载更多失败", "error");
   } finally {
