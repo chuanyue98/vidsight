@@ -179,19 +179,34 @@ def test_item_shape_unchanged(db):
         images_json=json.dumps(["https://example.com/img.jpg"]),
         content_type="article",
         plain_text="shape test body",
-        summary=json.dumps({"keywords": ["kw"]}),
+        summary=json.dumps({"keywords": ["kw"], "overview": "Shape test overview."}),
     )
 
     item = library.list_analyses(db, q="shape test")["items"][0]
     assert set(item.keys()) == {
         "id", "title", "owner", "description", "pic", "duration",
         "source_url", "embed_url", "source", "platform", "media_url",
-        "images", "content_type", "created_at", "keywords",
+        "images", "content_type", "created_at", "keywords", "overview",
     }
     assert item["platform"] == "twitter"
     assert item["content_type"] == "article"
     assert item["images"] == ["https://example.com/img.jpg"]
     assert item["keywords"] == ["kw"]
+    assert item["overview"] == "Shape test overview."
+
+
+def test_overview_defaults_to_empty_string_when_missing(db):
+    _insert(
+        db,
+        id="no-overview",
+        title="no overview here",
+        source_url="https://x.com/a/status/2",
+        source="text",
+        summary=json.dumps({"keywords": ["kw"]}),
+    )
+
+    item = library.list_analyses(db, q="no overview here")["items"][0]
+    assert item["overview"] == ""
 
 
 def test_update_keeps_fts_in_sync(db):

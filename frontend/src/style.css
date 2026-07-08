@@ -954,6 +954,23 @@ input, textarea { font-family: inherit; }
     overflow: hidden;
     text-overflow: ellipsis;
 }
+.vs-recent-grid .lib-card .rp {
+    font-size: 11px;
+    color: var(--fg-subtle);
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.vs-recent-grid .lib-card .rk {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+.vs-recent-grid .lib-card .vs-tag-inline.sm {
+    padding: 1px 6px;
+    font-size: 10px;
+}
 
 .lib-header {
     display: flex;
