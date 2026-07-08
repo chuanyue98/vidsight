@@ -1,10 +1,14 @@
 import time
+import os
 import pytest
 import asyncio
+import httpx
 from unittest.mock import patch, MagicMock
+from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from web.app import app as real_app, init_db
 from web.agent import JobManager, verify_agent_token, router, job_manager, project_path_from_env, build_analysis_service
 from web.schemas import AnalyzeRequest
 
@@ -20,7 +24,7 @@ def app():
     return app
 
 @pytest.fixture
-def client(app):
+def sync_client(app):
     return TestClient(app)
 
 def test_imports():
@@ -117,13 +121,13 @@ async def test_job_manager_submit_and_run(clean_env):
         assert job["record_id"] == "test_vid_id"
         assert job["completed_at"] is not None
 
-def test_api_endpoints_no_auth(clean_env, client):
+def test_api_endpoints_no_auth(clean_env, sync_client):
     # Mock submit_job and get_job
     with patch("web.agent.job_manager.submit_job", return_value="test-job-id") as mock_submit, \
          patch("web.agent.job_manager.get_job") as mock_get:
         
         # POST analyze
-        response = client.post("/api/agent/analyze", json={"url": "https://example.com/video"})
+        response = sync_client.post("/api/agent/analyze", json={"url": "https://example.com/video"})
         assert response.status_code == 202
         assert response.json() == {"job_id": "test-job-id"}
         mock_submit.assert_called_once()
@@ -133,7 +137,7 @@ def test_api_endpoints_no_auth(clean_env, client):
             "status": "running",
             "message": "processing",
         }
-        response = client.get("/api/agent/jobs/test-job-id")
+        response = sync_client.get("/api/agent/jobs/test-job-id")
         assert response.status_code == 200
         assert response.json() == {"status": "running", "message": "processing"}
         
@@ -144,7 +148,7 @@ def test_api_endpoints_no_auth(clean_env, client):
             "record_id": "vid-123",
             "completed_at": time.time(),
         }
-        response = client.get("/api/agent/jobs/test-job-id")
+        response = sync_client.get("/api/agent/jobs/test-job-id")
         assert response.status_code == 200
         assert response.json() == {"status": "done", "message": "finished", "record_id": "vid-123"}
 
@@ -155,26 +159,26 @@ def test_api_endpoints_no_auth(clean_env, client):
             "error": "some error",
             "completed_at": time.time(),
         }
-        response = client.get("/api/agent/jobs/test-job-id")
+        response = sync_client.get("/api/agent/jobs/test-job-id")
         assert response.status_code == 200
         assert response.json() == {"status": "error", "message": "failed", "error": "some error"}
 
         # GET job 404
         mock_get.return_value = None
-        response = client.get("/api/agent/jobs/invalid-id")
+        response = sync_client.get("/api/agent/jobs/invalid-id")
         assert response.status_code == 404
         assert response.json() == {"detail": "未找到该任务"}
 
-def test_api_endpoints_with_auth(clean_env, client, monkeypatch):
+def test_api_endpoints_with_auth(clean_env, sync_client, monkeypatch):
     monkeypatch.setenv("VIDSIGHT_AGENT_TOKEN", "my-secret-token")
     
     with patch("web.agent.job_manager.submit_job", return_value="test-job-id") as mock_submit:
         # 1. Test unauthorized request (missing token)
-        response = client.post("/api/agent/analyze", json={"url": "https://example.com/video"})
+        response = sync_client.post("/api/agent/analyze", json={"url": "https://example.com/video"})
         assert response.status_code == 401
         
         # 2. Test unauthorized request (wrong token)
-        response = client.post(
+        response = sync_client.post(
             "/api/agent/analyze",
             json={"url": "https://example.com/video"},
             headers={"Authorization": "Bearer wrong-token"}
@@ -182,7 +186,7 @@ def test_api_endpoints_with_auth(clean_env, client, monkeypatch):
         assert response.status_code == 401
         
         # 3. Test authorized request (valid token, case insensitive bearer)
-        response = client.post(
+        response = sync_client.post(
             "/api/agent/analyze",
             json={"url": "https://example.com/video"},
             headers={"Authorization": "bearer my-secret-token"}
@@ -414,6 +418,198 @@ async def test_job_manager_job_removed_during_execution():
             await task
             
         assert jm.get_job(job_id) is None
+
+
+# ==========================================================
+# Integration Tests with httpx.ASGITransport and AsyncClient
+# ==========================================================
+
+@pytest.fixture(autouse=True)
+def clear_job_manager():
+    yield
+    job_manager._jobs.clear()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        for task in list(job_manager._active_tasks.values()):
+            if not task.done():
+                task.cancel()
+        job_manager._active_tasks.clear()
+        
+        for task in list(job_manager._background_tasks):
+            if not task.done():
+                task.cancel()
+        job_manager._background_tasks.clear()
+
+@pytest.fixture
+def test_db(tmp_path):
+    db_file = tmp_path / "test_library.db"
+    with patch("web.app.DB_PATH", db_file), patch("web.agent.DB_PATH", db_file):
+        init_db()
+        yield str(db_file)
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+@pytest.fixture
+async def client(test_db):
+    transport = httpx.ASGITransport(app=real_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+@pytest.mark.anyio
+async def test_agent_analyze_success(client):
+    mock_payload = {
+        "video": {
+            "id": "BV123_mock",
+            "title": "Mock Video",
+            "owner": "Tester",
+            "duration": 100,
+        }
+    }
+
+    async def mock_analyze_url(*args, **kwargs):
+        yield {"step": 0, "msg": "正在拉取视频信息..."}
+        yield {"step": 4, "msg": "摘要生成完成"}
+        yield {"done": True, "payload": mock_payload}
+
+    with patch("web.agent.AnalysisService.analyze_url", side_effect=mock_analyze_url):
+        resp = await client.post("/api/agent/analyze", json={"url": "https://www.bilibili.com/video/BV123_mock"})
+        assert resp.status_code == 202
+        job_id = resp.json()["job_id"]
+        assert job_id
+
+        # Poll status
+        for _ in range(10):
+            status_resp = await client.get(f"/api/agent/jobs/{job_id}")
+            assert status_resp.status_code == 200
+            data = status_resp.json()
+            if data["status"] == "done":
+                assert data["record_id"] == "BV123_mock"
+                assert "完成" in data["message"]
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("Job did not finish in time")
+
+@pytest.mark.anyio
+async def test_agent_analyze_error(client):
+    async def mock_analyze_url_fail(*args, **kwargs):
+        yield {"step": 0, "msg": "正在拉取视频信息..."}
+        yield {"error": "解析失败测试"}
+
+    with patch("web.agent.AnalysisService.analyze_url", side_effect=mock_analyze_url_fail):
+        resp = await client.post("/api/agent/analyze", json={"url": "https://www.bilibili.com/video/BVfail"})
+        assert resp.status_code == 202
+        job_id = resp.json()["job_id"]
+
+        # Poll status
+        for _ in range(10):
+            status_resp = await client.get(f"/api/agent/jobs/{job_id}")
+            assert status_resp.status_code == 200
+            data = status_resp.json()
+            if data["status"] == "error":
+                assert data["error"] == "解析失败测试"
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("Job did not error out in time")
+
+@pytest.mark.anyio
+async def test_agent_auth(client):
+    with patch.dict(os.environ, {"VIDSIGHT_AGENT_TOKEN": "my-secret-token"}):
+        # No token -> 401
+        resp = await client.post("/api/agent/analyze", json={"url": "https://www.bilibili.com/video/BV123"})
+        assert resp.status_code == 401
+
+        # Wrong token -> 401
+        resp = await client.post(
+            "/api/agent/analyze",
+            json={"url": "https://www.bilibili.com/video/BV123"},
+            headers={"Authorization": "Bearer wrong-token"}
+        )
+        assert resp.status_code == 401
+
+        # Correct token -> 202
+        with patch("web.agent.job_manager.submit_job", return_value="test-job-id") as mock_submit:
+            resp = await client.post(
+                "/api/agent/analyze",
+                json={"url": "https://www.bilibili.com/video/BV123"},
+                headers={"Authorization": "Bearer my-secret-token"}
+            )
+            assert resp.status_code == 202
+            assert resp.json() == {"job_id": "test-job-id"}
+            mock_submit.assert_called_once()
+
+@pytest.mark.anyio
+async def test_agent_concurrency(client):
+    # Block the analyze call using an event
+    event = asyncio.Event()
+
+    async def mock_analyze_blocked(*args, **kwargs):
+        yield {"step": 0, "msg": "阻塞中..."}
+        await event.wait()
+        yield {"done": True, "payload": {"video": {"id": "BVblock"}}}
+
+    # Temporarily set max jobs semaphore to 1
+    with patch.object(job_manager, "_semaphore", asyncio.Semaphore(1)), \
+         patch("web.agent.AnalysisService.analyze_url", side_effect=mock_analyze_blocked):
+        
+        resp1 = await client.post("/api/agent/analyze", json={"url": "https://www.bilibili.com/video/BV1"})
+        resp2 = await client.post("/api/agent/analyze", json={"url": "https://www.bilibili.com/video/BV2"})
+        assert resp1.status_code == 202
+        assert resp2.status_code == 202
+
+        job_id1 = resp1.json()["job_id"]
+        job_id2 = resp2.json()["job_id"]
+
+        # Allow status updates to propagate
+        await asyncio.sleep(0.05)
+
+        status1 = (await client.get(f"/api/agent/jobs/{job_id1}")).json()
+        status2 = (await client.get(f"/api/agent/jobs/{job_id2}")).json()
+
+        assert status1["status"] in ("queued", "running")
+        assert status2["status"] == "queued"
+
+        # Unblock the jobs
+        event.set()
+        
+        # Poll until job 2 completes
+        for _ in range(10):
+            status2 = (await client.get(f"/api/agent/jobs/{job_id2}")).json()
+            if status2["status"] == "done":
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("Second job did not finish in time")
+
+@pytest.mark.anyio
+async def test_agent_404(client):
+    resp = await client.get("/api/agent/jobs/nonexistent-uuid")
+    assert resp.status_code == 404
+
+@pytest.mark.anyio
+async def test_agent_lazy_cleanup(client):
+    # Create an expired job directly in the dictionary
+    job_id = "expired-job"
+    job_manager._jobs[job_id] = {
+        "status": "done",
+        "message": "已完成",
+        "record_id": "BVexpired",
+        "error": None,
+        "created_at": time.time() - 4000,
+        "completed_at": time.time() - 3651,  # > 3600 seconds ago
+    }
+
+    # Status check triggers lazy cleanup
+    resp = await client.get(f"/api/agent/jobs/{job_id}")
+    assert resp.status_code == 404
+    assert job_id not in job_manager._jobs
 
 
 
