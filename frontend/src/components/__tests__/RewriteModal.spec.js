@@ -1,0 +1,61 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
+import RewriteModal from "../RewriteModal.vue";
+
+vi.mock("../../lib/api.js", () => ({ rewriteSummary: vi.fn() }));
+vi.mock("../../lib/ui.js", () => ({ notify: vi.fn() }));
+import { rewriteSummary } from "../../lib/api.js";
+import { notify } from "../../lib/ui.js";
+
+describe("RewriteModal", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("does not render when closed", () => {
+    const wrapper = mount(RewriteModal, { props: { open: false, videoId: "v1" } });
+    expect(wrapper.find("#rewrite-modal").exists()).toBe(false);
+  });
+
+  it("submit does nothing without a videoId", async () => {
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: null } });
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    expect(rewriteSummary).not.toHaveBeenCalled();
+  });
+
+  it("submits style and custom prompt, notifies, and emits success on ok status", async () => {
+    rewriteSummary.mockResolvedValue({ status: "ok" });
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#rewrite_style").setValue("concise");
+    await wrapper.get("#rewrite_custom_prompt").setValue("突出要点");
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    await flushPromises();
+
+    expect(rewriteSummary).toHaveBeenCalledWith("v1", { style: "concise", custom_prompt: "突出要点" });
+    expect(notify).toHaveBeenCalledWith("改写成功", "success");
+    expect(wrapper.emitted("success")).toHaveLength(1);
+  });
+
+  it("notifies failure and does not emit success when status is not ok", async () => {
+    rewriteSummary.mockResolvedValue({ status: "error" });
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("改写失败", "error");
+    expect(wrapper.emitted("success")).toBeUndefined();
+  });
+
+  it("notifies an error message when the request rejects", async () => {
+    rewriteSummary.mockRejectedValue(new Error("网络错误"));
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("改写错误: 网络错误", "error");
+  });
+
+  it("close button emits close", async () => {
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#btn-rewrite-close").trigger("click");
+    expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+});
