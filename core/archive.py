@@ -145,7 +145,8 @@ def archive_cover(
         safe_id = _safe_id(external_id)
         archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
         archive_dir = archive_base_dir / safe_id
-        ext = Path(parsed.path).suffix or ".jpg"
+        raw_ext = Path(parsed.path).suffix.lower()
+        ext = raw_ext if raw_ext in (".jpg", ".jpeg", ".png", ".gif", ".webp") else ".jpg"
         cover_path = archive_dir / f"cover{ext}"
         local_path = f"/static/archives/{safe_id}/cover{ext}"
 

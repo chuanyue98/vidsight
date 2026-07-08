@@ -104,6 +104,30 @@ def test_archive_cover_skips_download_when_file_exists(tmp_path, monkeypatch):
     assert not calls
 
 
+def test_archive_cover_rejects_non_allowlisted_extension(tmp_path, monkeypatch):
+    import core.archive as core_archive
+
+    monkeypatch.setattr(core_archive.urllib.request, "urlopen", lambda *a, **k: FakeResponse())
+
+    result = archive_cover(
+        "https://example.com/cover.jpg!weird_params", "abc123", archive_base_dir=tmp_path
+    )
+
+    assert result == "/static/archives/abc123/cover.jpg"
+    assert (tmp_path / "abc123" / "cover.jpg").read_bytes() == b"cover-bytes"
+
+
+def test_archive_cover_rejects_non_image_extension(tmp_path, monkeypatch):
+    import core.archive as core_archive
+
+    monkeypatch.setattr(core_archive.urllib.request, "urlopen", lambda *a, **k: FakeResponse())
+
+    result = archive_cover("https://example.com/img.php", "abc123", archive_base_dir=tmp_path)
+
+    assert result == "/static/archives/abc123/cover.jpg"
+    assert (tmp_path / "abc123" / "cover.jpg").read_bytes() == b"cover-bytes"
+
+
 def test_archive_cover_no_referer_header_when_none(tmp_path, monkeypatch):
     import core.archive as core_archive
 

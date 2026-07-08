@@ -232,6 +232,45 @@ async def test_library_item_falls_back_to_archive_cover_before_images(client):
 
 
 @pytest.mark.anyio
+async def test_library_item_survives_non_dict_archive_json(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, source, plain_text, summary, archive_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "non-dict-archive-list",
+            "Non-dict Archive List Test",
+            "Tester",
+            "bilibili",
+            "Content",
+            json.dumps({"keywords": []}),
+            json.dumps([]),
+        ))
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, source, plain_text, summary, archive_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "non-dict-archive-string",
+            "Non-dict Archive String Test",
+            "Tester",
+            "bilibili",
+            "Content",
+            json.dumps({"keywords": []}),
+            json.dumps("x"),
+        ))
+
+    response = await client.get("/api/analyses")
+    assert response.status_code == 200
+    items_by_id = {item["id"]: item for item in response.json()["items"]}
+    assert items_by_id["non-dict-archive-list"]["pic"] is None
+    assert items_by_id["non-dict-archive-string"]["pic"] is None
+
+
+@pytest.mark.anyio
 async def test_library_item_keeps_existing_pic_over_archive_fallback(client):
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""

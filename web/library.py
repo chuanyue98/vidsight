@@ -452,6 +452,8 @@ def _cover_fallback(archive: dict[str, Any] | None) -> str | None:
     """
     if not archive:
         return None
+    if not isinstance(archive, dict):
+        return None
     cover = archive.get("cover")
     if cover:
         return cover
