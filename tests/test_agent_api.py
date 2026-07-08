@@ -5,8 +5,9 @@ from unittest.mock import patch, MagicMock
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from web.agent import JobManager, verify_agent_token, router, job_manager
+from web.agent import JobManager, verify_agent_token, router, job_manager, project_path_from_env, build_analysis_service
 from web.schemas import AnalyzeRequest
+
 
 @pytest.fixture
 def clean_env(monkeypatch):
@@ -236,5 +237,183 @@ def test_app_includes_agent_router(clean_env, tmp_path):
                 response = client.get("/api/agent/jobs/invalid-id")
                 assert response.status_code == 404
                 assert response.json() == {"detail": "未找到该任务"}
+
+
+def test_project_path_from_env(tmp_path):
+    # Absolute path
+    abs_path = tmp_path / "abs"
+    assert project_path_from_env(str(abs_path), tmp_path) == abs_path
+    
+    # Relative path
+    rel_path = "relative/sub"
+    from web.agent import PROJECT_ROOT
+    assert project_path_from_env(rel_path, tmp_path) == PROJECT_ROOT / rel_path
+    
+    # None
+    assert project_path_from_env(None, tmp_path) == tmp_path
+
+
+def test_build_analysis_service(tmp_path):
+    test_db = tmp_path / "test_library.db"
+    test_archive = tmp_path / "archives"
+    
+    with patch("web.library.save_analysis") as mock_save_analysis, \
+         patch("web.library.update_archive") as mock_update_archive:
+         
+        with patch("web.agent.DB_PATH", test_db), \
+             patch("web.agent.ARCHIVE_DIR", test_archive):
+            service = build_analysis_service()
+            assert service.db_path == test_db
+            assert service.archive_dir == test_archive
+            
+            payload = {"test": "payload"}
+            service.deps.save_analysis(payload)
+            mock_save_analysis.assert_called_once_with(payload, test_db)
+            
+            archive_data = {"archived": True}
+            service.deps.update_archive("entry-123", archive_data, test_db)
+            mock_update_archive.assert_called_once_with("entry-123", archive_data, test_db)
+
+
+def test_job_manager_max_jobs_env(monkeypatch):
+    # Case A: Valid positive integer
+    monkeypatch.setenv("VIDSIGHT_AGENT_MAX_JOBS", "5")
+    jm = JobManager()
+    assert jm._semaphore._value == 5
+    
+    # Case B: Non-positive integer
+    monkeypatch.setenv("VIDSIGHT_AGENT_MAX_JOBS", "0")
+    jm = JobManager()
+    assert jm._semaphore._value == 2
+    
+    # Case C: Negative integer
+    monkeypatch.setenv("VIDSIGHT_AGENT_MAX_JOBS", "-3")
+    jm = JobManager()
+    assert jm._semaphore._value == 2
+    
+    # Case D: Invalid value (ValueError)
+    monkeypatch.setenv("VIDSIGHT_AGENT_MAX_JOBS", "invalid")
+    jm = JobManager()
+    assert jm._semaphore._value == 2
+
+
+@pytest.mark.anyio
+async def test_job_manager_job_removed_before_start():
+    req = AnalyzeRequest(url="https://example.com/video")
+    jm = JobManager()
+    
+    mock_service = MagicMock()
+    
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        job_id = jm.submit_job(req)
+        if job_id in jm._jobs:
+            del jm._jobs[job_id]
+            
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+            
+        assert jm.get_job(job_id) is None
+
+
+@pytest.mark.anyio
+async def test_job_manager_run_job_with_error_event():
+    req = AnalyzeRequest(url="https://example.com/video")
+    
+    async def mock_analyze_url(config, bg_tasks):
+        yield {"step": 0, "msg": "loading"}
+        yield {"error": "failed to download"}
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = mock_analyze_url
+
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        jm = JobManager()
+        job_id = jm.submit_job(req)
+        
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+            
+        job = jm.get_job(job_id)
+        assert job is not None
+        assert job["status"] == "error"
+        assert job["error"] == "failed to download"
+        assert job["completed_at"] is not None
+
+
+@pytest.mark.anyio
+async def test_job_manager_run_job_fallback_done():
+    req = AnalyzeRequest(url="https://example.com/video")
+    
+    async def mock_analyze_url(config, bg_tasks):
+        yield {"step": 0, "msg": "loading"}
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = mock_analyze_url
+
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        jm = JobManager()
+        job_id = jm.submit_job(req)
+        
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+            
+        job = jm.get_job(job_id)
+        assert job is not None
+        assert job["status"] == "done"
+        assert job["completed_at"] is not None
+
+
+@pytest.mark.anyio
+async def test_job_manager_run_job_exception():
+    req = AnalyzeRequest(url="https://example.com/video")
+    
+    async def mock_analyze_url(config, bg_tasks):
+        raise ValueError("unexpected crash")
+        yield {}
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = mock_analyze_url
+
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        jm = JobManager()
+        job_id = jm.submit_job(req)
+        
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+            
+        job = jm.get_job(job_id)
+        assert job is not None
+        assert job["status"] == "error"
+        assert "unexpected crash" in job["error"]
+        assert job["completed_at"] is not None
+
+
+@pytest.mark.anyio
+async def test_job_manager_job_removed_during_execution():
+    req = AnalyzeRequest(url="https://example.com/video")
+    jm = JobManager()
+    
+    async def mock_analyze_url(config, bg_tasks):
+        yield {"step": 0, "msg": "loading"}
+        if job_id in jm._jobs:
+            del jm._jobs[job_id]
+        yield {"step": 1, "msg": "processing"}
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = mock_analyze_url
+
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        job_id = jm.submit_job(req)
+        
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+            
+        assert jm.get_job(job_id) is None
+
 
 
