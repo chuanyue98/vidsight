@@ -1,4 +1,4 @@
-import { createApp, nextTick } from "vue";
+import { createApp } from "vue";
 import App from "./App.vue";
 import { router } from "./router.js";
 import "./style.css";
@@ -10,8 +10,3 @@ app.use(router);
 const mountedApp = app.mount("#app");
 
 window.__vidsightApp = mountedApp;
-window.__vidsightRouter = router;
-
-nextTick(async () => {
-  await import("./legacy-app.js");
-});
