@@ -266,6 +266,45 @@ describe("LibraryPanel", () => {
     expect(wrapper.findAll(".lib-card").at(0).text()).toContain(item("x").title);
   });
 
+  it("filter change clears selectedIds so previously-selected, now-invisible items can't be deleted", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b")]);
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    await wrapper.findAll("input.lib-item-check")[0].trigger("click"); // select "a"
+    expect(wrapper.findAll("button").find((b) => b.text().includes("删除选中"))).toBeDefined();
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("x")], total: 1 });
+    await wrapper.find("select.lib-select").setValue("douyin");
+    await flushPromises();
+
+    expect(wrapper.findAll("button").find((b) => b.text().includes("删除选中"))).toBeUndefined();
+  });
+
+  it("an earlier-resolving stale load() does not prematurely clear the loading indicator while a newer load() is still in flight", async () => {
+    let resolveFirst;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++; // load() call A, in flight
+    await flushPromises();
+
+    let resolveSecond;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+    libraryBridge.refreshTick++; // load() call B, supersedes A, also in flight
+    await flushPromises();
+
+    // A (stale) resolves first — the spinner must still show, since B is
+    // the authoritative in-flight request and hasn't resolved yet.
+    resolveFirst({ items: [item("a")], total: 1 });
+    await flushPromises();
+    expect(wrapper.find(".vs-spin").exists()).toBe(true);
+
+    // B resolves — now loading clears and B's data applies (not A's).
+    resolveSecond({ items: [item("b")], total: 1 });
+    await flushPromises();
+    expect(wrapper.find(".vs-spin").exists()).toBe(false);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card").at(0).text()).toContain(item("b").title);
+  });
+
   // 按钮文本里还含有 material-symbols 图标的连字文本（如 "select_all全选"），
   // 用 includes 而不是精确匹配；"取消全选" 本身包含子串 "全选"，所以要先排除它
   // 才能唯一定位纯"全选"按钮。

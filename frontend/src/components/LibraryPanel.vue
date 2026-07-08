@@ -23,6 +23,8 @@ let requestSeq = 0;
 async function load() {
   const seq = ++requestSeq;
   loading.value = true;
+  loadingMore.value = false;
+  selectedIds.value = new Set();
   try {
     const data = await listAnalyses({
       q: query.value,
@@ -40,7 +42,7 @@ async function load() {
     reportError("Load library full failed:", e);
     notify("无法加载内容库", "error");
   } finally {
-    loading.value = false;
+    if (seq === requestSeq) loading.value = false;
   }
 }
 
@@ -48,6 +50,7 @@ async function loadMore() {
   if (loadingMore.value || items.value.length >= total.value) return;
   const seq = ++requestSeq;
   loadingMore.value = true;
+  loading.value = false;
   try {
     const data = await listAnalyses({
       q: query.value,
@@ -65,7 +68,7 @@ async function loadMore() {
     reportError("Load more failed:", e);
     notify("加载更多失败", "error");
   } finally {
-    loadingMore.value = false;
+    if (seq === requestSeq) loadingMore.value = false;
   }
 }
 
