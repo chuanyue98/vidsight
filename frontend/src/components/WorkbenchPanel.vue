@@ -1,0 +1,413 @@
+<script setup>
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { formatDate, formatDuration, isDocument } from "../lib/content.js";
+import { debugLog } from "../lib/debug.js";
+import { notify, copyToClipboard } from "../lib/ui.js";
+import { syncAnalysis, getAnalysisConfig } from "../lib/api.js";
+import { readingBridge } from "../lib/readingBridge.js";
+import ReadingPanel from "./ReadingPanel.vue";
+
+const props = defineProps({
+  videoId: { type: [String, Number], default: null },
+  data: { type: Object, default: null },
+});
+const emit = defineEmits(["open-chat", "open-rewrite", "refresh"]);
+
+const activeTab = ref("summary");
+const readingPanelRef = ref(null);
+const chaptersListRef = ref(null);
+const thoughtsListRef = ref(null);
+
+const video = computed(() => props.data?.video || null);
+const summary = computed(() => props.data?.summary || null);
+const transcript = computed(() => props.data?.transcript || null);
+const archive = computed(() => props.data?.archive || null);
+const procTime = computed(() => props.data?.procTime ?? "0.0");
+const docMode = computed(() => (video.value ? isDocument(video.value) : false));
+
+function switchTab(tabId) {
+  activeTab.value = tabId;
+  debugLog("[Workbench] Switch to tab:", tabId);
+  if (tabId === "chapter" || tabId === "thinking") {
+    nextTick(() => {
+      const el = tabId === "chapter" ? chaptersListRef.value : thoughtsListRef.value;
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+}
+
+const showSummaryCol = computed(() => ["summary", "chapter", "thinking"].includes(activeTab.value));
+const showReadingCol = computed(() => ["reading", "subs"].includes(activeTab.value));
+
+watch(() => props.data, () => { activeTab.value = "summary"; }, { immediate: true });
+watch(() => transcript.value, (t) => { readingBridge.transcript = t; }, { immediate: true });
+watch(() => props.videoId, (id) => { readingBridge.videoId = id; }, { immediate: true });
+
+// --- Player ---
+const playerRef = ref(null);
+const localVideoRef = ref(null);
+const embedSrc = ref("about:blank");
+
+function seekTo(seconds) {
+  const iframe = playerRef.value;
+  const localVideo = localVideoRef.value;
+
+  debugLog("[Player] Seeking to:", seconds);
+
+  if (localVideo) {
+    localVideo.currentTime = seconds;
+    localVideo.play().catch(() => {});
+    return;
+  }
+
+  if (!iframe || !iframe.src || iframe.src === "about:blank") return;
+
+  if (iframe.src.includes("bilibili.com")) {
+    iframe.contentWindow.postMessage({ type: "seek", data: seconds }, "*");
+  } else if (iframe.src.includes("youtube.com")) {
+    iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }), "*");
+  }
+}
+
+readingBridge.seekTo = seekTo;
+
+function parseTimestamp(ts) {
+  if (!ts) return 0;
+  const parts = ts.split(":").map(Number);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+}
+
+function onLocalVideoTimeUpdate(e) {
+  readingPanelRef.value?.updatePlaybackTime?.(e.target.currentTime);
+}
+
+const playerKind = computed(() => {
+  if (!video.value) return "iframe";
+  if (docMode.value) return "none";
+  if (archive.value?.files?.some((f) => f.type === "video")) return "archive-video";
+  if (video.value.platform === "xiaohongshu") return video.value.media_url ? "xhs-video" : "xhs-blocked";
+  if (video.value.platform === "douyin") return "douyin-blocked";
+  return "iframe";
+});
+
+const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
+
+watch(playerKind, (kind) => {
+  if (kind !== "iframe") return;
+  let url = video.value?.embed_url || "about:blank";
+  if (url.includes("youtube.com") && !url.includes("enablejsapi=1")) {
+    url += (url.includes("?") ? "&" : "?") + "enablejsapi=1";
+  }
+  embedSrc.value = url;
+}, { immediate: true });
+
+const galleryImages = computed(() => {
+  if (docMode.value) return [];
+  if (archive.value?.images?.length) return archive.value.images;
+  if (video.value?.images?.length) return video.value.images;
+  return [];
+});
+
+// --- Sync status badge ---
+function computeBadge(status, error, platforms) {
+  if (!status) return { visible: false };
+  if (status === "syncing") return { visible: true, spinning: true, cls: "syncing", text: "同步中...", title: "" };
+  if (status === "success") {
+    const platLabels = platforms
+      ? platforms.split(",").map((p) => (p === "notion" ? "Notion" : p === "obsidian" ? "Obsidian" : p === "feishu" ? "飞书" : p)).join("/")
+      : "笔记";
+    return { visible: true, spinning: false, cls: "success", icon: "check_circle", text: `已同步 ${platLabels}`, title: "" };
+  }
+  if (status === "failed") {
+    return { visible: true, spinning: false, cls: "failed", icon: "error", text: "同步失败 (悬停看详情)", title: error || "未知错误" };
+  }
+  return { visible: false };
+}
+
+const syncBadge = ref({ visible: false });
+watch(() => video.value, (v) => {
+  syncBadge.value = v ? computeBadge(v.sync_status, v.sync_error, v.sync_platforms) : { visible: false };
+}, { immediate: true });
+
+const syncBadgeStyle = computed(() => {
+  const base = { fontSize: "11.5px", padding: "3px 8px", borderRadius: "4px", alignItems: "center", gap: "4px" };
+  if (syncBadge.value.cls === "syncing") return { ...base, background: "var(--accent-tint)", color: "var(--accent-hi)", border: "1px solid var(--accent-line)" };
+  if (syncBadge.value.cls === "success") return { ...base, background: "rgba(127, 184, 154, 0.12)", color: "var(--ok)", border: "1px solid rgba(127, 184, 154, 0.28)" };
+  if (syncBadge.value.cls === "failed") return { ...base, background: "rgba(219, 122, 106, 0.12)", color: "var(--err)", border: "1px solid rgba(219, 122, 106, 0.28)" };
+  return base;
+});
+
+const syncing = ref(false);
+async function onSync() {
+  if (!props.videoId) return;
+  syncing.value = true;
+  syncBadge.value = computeBadge("syncing");
+  try {
+    const config = getAnalysisConfig();
+    const results = await syncAnalysis(props.videoId, {
+      notion_api_key: config.notion_api_key,
+      notion_parent_id: config.notion_parent_id,
+      obsidian_vault_path: config.obsidian_vault_path,
+      feishu_app_id: config.feishu_app_id,
+      feishu_app_secret: config.feishu_app_secret,
+      feishu_folder_token: config.feishu_folder_token,
+    });
+
+    let successMsgs = [];
+    const syncedPlats = [];
+    if (results.notion) { successMsgs.push("Notion 同步成功"); syncedPlats.push("notion"); }
+    if (results.obsidian) { successMsgs.push("Obsidian 同步成功"); syncedPlats.push("obsidian"); }
+    if (results.feishu) { successMsgs.push("飞书同步成功"); syncedPlats.push("feishu"); }
+
+    syncBadge.value = computeBadge(results.errors ? "failed" : "success", results.errors || null, syncedPlats.join(",") || null);
+
+    if (results.errors) {
+      notify(`部分同步失败: ${results.errors}`, "error");
+    } else if (successMsgs.length > 0) {
+      notify(successMsgs.join(" / "), "success");
+    } else {
+      notify("同步完成，但未检测到有效的配置", "info");
+    }
+  } catch (err) {
+    syncBadge.value = computeBadge("failed", err.message);
+    notify(`同步失败: ${err.message}`, "error");
+  } finally {
+    syncing.value = false;
+  }
+}
+
+// --- Export / more menu ---
+const moreMenuOpen = ref(false);
+const actionMenuRef = ref(null);
+
+function onDocClick(e) {
+  if (actionMenuRef.value && !actionMenuRef.value.contains(e.target)) {
+    moreMenuOpen.value = false;
+  }
+}
+onMounted(() => document.addEventListener("click", onDocClick));
+onUnmounted(() => document.removeEventListener("click", onDocClick));
+
+function wbExport(format) {
+  moreMenuOpen.value = false;
+  if (props.videoId) window.open(`/api/analyses/${props.videoId}/export/${format}`, "_blank");
+}
+
+function onCopyOverview() {
+  copyToClipboard(summary.value?.overview || "");
+}
+
+async function onProofread() {
+  if (!props.videoId) return;
+  moreMenuOpen.value = false;
+  await readingPanelRef.value?.requestProofread?.();
+  emit("refresh");
+}
+
+function onOpenRewrite() {
+  moreMenuOpen.value = false;
+  emit("open-rewrite");
+}
+
+// --- Chapters / highlights / tags / thoughts ---
+const chapterLabel = computed(() => (docMode.value ? "目录" : "章节"));
+const chapterCount = computed(() => (summary.value?.chapter_outline ? summary.value.chapter_outline.length : 0));
+const chapters = computed(() => {
+  const list = summary.value?.chapter_outline || [];
+  return list.map((c, i) => ({
+    anchor: docMode.value ? String(i + 1).padStart(2, "0") : c.timestamp || "00:00",
+    title: c.title || (docMode.value ? "小节" : "章节"),
+    summary: c.summary || "",
+    seekSeconds: docMode.value ? null : parseTimestamp(c.timestamp),
+  }));
+});
+
+const highlights = computed(() => {
+  const list = summary.value?.key_points || [];
+  return list.map((p, i) => {
+    const tsMatch = p.match(/^\[(\d{1,2}:\d{2}(?::\d{2})?)\]/);
+    const ts = tsMatch ? tsMatch[1] : null;
+    return {
+      idx: ts || String(i + 1).padStart(2, "0"),
+      content: ts ? p.replace(tsMatch[0], "").trim() : p,
+      seekSeconds: ts ? parseTimestamp(ts) : null,
+    };
+  });
+});
+
+const keywords = computed(() => summary.value?.keywords || []);
+const thoughts = computed(() => summary.value?.action_items || summary.value?.thoughts || []);
+const parsedAtLabel = computed(() => formatDate(summary.value?.created_at || new Date()));
+const tokensLabel = computed(() => (transcript.value ? (transcript.value.line_count * 12).toLocaleString() : "--"));
+
+defineExpose({
+  requestProofread: () => readingPanelRef.value?.requestProofread(),
+  updatePlaybackTime: (t) => readingPanelRef.value?.updatePlaybackTime(t),
+  get isProofreading() { return readingPanelRef.value?.isProofreading ?? false; },
+  get proofreadingVideoId() { return readingPanelRef.value?.proofreadingVideoId ?? null; },
+});
+</script>
+
+<template>
+<div style="display:flex; flex-direction:column; height:100%;">
+  <div class="vs-top">
+      <div class="vs-tabs" id="workbench-tabs">
+          <button class="vs-tab" :class="{ active: activeTab === 'summary' }" data-tab="summary" @click="switchTab('summary')">全文总结</button>
+          <button class="vs-tab" :class="{ active: activeTab === 'reading' }" data-tab="reading" @click="switchTab('reading')">原文细读</button>
+          <button class="vs-tab" :class="{ active: activeTab === 'chapter' }" data-tab="chapter" @click="switchTab('chapter')">章节 <span class="count" id="wb-tab-chap-count">{{ chapterCount }}</span></button>
+          <button class="vs-tab" :class="{ active: activeTab === 'subs' }" data-tab="subs" @click="switchTab('subs')">字幕</button>
+          <button class="vs-tab" :class="{ active: activeTab === 'thinking' }" data-tab="thinking" @click="switchTab('thinking')">思考</button>
+      </div>
+      <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
+          <span id="wb-sync-status-badge" v-show="syncBadge.visible" :title="syncBadge.title" :style="syncBadgeStyle" style="display:inline-flex;">
+            <span v-if="syncBadge.spinning" class="vs-spin" style="border-top-color: currentColor; width: 10px; height: 10px;"></span>
+            <span v-else-if="syncBadge.icon" class="material-symbols-outlined mi-sm">{{ syncBadge.icon }}</span>
+            {{ syncBadge.text }}
+          </span>
+          <button class="vs-btn" id="btn-wb-sync" :disabled="syncing" @click="onSync">
+            <span v-if="syncing" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
+            <span v-else class="material-symbols-outlined mi-sm">sync</span>
+            {{ syncing ? '同步中...' : '同步笔记' }}
+          </button>
+          <button class="vs-btn" id="btn-wb-copy" @click="onCopyOverview"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
+          <button class="vs-btn primary" id="btn-wb-chat" @click="emit('open-chat')"><span class="material-symbols-outlined mi-sm">bolt</span>问答</button>
+          <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;"></div>
+          <div class="vs-action-menu" id="wb-action-menu" ref="actionMenuRef">
+              <button class="vs-btn ghost icon" id="btn-wb-more" type="button" aria-label="更多操作" :aria-expanded="String(moreMenuOpen)" @click.stop="moreMenuOpen = !moreMenuOpen"><span class="material-symbols-outlined">more_vert</span></button>
+              <div class="vs-menu-pop" :class="{ hidden: !moreMenuOpen }" id="wb-more-menu">
+                  <button type="button" id="btn-wb-export-md" @click="wbExport('markdown')"><span class="material-symbols-outlined mi-sm">description</span>导出 Markdown</button>
+                  <button type="button" id="btn-wb-export-srt" @click="wbExport('srt')"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕 (SRT)</button>
+                  <button type="button" id="btn-wb-export-vtt" @click="wbExport('vtt')"><span class="material-symbols-outlined mi-sm">closed_caption</span>导出字幕 (VTT)</button>
+                  <button type="button" id="btn-wb-export-txt" @click="wbExport('text')"><span class="material-symbols-outlined mi-sm">article</span>导出文本</button>
+                  <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
+                  <button type="button" id="btn-wb-rewrite-menu" @click="onOpenRewrite"><span class="material-symbols-outlined mi-sm">edit_note</span>AI 总结改写</button>
+                  <button type="button" id="btn-wb-proofread" @click="onProofread"><span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对</button>
+              </div>
+          </div>
+      </div>
+  </div>
+
+  <div class="workbench-grid">
+      <div class="col-scroll">
+          <div class="vs-player" id="wb-player-wrap" v-show="!docMode">
+            <iframe v-if="playerKind === 'iframe'" id="wb-player" ref="playerRef" style="position:absolute; inset:0; width:100%; height:100%; border:0;" :src="embedSrc" allowfullscreen></iframe>
+            <div v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video'" id="wb-local-player-container" style="width:100%; height:100%;">
+              <video id="local-video" ref="localVideoRef" controls :src="playerKind === 'archive-video' ? archiveVideoPath : video.media_url" style="width:100%; height:100%; border-radius:8px; background:#000;" @timeupdate="onLocalVideoTimeUpdate"></video>
+            </div>
+            <div v-else-if="playerKind === 'xhs-blocked'" id="wb-local-player-container" style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;">
+              <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
+              <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
+                  小红书视频链接已过期或不可直接播放。<br>
+                  <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                      请在左侧设置中开启 <strong>“本地归档”</strong> 后重新解析，即可在 Vidsight 内永久观看。
+                  </span>
+              </div>
+            </div>
+            <div v-else-if="playerKind === 'douyin-blocked'" id="wb-local-player-container" style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line);">
+              <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
+              <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
+                  抖音已限制第三方网页直接播放。<br>
+                  <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                      若需在 Vidsight 内直接观看此视频，请在左侧设置中开启 <strong>“本地归档”</strong>，然后重新解析。
+                  </span>
+              </div>
+            </div>
+            <iframe v-else id="wb-player" ref="playerRef" style="position:absolute; inset:0; width:100%; height:100%; border:0;" src="about:blank" allowfullscreen></iframe>
+          </div>
+          <div class="vs-card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                  <div id="wb-author-avatar" style="width: 30px; height: 30px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0;"></div>
+                  <div style="flex: 1; min-width: 0;">
+                      <div id="wb-author" style="font-size: 13px; font-weight: 600; color: var(--fg);">{{ video?.owner || '作者' }}</div>
+                      <div id="wb-author-handle" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">@{{ video?.source || 'unknown' }}</div>
+                  </div>
+                  <button class="vs-btn sm">+ 订阅</button>
+              </div>
+              <h1 id="wb-title" style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;">{{ video?.title || '未命名视频' }}</h1>
+              <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+                  <span class="vs-mono" id="wb-duration-wrap" v-show="!docMode" style="font-size: 11px; color: var(--fg-muted);">
+                      <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">schedule</span>
+                      <span id="wb-duration">{{ formatDuration(video?.duration) }}</span>
+                  </span>
+                  <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+                      <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">visibility</span>
+                      <span id="wb-views">--</span>
+                  </span>
+                  <span style="margin-left: auto;" class="vs-tag dot ok">已总结</span>
+              </div>
+          </div>
+          <div class="vs-card" style="padding: 14px 14px 10px; margin-top: 14px;">
+              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+                  <span class="material-symbols-outlined mi-sm" style="color: var(--fg-muted);">list</span>
+                  <span class="vs-eyebrow"><span id="wb-chap-label">{{ chapterLabel }}</span> · <span id="wb-chap-count">{{ chapterCount }}</span></span>
+              </div>
+              <div id="wb-chapters-list" ref="chaptersListRef" style="display: flex; flex-direction: column; gap: 2px;">
+                <div v-if="chapters.length === 0" style="padding:10px; color:var(--fg-subtle); font-style:italic;">{{ docMode ? '无目录信息' : '无章节信息' }}</div>
+                <div v-for="(c, i) in chapters" :key="i" class="vs-chap" :style="{ cursor: c.seekSeconds === null ? 'default' : 'pointer' }" @click="c.seekSeconds !== null && seekTo(c.seekSeconds)">
+                    <span class="t">{{ c.anchor }}</span>
+                    <div>
+                        <div class="ti">{{ c.title }}</div>
+                        <div class="desc">{{ c.summary }}</div>
+                    </div>
+                    <span class="dur">{{ docMode ? '' : '+' }}</span>
+                </div>
+              </div>
+          </div>
+      </div>
+      <div class="col-scroll col-right">
+          <div id="wb-summary-col" v-show="showSummaryCol">
+              <div v-if="galleryImages.length > 0" id="wb-images-container" class="vs-archive-images" style="display:flex;">
+                <img v-for="(src, i) in galleryImages" :key="i" :src="src" class="vs-archive-img" />
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
+                  <div class="vs-receipt">
+                      <span class="vs-tag ok dot">总结完成</span>
+                      <span class="seq">
+                          <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s · <span id="wb-tokens">{{ tokensLabel }}</span> tok
+                      </span>
+                  </div>
+                  <div class="vs-statstrip" style="margin-top: 26px;">
+                      <div class="vs-stat" id="wb-stat-duration-wrap" v-show="!docMode"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">{{ formatDuration(video?.duration) }}</span></div>
+                      <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">{{ chapterCount }}<span class="u">段</span></span></div>
+                      <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">{{ highlights.length }}<span class="u">条</span></span></div>
+                      <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>
+                  </div>
+                  <section class="vs-block" style="margin-top: 26px;">
+                      <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>
+                      <p id="wb-overview">{{ summary?.overview || '无摘要内容' }}</p>
+                  </section>
+                  <section class="vs-block" style="margin-top: 26px;">
+                      <header class="h"><span class="ix">02</span><h2>亮点</h2><span class="rule"></span><span class="meta"><span id="wb-hl-count">{{ highlights.length }}</span> 条</span></header>
+                      <div id="wb-highlights-list">
+                        <div v-if="highlights.length === 0" style="padding:10px; color:var(--fg-subtle); font-style:italic;">无亮点信息</div>
+                        <div v-for="(h, i) in highlights" :key="i" class="vs-hl" :style="{ cursor: h.seekSeconds !== null ? 'pointer' : '' }" @click="h.seekSeconds !== null && seekTo(h.seekSeconds)">
+                            <span class="idx">{{ h.idx }}</span>
+                            <div class="body">{{ h.content }}</div>
+                        </div>
+                      </div>
+                  </section>
+                  <div id="wb-tags-list" class="vs-tags-inline" style="margin-top: 26px;">
+                    <span v-for="(k, i) in keywords" :key="i" class="vs-tag-inline"><span class="hash">#</span>{{ k }}</span>
+                  </div>
+                  <section class="vs-block" style="margin-top: 26px;">
+                      <header class="h"><span class="ix">03</span><h2>思考</h2><span class="rule"></span></header>
+                      <div id="wb-thoughts-list" ref="thoughtsListRef" style="display: flex; flex-direction: column; gap: 10px;">
+                        <template v-for="(t, i) in thoughts" :key="i">
+                          <div v-if="typeof t === 'string'" class="vs-hl" style="background:var(--ink-2); border-color:var(--line);"><span class="n" style="background:var(--accent-lo); color:white;">●</span><span class="txt">{{ t }}</span></div>
+                          <div v-else class="vs-qa"><div class="q">{{ t?.q || '' }}</div><div class="a">{{ t?.a || '' }}</div></div>
+                        </template>
+                      </div>
+                  </section>
+              </div>
+          </div>
+
+          <div id="wb-reading-col" class="vs-reading" v-show="showReadingCol">
+              <span class="vs-eyebrow" style="display: block; margin-bottom: 12px;">全文字幕转写</span>
+              <ReadingPanel ref="readingPanelRef" :transcript="transcript" :active-tab="activeTab" />
+          </div>
+      </div>
+  </div>
+</div>
+</template>

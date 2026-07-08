@@ -1,38 +1,174 @@
 <script setup>
-import { ref } from "vue";
+import { ref, onMounted, onUnmounted } from "vue";
+import { router } from "./router.js";
+import HomeScreen from "./components/HomeScreen.vue";
 import LibraryPanel from "./components/LibraryPanel.vue";
 import ProcessingPanel from "./components/ProcessingPanel.vue";
-import ReadingPanel from "./components/ReadingPanel.vue";
-import { readingBridge } from "./lib/readingBridge.js";
+import WorkbenchPanel from "./components/WorkbenchPanel.vue";
+import ChatDrawer from "./components/ChatDrawer.vue";
+import RewriteModal from "./components/RewriteModal.vue";
+import SettingsModal from "./components/SettingsModal.vue";
+import { listAnalyses, getAnalysisDetail } from "./lib/api.js";
+import { displayTitle, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
+import { debugLog, reportError } from "./lib/debug.js";
+import { notify } from "./lib/ui.js";
+import { libraryBridge } from "./lib/libraryBridge.js";
+import { processingBridge } from "./lib/processingBridge.js";
 
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
-const readingPanelRef = ref(null);
+
 const processingPanelRef = ref(null);
+const workbenchPanelRef = ref(null);
+
+const activeScreen = ref(null);
+const currentVideoId = ref(null);
+const libraryItems = ref([]);
+const libraryTotal = ref(0);
+const workbenchData = ref(null);
+const currentlyLoadingId = ref(null);
+const chatOpen = ref(false);
+const rewriteOpen = ref(false);
+const settingsOpen = ref(false);
+
+async function loadLibrary() {
+  try {
+    const data = await listAnalyses({ limit: 20 });
+    libraryItems.value = data.items || [];
+    libraryTotal.value = data.total || 0;
+  } catch (e) {
+    reportError("Library sync failed", e);
+  }
+}
+
+function showScreen(name) {
+  if (activeScreen.value === name) return;
+  activeScreen.value = name;
+  debugLog("[View] Switching to:", name);
+  const currentRoute = router.currentRoute.value;
+  if (currentRoute && currentRoute.name !== name) {
+    if (name === "workbench") {
+      if (currentVideoId.value) {
+        router.push({ name, params: { id: currentVideoId.value } }).catch(() => {});
+      } else {
+        router.push({ name: "home" }).catch(() => {});
+      }
+    } else {
+      router.push({ name }).catch(() => {});
+    }
+  }
+  if (name === "home") loadLibrary();
+  if (name === "library") libraryBridge.refreshTick++;
+}
+
+async function viewDetail(id) {
+  if (workbenchPanelRef.value?.isProofreading && id !== workbenchPanelRef.value?.proofreadingVideoId) {
+    notify("AI 字幕校对进行中，请稍候再切换", "info");
+    return;
+  }
+  if (currentlyLoadingId.value === id) return;
+  currentlyLoadingId.value = id;
+  const currentRoute = router.currentRoute.value;
+  if (currentRoute && (currentRoute.name !== "workbench" || String(currentRoute.params.id) !== String(id))) {
+    await router.push({ name: "workbench", params: { id } }).catch(() => {});
+  }
+  try {
+    debugLog("[Data] Fetching detail for:", id);
+    const data = await getAnalysisDetail(id);
+    const activeRoute = router.currentRoute.value;
+    if (activeRoute && (activeRoute.name !== "workbench" || String(activeRoute.params.id) !== String(id))) {
+      debugLog("[Data] Discarding stale fetch or navigated away for:", id);
+      return;
+    }
+    workbenchData.value = data;
+    currentVideoId.value = id;
+    showScreen("workbench");
+  } catch (e) {
+    reportError("View detail failed:", e);
+    notify("无法加载记录: " + e.message, "error");
+    const fallbackScreen = ["home", "processing", "library"].find((s) => activeScreen.value === s) || "home";
+    router.push({ name: fallbackScreen }).catch(() => {});
+  } finally {
+    if (currentlyLoadingId.value === id) currentlyLoadingId.value = null;
+  }
+}
+
+function onWorkbenchRefresh() {
+  if (currentVideoId.value) viewDetail(currentVideoId.value);
+}
+
+function onRewriteSuccess() {
+  rewriteOpen.value = false;
+  if (currentVideoId.value) viewDetail(currentVideoId.value);
+}
+
+function onMessage(event) {
+  try {
+    const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+    if (data.event === "infoDelivery" && data.info && data.info.currentTime) {
+      workbenchPanelRef.value?.updatePlaybackTime?.(data.info.currentTime);
+    } else if (data.type === "timeupdate" && typeof data.data === "number") {
+      workbenchPanelRef.value?.updatePlaybackTime?.(data.data);
+    }
+  } catch (e) {}
+}
+
+onMounted(() => {
+  window.addEventListener("message", onMessage);
+
+  const currentRoute = router.currentRoute.value;
+  if (currentRoute && currentRoute.name === "workbench" && currentRoute.params.id) {
+    viewDetail(currentRoute.params.id);
+  } else if (currentRoute && currentRoute.name && currentRoute.name !== "home") {
+    showScreen(currentRoute.name);
+  } else {
+    showScreen("home");
+  }
+});
+
+onUnmounted(() => {
+  window.removeEventListener("message", onMessage);
+});
+
+// Bridge callbacks: LibraryPanel 点卡片打开详情、删改后刷新侧边栏
+libraryBridge.viewDetail = viewDetail;
+libraryBridge.onLibraryChanged = loadLibrary;
+
+// Bridge callbacks: ProcessingPanel 开始时切到解析屏幕，完成后渲染工作台，取消/失败态退出返回首页
+processingBridge.onStart = () => showScreen("processing");
+processingBridge.onComplete = (finalData, finalDuration) => {
+  workbenchData.value = { ...finalData, procTime: finalDuration };
+  currentVideoId.value = finalData?.video?.id || finalData?.video?.bvid;
+  showScreen("workbench");
+};
+processingBridge.onExit = () => showScreen("home");
 
 defineExpose({
-  requestProofread: () => readingPanelRef.value?.requestProofread(),
-  updatePlaybackTime: (t) => readingPanelRef.value?.updatePlaybackTime(t),
-  get isProofreading() { return readingPanelRef.value?.isProofreading ?? false; },
-  get proofreadingVideoId() { return readingPanelRef.value?.proofreadingVideoId ?? null; },
+  requestProofread: () => workbenchPanelRef.value?.requestProofread(),
+  updatePlaybackTime: (t) => workbenchPanelRef.value?.updatePlaybackTime(t),
+  get isProofreading() { return workbenchPanelRef.value?.isProofreading ?? false; },
+  get proofreadingVideoId() { return workbenchPanelRef.value?.proofreadingVideoId ?? null; },
   startParse: (url) => processingPanelRef.value?.startParse(url),
   handleFileUpload: (file) => processingPanelRef.value?.handleFileUpload(file),
+  showScreen,
+  viewDetail,
+  get currentVideoId() { return currentVideoId.value; },
 });
 </script>
 
 <template>
 <div class="app-root">
-    
+
     <!-- Sidebar History -->
     <aside id="sidebar" class="vs-side" style="width: 244px; flex-shrink: 0;">
         <div class="brand-row">
-            <div class="vs-mark" id="btn-brand-home">
+            <div class="vs-mark" id="btn-brand-home" @click="showScreen('home')">
                 <img :src="appIconUrl" alt="" class="vs-app-icon" />
             </div>
-            <div class="vs-wordmark" id="btn-wordmark-home">vidsight<span class="dot">.</span><span class="frag">lib</span></div>
+            <div class="vs-wordmark" id="btn-wordmark-home" @click="showScreen('home')">vidsight<span class="dot">.</span><span class="frag">lib</span></div>
         </div>
 
         <div style="padding: 12px 12px 0;">
-            <button class="vs-btn primary" id="btn-sidebar-new" style="width: 100%; justify-content: center;">
+            <button class="vs-btn primary" id="btn-sidebar-new" style="width: 100%; justify-content: center;" @click="showScreen('home')">
                 <span class="material-symbols-outlined mi-sm">add</span>
                 新建解析
             </button>
@@ -41,338 +177,75 @@ defineExpose({
         <div class="scroll">
             <div class="group-label">
                 <span>浏览历史</span>
-                <span class="ct" id="history-count">0</span>
+                <span class="ct" id="history-count">{{ libraryTotal }}</span>
             </div>
-            <div id="history-list"></div>
+            <div id="history-list">
+                <div v-for="item in libraryItems.slice(0, 15)" :key="item.id" class="vs-history-item" @click="viewDetail(item.id)">
+                    <div class="thumb">
+                        <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">{{ platformLabel(item).slice(0, 2) }}</div>
+                        <span v-if="!isDocumentItem(item) && item.duration" class="pill">{{ formatDuration(item.duration) }}</span>
+                    </div>
+                    <div style="flex:1; min-width:0;">
+                        <div class="ti">{{ displayTitle(item) }}</div>
+                        <div class="meta">{{ new Date(item.created_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) }}</div>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" type="button" aria-label="内容库" data-tip="内容库"><span class="material-symbols-outlined mi-md">video_library</span></button>
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" type="button" aria-label="设置" data-tip="设置"><span class="material-symbols-outlined mi-md">settings</span></button>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" :class="{ active: activeScreen === 'library' }" type="button" aria-label="内容库" data-tip="内容库" @click="showScreen('library')"><span class="material-symbols-outlined mi-md">video_library</span></button>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" :class="{ active: settingsOpen }" type="button" aria-label="设置" data-tip="设置" @click="settingsOpen = true"><span class="material-symbols-outlined mi-md">settings</span></button>
             <div style="flex: 1;"></div>
             <div class="vs-mono" style="font-size: 10px; color: var(--fg-disabled);">V2.4.2</div>
-            </div>
-            </aside>
+        </div>
+    </aside>
 
     <!-- Main Screens Container -->
     <div id="screens" style="flex: 1; min-width: 0; display: flex; flex-direction: column;">
-        
+
         <!-- HOME SCREEN -->
-        <section id="screen-home" class="vs-home vs-screen">
-            <div class="inner">
-                <span class="vs-eyebrow">新建解析</span>
-                <h1>把任意视频，<br />变成可检索的知识。</h1>
-                <p class="lead">粘贴 B站 / YouTube / 抖音 / 小红书 链接，或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。</p>
-
-                <div class="vs-url-lg" id="home-url-box">
-                    <span class="pfx" id="home-url-pfx">▸</span>
-                    <input id="home-url-input" type="text" placeholder="https://www.bilibili.com/video/…" spellcheck="false" />
-                    <button class="vs-btn primary lg" id="btn-home-parse">
-                        解析
-                        <span class="material-symbols-outlined mi-sm" style="margin-left: 4px;">arrow_forward</span>
-                    </button>
-                </div>
-
-                <div class="vs-srcrow">
-                    <span class="vs-eyebrow" style="font-size: 9.5px;">来源</span>
-                    <button class="vs-srcchip" data-url="https://www.bilibili.com/video/BV1xK4y1A7Wz">B站</button>
-                    <button class="vs-srcchip" data-url="https://youtu.be/8x3aT4xfH0w">YouTube</button>
-                    <button class="vs-srcchip" data-url="https://www.tiktok.com/@vidsight/video/12345">抖音</button>
-                    <button class="vs-srcchip" data-url="https://www.xiaohongshu.com/explore/12345">小红书</button>
-                </div>
-
-                <div class="vs-drop" id="home-drop-zone">
-                    <span class="material-symbols-outlined mi-md" style="color: var(--fg-muted);">upload</span>
-                    <span id="drop-text">拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3</span>
-                    <input type="file" id="local-file-input" class="hidden" accept="video/*,audio/*" />
-                </div>
-
-                <div class="vs-recent">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <span class="vs-eyebrow">最近解析</span>
-                        <span class="vs-mono" id="recent-count-label" style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;">...</span>
-                    </div>
-                    <div class="grid" id="recent-grid"></div>
-                </div>
-            </div>
+        <section id="screen-home" class="vs-home vs-screen" v-show="activeScreen === 'home'">
+            <HomeScreen
+              :items="libraryItems"
+              :total="libraryTotal"
+              @parse="processingPanelRef?.startParse($event)"
+              @upload="processingPanelRef?.handleFileUpload($event)"
+              @open="viewDetail"
+            />
         </section>
 
         <!-- LIBRARY SCREEN -->
-        <section id="screen-library" class="vs-screen hidden" style="flex-direction: column; padding: 24px 32px;">
+        <section id="screen-library" class="vs-screen" v-show="activeScreen === 'library'" style="flex-direction: column; padding: 24px 32px;">
             <LibraryPanel />
         </section>
 
         <!-- PROCESSING SCREEN -->
-        <section id="screen-processing" class="vs-proc vs-screen hidden">
+        <section id="screen-processing" class="vs-proc vs-screen" v-show="activeScreen === 'processing'">
             <ProcessingPanel ref="processingPanelRef" />
         </section>
 
         <!-- WORKBENCH SCREEN -->
-        <section id="screen-workbench" class="vs-screen hidden" style="flex-direction: column;">
-            <div class="vs-top">
-                <div class="vs-tabs" id="workbench-tabs">
-                    <button class="vs-tab active" data-tab="summary">全文总结</button>
-                    <button class="vs-tab" data-tab="reading">原文细读</button>
-                    <button class="vs-tab" data-tab="chapter">章节 <span class="count" id="wb-tab-chap-count">0</span></button>
-                    <button class="vs-tab" data-tab="subs">字幕</button>
-                    <button class="vs-tab" data-tab="thinking">思考</button>
-                </div>
-                <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
-                    <span id="wb-sync-status-badge" style="font-size: 11.5px; padding: 3px 8px; border-radius: 4px; display: none; align-items: center; gap: 4px;"></span>
-                    <button class="vs-btn" id="btn-wb-sync"><span class="material-symbols-outlined mi-sm">sync</span>同步笔记</button>
-                    <button class="vs-btn" id="btn-wb-copy"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
-                    <button class="vs-btn primary" id="btn-wb-chat"><span class="material-symbols-outlined mi-sm">bolt</span>问答</button>
-                    <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;"></div>
-                    <div class="vs-action-menu" id="wb-action-menu">
-                        <button class="vs-btn ghost icon" id="btn-wb-more" type="button" aria-label="更多操作" aria-expanded="false"><span class="material-symbols-outlined">more_vert</span></button>
-                        <div class="vs-menu-pop hidden" id="wb-more-menu">
-                            <button type="button" id="btn-wb-export-md"><span class="material-symbols-outlined mi-sm">description</span>导出 Markdown</button>
-                            <button type="button" id="btn-wb-export-srt"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕 (SRT)</button>
-                            <button type="button" id="btn-wb-export-vtt"><span class="material-symbols-outlined mi-sm">closed_caption</span>导出字幕 (VTT)</button>
-                            <button type="button" id="btn-wb-export-txt"><span class="material-symbols-outlined mi-sm">article</span>导出文本</button>
-                            <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
-                            <button type="button" id="btn-wb-rewrite-menu"><span class="material-symbols-outlined mi-sm">edit_note</span>AI 总结改写</button>
-                            <button type="button" id="btn-wb-proofread"><span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对</button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="workbench-grid">
-                <div class="col-scroll">
-                    <div class="vs-player" id="wb-player-wrap">
-                        <iframe id="wb-player" style="position: absolute; inset: 0; width: 100%; height: 100%; border: 0;" src="about:blank" allowfullscreen></iframe>
-                    </div>
-                    <div class="vs-card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
-                        <div style="display: flex; align-items: center; gap: 10px;">
-                            <div id="wb-author-avatar" style="width: 30px; height: 30px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0;"></div>
-                            <div style="flex: 1; min-width: 0;">
-                                <div id="wb-author" style="font-size: 13px; font-weight: 600; color: var(--fg);">...</div>
-                                <div id="wb-author-handle" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">...</div>
-                            </div>
-                            <button class="vs-btn sm">+ 订阅</button>
-                        </div>
-                        <h1 id="wb-title" style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;">...</h1>
-                        <div style="display: flex; gap: 14px; flex-wrap: wrap;">
-                            <span class="vs-mono" id="wb-duration-wrap" style="font-size: 11px; color: var(--fg-muted);">
-                                <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">schedule</span>
-                                <span id="wb-duration">--:--</span>
-                            </span>
-                            <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
-                                <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">visibility</span>
-                                <span id="wb-views">--</span>
-                            </span>
-                            <span style="margin-left: auto;" class="vs-tag dot ok">已总结</span>
-                        </div>
-                    </div>
-                    <div class="vs-card" style="padding: 14px 14px 10px; margin-top: 14px;">
-                        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
-                            <span class="material-symbols-outlined mi-sm" style="color: var(--fg-muted);">list</span>
-                            <span class="vs-eyebrow"><span id="wb-chap-label">章节</span> · <span id="wb-chap-count">0</span></span>
-                        </div>
-                        <div id="wb-chapters-list" style="display: flex; flex-direction: column; gap: 2px;"></div>
-                    </div>
-                </div>
-                <div class="col-scroll col-right">
-                    <!-- Summary Mode View -->
-                    <div id="wb-summary-col" style="display: block;">
-                        <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
-                            <div class="vs-receipt">
-                                <span class="vs-tag ok dot">总结完成</span>
-                                <span class="seq">
-                                    <b id="wb-parsed-at">...</b> · 用时 <span id="wb-proc-time">--</span>s · <span id="wb-tokens">...</span> tok
-                                </span>
-                            </div>
-                            <div class="vs-statstrip" style="margin-top: 26px;">
-                                <div class="vs-stat" id="wb-stat-duration-wrap"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">--:--</span></div>
-                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">0<span class="u">段</span></span></div>
-                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">0<span class="u">条</span></span></div>
-                                <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>
-                            </div>
-                            <section class="vs-block" style="margin-top: 26px;">
-                                <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>
-                                <p id="wb-overview">...</p>
-                            </section>
-                            <section class="vs-block" style="margin-top: 26px;">
-                                <header class="h"><span class="ix">02</span><h2>亮点</h2><span class="rule"></span><span class="meta"><span id="wb-hl-count">0</span> 条</span></header>
-                                <div id="wb-highlights-list"></div>
-                            </section>
-                            <div id="wb-tags-list" class="vs-tags-inline" style="margin-top: 26px;"></div>
-                            <section class="vs-block" style="margin-top: 26px;">
-                                <header class="h"><span class="ix">03</span><h2>思考</h2><span class="rule"></span></header>
-                                <div id="wb-thoughts-list" style="display: flex; flex-direction: column; gap: 10px;"></div>
-                            </section>
-                        </div>
-                    </div>
-
-                    <!-- Reading Mode View (Transcript) -->
-                    <div id="wb-reading-col" class="vs-reading" style="display: none;">
-                        <span class="vs-eyebrow" style="display: block; margin-bottom: 12px;">全文字幕转写</span>
-                        <ReadingPanel
-                            ref="readingPanelRef"
-                            :transcript="readingBridge.transcript"
-                            :active-tab="readingBridge.activeTab"
-                        />
-                    </div>
-                </div>
-            </div>
+        <section id="screen-workbench" class="vs-screen" v-show="activeScreen === 'workbench'" style="flex-direction: column;">
+            <WorkbenchPanel
+              ref="workbenchPanelRef"
+              :video-id="currentVideoId"
+              :data="workbenchData"
+              @open-chat="chatOpen = true"
+              @open-rewrite="rewriteOpen = true"
+              @refresh="onWorkbenchRefresh"
+            />
         </section>
     </div>
 
     <!-- Chat Drawer -->
-    <aside id="chat-drawer" class="vs-chat" style="width: 356px; display: none;">
-        <div class="hd">
-            <span class="material-symbols-outlined mi-md" style="color: var(--accent);">bolt</span>
-            <div style="flex: 1;">
-                <div class="ti">智能问答</div>
-                <div class="sub">AI CHAT ASSISTANT</div>
-            </div>
-            <button class="vs-btn ghost icon" id="btn-chat-close"><span class="material-symbols-outlined mi-sm">close</span></button>
-        </div>
-        <div class="body" id="chat-messages">
-            <div class="msg"><div class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div><div class="bubble"><div class="who">VIDSIGHT · 刚刚</div><div class="txt">嗨！关于这个视频，你想深入了解什么？</div></div></div>
-        </div>
-        <div class="compose"><div class="row"><textarea id="chat-input" placeholder="输入问题，按回车发送..."></textarea><div class="bar"><span class="toggle"><span class="material-symbols-outlined mi-sm">video_library</span> 关联视频</span><div class="right"><button class="vs-btn sm primary" id="btn-chat-send">发送</button></div></div></div></div>
-    </aside>
+    <ChatDrawer :video-id="currentVideoId" :open="chatOpen" @close="chatOpen = false" />
 
     <!-- Settings Modal -->
-    <div id="settings-modal" class="vs-screen hidden" style="position: absolute; inset: 0; background: rgba(0,0,0,0.8); z-index: 100; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
-        <div class="vs-card" style="width: 100%; max-width: 480px; padding: 24px; display: flex; flex-direction: column; gap: 20px; box-shadow: var(--sh-4);">
-            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
-                <span class="material-symbols-outlined" style="color: var(--accent);">settings</span>
-                <h2 style="font-size: 18px; font-weight: 600;">系统配置</h2>
-                <button class="vs-btn ghost icon" style="margin-left: auto;" id="btn-settings-close"><span class="material-symbols-outlined mi-sm">close</span></button>
-            </div>
-            
-            <div style="display: flex; flex-direction: column; gap: 14px; max-height: 50vh; overflow-y: auto; padding-right: 6px;">
-                <div>
-                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Base</label>
-                    <input id="api_base" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="https://api.deepseek.com/v1" />
-                </div>
-                <div>
-                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Key</label>
-                    <input id="api_key" type="password" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="保存在浏览器本地" />
-                </div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                    <div>
-                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">模型名称</label>
-                        <input id="model" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="deepseek-chat" />
-                    </div>
-                    <div>
-                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">温度 (Temp)</label>
-                        <input id="temperature" type="number" step="0.1" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="0.2" />
-                    </div>
-                </div>
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                    <div>
-                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">ASR 模型 (Whisper)</label>
-                        <select id="asr_model" class="vs-url" style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);">
-                            <option value="tiny">tiny</option>
-                            <option value="base" selected>base</option>
-                            <option value="small">small</option>
-                            <option value="medium">medium</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">ASR 语言</label>
-                        <input id="asr_language" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="Chinese" />
-                    </div>
-                </div>
-
-                <div>
-                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">Zhihu Cookies (可选)</label>
-                    <textarea id="zhihu_cookies" class="vs-url" rows="4" style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;" placeholder="粘贴浏览器导出的 Cookie：支持 Netscape 文件格式，或 name=value; name2=value2 字符串"></textarea>
-                </div>
-
-                <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 4px;">
-                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-                        <input type="checkbox" id="use_llm" checked style="accent-color: var(--accent);" />
-                        <span style="font-size: 13px; color: var(--fg);">启用 LLM 智能总结</span>
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-                        <input type="checkbox" id="allow_asr" checked style="accent-color: var(--accent);" />
-                        <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-                        <input type="checkbox" id="allow_archive" style="accent-color: var(--accent);" />
-                        <span style="font-size: 13px; color: var(--fg); font-weight: 600; color: var(--accent);">开启原始数据归档 (视频/图片/弹幕)</span>
-                    </label>
-                </div>
-
-                <div style="border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;">
-                    <h3 style="font-size: 13px; font-weight: 600; margin-bottom: 10px; color: var(--fg);">笔记自动同步</h3>
-                    <div style="display: flex; flex-direction: column; gap: 10px;">
-                        <div>
-                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Notion API Key</label>
-                            <input id="notion_api_key" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="secret_..." />
-                        </div>
-                        <div>
-                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Notion Database/Page ID</label>
-                            <input id="notion_parent_id" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="输入 32 位 Notion ID" />
-                        </div>
-                        <div>
-                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Obsidian Vault 路径</label>
-                            <input id="obsidian_vault_path" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="例如: /Users/username/Obsidian/Vault" />
-                        </div>
-                        <div>
-                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 App ID</label>
-                            <input id="feishu_app_id" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="cli_..." />
-                        </div>
-                        <div>
-                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 App Secret</label>
-                            <input id="feishu_app_secret" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="App 密钥" />
-                        </div>
-                        <div>
-                            <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 文件夹 Token (可选)</label>
-                            <input id="feishu_folder_token" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="新建文档所在的文件夹 Token" />
-                        </div>
-                        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; margin-top: 4px;">
-                            <input type="checkbox" id="sync_on_complete" style="accent-color: var(--accent);" />
-                            <span style="font-size: 13px; color: var(--accent); font-weight: 600;">解析完成后自动同步笔记</span>
-                        </label>
-                    </div>
-                </div>
-            </div>
-
-            <div style="border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px;">
-                <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save">
-                    保存配置
-                </button>
-            </div>
-        </div>
-    </div>
+    <SettingsModal :open="settingsOpen" @close="settingsOpen = false" />
 
     <!-- AI Rewrite Modal -->
-    <div id="rewrite-modal" class="vs-screen hidden" style="position: absolute; inset: 0; background: rgba(0,0,0,0.8); z-index: 101; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
-        <div class="vs-card" style="width: 100%; max-width: 400px; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--sh-4);">
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <span class="material-symbols-outlined" style="color: var(--accent);">edit_note</span>
-                <h2 style="font-size: 16px; font-weight: 600;">AI 总结改写</h2>
-                <button class="vs-btn ghost icon" style="margin-left: auto;" id="btn-rewrite-close"><span class="material-symbols-outlined mi-sm">close</span></button>
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 12px;">
-                <div>
-                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">改写风格</label>
-                    <select id="rewrite_style" class="vs-url" style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);">
-                        <option value="concise">极简要点 (Concise)</option>
-                        <option value="professional" selected>专业深入 (Professional)</option>
-                        <option value="colloquial">通俗易懂 (Colloquial)</option>
-                        <option value="detailed">详细全面 (Detailed)</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">自定义指令 (可选)</label>
-                    <textarea id="rewrite_custom_prompt" class="vs-url" rows="3" style="width: 100%; padding: 8px 12px; resize: vertical; font-size: 12px;" placeholder="例如: 突出技术架构细节，使用 Markdown 表格..."></textarea>
-                </div>
-                <div style="border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;">
-                    <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-rewrite-submit">
-                        <span class="vs-spin hidden" id="rewrite-spinner" style="border-top-color: currentColor; margin-right: 6px;"></span>
-                        开始改写
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
+    <RewriteModal :video-id="currentVideoId" :open="rewriteOpen" @close="rewriteOpen = false" @success="onRewriteSuccess" />
 
     <div id="toast-root" class="vs-toast-root" aria-live="polite" aria-atomic="true"></div>
 
