@@ -9,7 +9,7 @@ import ChatDrawer from "./components/ChatDrawer.vue";
 import RewriteModal from "./components/RewriteModal.vue";
 import SettingsModal from "./components/SettingsModal.vue";
 import { listAnalyses, getAnalysisDetail } from "./lib/api.js";
-import { displayTitle, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
+import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog, reportError } from "./lib/debug.js";
 import { notify } from "./lib/ui.js";
 import { libraryBridge } from "./lib/libraryBridge.js";
@@ -182,7 +182,8 @@ defineExpose({
             <div id="history-list">
                 <div v-for="item in libraryItems.slice(0, 15)" :key="item.id" class="vs-history-item" @click="viewDetail(item.id)">
                     <div class="thumb">
-                        <div style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">{{ platformLabel(item).slice(0, 2) }}</div>
+                        <img v-if="firstImage(item)" :src="firstImage(item)" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
+                        <div v-else style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">{{ platformLabel(item).slice(0, 2) }}</div>
                         <span v-if="!isDocumentItem(item) && item.duration" class="pill">{{ formatDuration(item.duration) }}</span>
                     </div>
                     <div style="flex:1; min-width:0;">

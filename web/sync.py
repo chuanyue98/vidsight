@@ -189,16 +189,34 @@ def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
     if not vault_path:
         raise ValueError("Obsidian vault path missing")
 
+    # Auto-convert Windows paths (e.g. E:\me\inbox or E:/me/inbox) to WSL mounts (e.g. /mnt/e/me/inbox) on Linux
+    import sys
+    if sys.platform.startswith("linux") and re.match(r'^[a-zA-Z]:[\\/]', vault_path):
+        drive = vault_path[0].lower()
+        rest = vault_path[3:].replace("\\", "/")
+        vault_path = f"/mnt/{drive}/{rest}"
+
     path = Path(vault_path).expanduser().resolve()
-    # Only allow vault paths under user home directory
+    
+    # Check if the path is relative to the user's home directory OR is under a WSL mount (/mnt/)
     home = Path.home().resolve()
-    if not path.is_relative_to(home):
-        raise ValueError("Obsidian 仓库路径必须位于用户主目录下")
-    # Also block hidden config dirs that could be sensitive
-    rel = path.relative_to(home)
-    first_part = rel.parts[0] if rel.parts else ""
-    if first_part.startswith(".") and first_part in (".ssh", ".gnupg", ".config", ".gemini"):
-        raise ValueError("Obsidian 仓库路径无效或是不允许的系统目录")
+    is_safe = False
+    
+    if path.is_relative_to(home):
+        is_safe = True
+    elif path.is_relative_to(Path("/mnt")):
+        # Block direct writes to /mnt or drive roots (e.g. /mnt/e)
+        if path == Path("/mnt") or (len(path.parts) == 3 and path.parts[1] == "mnt"):
+            raise ValueError("不允许直接写入挂载根目录或驱动器根目录")
+        is_safe = True
+        
+    if not is_safe:
+        raise ValueError("Obsidian 仓库路径必须位于用户主目录下或 WSL 挂载目录 (/mnt/) 下，且不能是敏感系统/配置目录")
+
+    # Apply sensitive directory checks globally (anywhere in the path)
+    sensitive_dirs = {".ssh", ".gnupg", ".config", ".gemini"}
+    if any(part in sensitive_dirs for part in path.parts):
+        raise ValueError("Obsidian 仓库路径包含敏感配置目录")
 
     if not path.exists():
         try:
