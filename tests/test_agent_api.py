@@ -133,35 +133,52 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         mock_submit.assert_called_once()
         
         # GET job status
+        now = time.time()
         mock_get.return_value = {
             "status": "running",
             "message": "processing",
+            "created_at": now,
+            "completed_at": None,
         }
         response = sync_client.get("/api/agent/jobs/test-job-id")
         assert response.status_code == 200
-        assert response.json() == {"status": "running", "message": "processing"}
+        data = response.json()
+        assert data["status"] == "running"
+        assert data["message"] == "processing"
+        assert data["created_at"] == now
+        assert "elapsed_seconds" in data
         
         # GET job done
         mock_get.return_value = {
             "status": "done",
             "message": "finished",
             "record_id": "vid-123",
-            "completed_at": time.time(),
+            "created_at": now - 10,
+            "completed_at": now,
         }
         response = sync_client.get("/api/agent/jobs/test-job-id")
         assert response.status_code == 200
-        assert response.json() == {"status": "done", "message": "finished", "record_id": "vid-123"}
+        data = response.json()
+        assert data["status"] == "done"
+        assert data["message"] == "finished"
+        assert data["record_id"] == "vid-123"
+        assert data["elapsed_seconds"] == 10.0
 
         # GET job error
         mock_get.return_value = {
             "status": "error",
             "message": "failed",
             "error": "some error",
-            "completed_at": time.time(),
+            "created_at": now - 5,
+            "completed_at": now,
         }
         response = sync_client.get("/api/agent/jobs/test-job-id")
         assert response.status_code == 200
-        assert response.json() == {"status": "error", "message": "failed", "error": "some error"}
+        data = response.json()
+        assert data["status"] == "error"
+        assert data["message"] == "failed"
+        assert data["error"] == "some error"
+        assert data["elapsed_seconds"] == 5.0
 
         # GET job 404
         mock_get.return_value = None
