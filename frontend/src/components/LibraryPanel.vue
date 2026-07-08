@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from "vue";
+import { ref, computed, watch } from "vue";
 import LibraryCard from "./LibraryCard.vue";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
@@ -83,6 +83,18 @@ function toggleBatchMode() {
   if (!batchMode.value) selectedIds.value = new Set();
 }
 
+const allLoadedSelected = computed(() =>
+  items.value.length > 0 && items.value.every((it) => selectedIds.value.has(it.id))
+);
+
+function toggleSelectAll() {
+  if (allLoadedSelected.value) {
+    selectedIds.value = new Set();
+  } else {
+    selectedIds.value = new Set(items.value.map((it) => it.id));
+  }
+}
+
 function openDetail(id) {
   libraryBridge.viewDetail?.(id);
 }
@@ -137,6 +149,10 @@ async function clearAll() {
       <button class="vs-btn" :class="{ primary: batchMode }" @click="toggleBatchMode">
         <span class="material-symbols-outlined mi-sm">{{ batchMode ? "close" : "checklist" }}</span>
         {{ batchMode ? "取消选择" : "批量管理" }}
+      </button>
+      <button v-if="batchMode" class="vs-btn" @click="toggleSelectAll">
+        <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
+        {{ allLoadedSelected ? "取消全选" : "全选" }}
       </button>
       <button v-if="selectedIds.size > 0" class="vs-btn danger" @click="deleteSelected">
         <span class="material-symbols-outlined mi-sm">delete</span>

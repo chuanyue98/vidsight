@@ -240,4 +240,56 @@ describe("LibraryPanel", () => {
     expect(notify).toHaveBeenCalledWith("加载更多失败", "error");
     expect(wrapper.findAll(".lib-card")).toHaveLength(1);
   });
+
+  // 按钮文本里还含有 material-symbols 图标的连字文本（如 "select_all全选"），
+  // 用 includes 而不是精确匹配；"取消全选" 本身包含子串 "全选"，所以要先排除它
+  // 才能唯一定位纯"全选"按钮。
+  function findSelectAllBtn(wrapper) {
+    return wrapper.findAll("button").find((b) => b.text().includes("全选") && !b.text().includes("取消"));
+  }
+  function findDeselectAllBtn(wrapper) {
+    return wrapper.findAll("button").find((b) => b.text().includes("取消全选"));
+  }
+
+  it("select-all button appears only in batch mode, selects all loaded items, and toggles to 取消全选", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b"), item("c")]);
+    expect(findSelectAllBtn(wrapper)).toBeUndefined();
+
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    const selectAllBtn = findSelectAllBtn(wrapper);
+    expect(selectAllBtn).toBeDefined();
+
+    await selectAllBtn.trigger("click");
+    const checks = wrapper.findAll("input.lib-item-check");
+    expect(checks.every((c) => c.element.checked)).toBe(true);
+
+    const deselectBtn = findDeselectAllBtn(wrapper);
+    expect(deselectBtn).toBeDefined();
+    await deselectBtn.trigger("click");
+    const checksAfter = wrapper.findAll("input.lib-item-check");
+    expect(checksAfter.every((c) => c.element.checked)).toBe(false);
+  });
+
+  it("loading more new items after 全选 does not auto-select the newly appended items", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a"), item("b")], total: 4 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    const selectAllBtn = findSelectAllBtn(wrapper);
+    await selectAllBtn.trigger("click");
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("c"), item("d")], total: 4 });
+    const moreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    await moreBtn.trigger("click");
+    await flushPromises();
+
+    const checks = wrapper.findAll("input.lib-item-check");
+    expect(checks).toHaveLength(4);
+    expect(checks[0].element.checked).toBe(true);
+    expect(checks[1].element.checked).toBe(true);
+    expect(checks[2].element.checked).toBe(false);
+    expect(checks[3].element.checked).toBe(false);
+  });
 });
