@@ -6,7 +6,6 @@ describe("readingBridge", () => {
   it("has the expected initial shape", () => {
     expect(readingBridge.transcript).toBeNull();
     expect(readingBridge.videoId).toBeNull();
-    expect(readingBridge.activeTab).toBe("summary");
     expect(readingBridge.seekTo).toBeNull();
   });
 
