@@ -1,8 +1,7 @@
-import os
 import time
 import pytest
 import asyncio
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import patch, MagicMock
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -221,12 +220,21 @@ async def test_job_manager_background_tasks_execution(clean_env):
         assert task_executed is True
 
 
-def test_app_includes_agent_router(clean_env):
-    from web.app import app
-    client = TestClient(app)
+def test_app_includes_agent_router(clean_env, tmp_path):
+    test_db = tmp_path / "test_library.db"
+    test_archive = tmp_path / "archives"
+    test_archive.mkdir(parents=True, exist_ok=True)
     
-    with patch("web.agent.job_manager.get_job", return_value=None):
-        response = client.get("/api/agent/jobs/invalid-id")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "未找到该任务"}
+    with patch("web.app.DB_PATH", test_db), \
+         patch("web.app.ARCHIVE_DIR", test_archive), \
+         patch("web.agent.DB_PATH", test_db), \
+         patch("web.agent.ARCHIVE_DIR", test_archive):
+         
+        from web.app import app
+        with TestClient(app) as client:
+            with patch("web.agent.job_manager.get_job", return_value=None):
+                response = client.get("/api/agent/jobs/invalid-id")
+                assert response.status_code == 404
+                assert response.json() == {"detail": "未找到该任务"}
+
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from starlette.concurrency import run_in_threadpool
+
 
 from platforms import resolve_content
 from web.analysis import AnalysisDependencies, AnalysisService
