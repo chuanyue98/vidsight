@@ -17,6 +17,7 @@ from core import (
     SubtitleLine,
     VideoSummaryError,
     archive_content,
+    archive_cover,
     download_video_and_audio,
     transcribe_audio,
     transcribe_local_file,
@@ -37,6 +38,7 @@ class AnalysisDependencies:
     summarize_locally: Callable[[ContentInfo, list[Any]], dict[str, Any]]
     save_analysis: Callable[[dict[str, Any]], None]
     update_archive: Callable[[str, dict[str, Any], Path], None]
+    update_analysis_pic: Callable[[str, str, Path], None]
 
 
 def _sync_request_from_config(config: AnalyzeRequest) -> "SyncRequest":
@@ -116,6 +118,9 @@ class AnalysisService:
                 transcript_extra={"blocks": content.blocks or []},
             )
             yield {"step": 4, "msg": "摘要生成完成"}
+
+            if info.pic and info.pic.startswith(("http://", "https://")):
+                background_tasks.add_task(self.cover_task, info.pic, content.source_url, entry_id, entry_id)
 
             if config.allow_archive:
                 background_tasks.add_task(
@@ -335,6 +340,14 @@ class AnalysisService:
             logger.exception("Background archiving failed")
         finally:
             self.cleanup_asr_temp_parent(existing_video_path)
+
+    def cover_task(self, cover_url: str, referer: str, external_id: str, entry_id: str) -> None:
+        try:
+            local = archive_cover(cover_url, external_id, referer=referer, archive_base_dir=self.archive_dir)
+            if local:
+                self.deps.update_analysis_pic(entry_id, local, self.db_path)
+        except Exception:
+            logger.exception("Background cover archiving failed")
 
     @staticmethod
     def cleanup_asr_temp_parent(existing_video_path: str | None) -> None:

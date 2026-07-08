@@ -334,6 +334,14 @@ def update_analysis_summary(id: str, summary: dict[str, Any], db_path: Path) -> 
         )
 
 
+def update_analysis_pic(id: str, pic: str, db_path: Path) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE analyses SET pic = ? WHERE id = ?",
+            (pic, id),
+        )
+
+
 def list_analyses(
     db_path: Path,
     q: str = "",

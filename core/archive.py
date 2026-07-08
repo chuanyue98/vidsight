@@ -20,6 +20,25 @@ from core.net import (
 from core.textproc import normalize_url
 
 
+def _safe_id(external_id: str) -> str:
+    """Sanitize an external id for use as a directory name (prevents path traversal)."""
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
+    return safe_id or "unknown"
+
+
+def _resolve_archive_base_dir(archive_base_dir: Path | None) -> Path:
+    """Resolve the archive base dir, falling back to the project's default data dir."""
+    if archive_base_dir is not None:
+        return archive_base_dir
+    # 默认使用项目根目录下的数据目录；URL 仍保持 /static/archives/...
+    project_root = Path(__file__).resolve().parent.parent
+    configured_dir = os.environ.get("VIDSIGHT_ARCHIVE_DIR")
+    archive_base_dir = Path(configured_dir).expanduser() if configured_dir else project_root / "data" / "archives"
+    if not archive_base_dir.is_absolute():
+        archive_base_dir = project_root / archive_base_dir
+    return archive_base_dir
+
+
 def archive_content(
     url: str,
     platform: str,
@@ -31,17 +50,8 @@ def archive_content(
     """Archive original content (video, danmaku, images)."""
     url = normalize_url(url)
     # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
-    if not safe_id:
-        safe_id = "unknown"
-
-    if archive_base_dir is None:
-        # 默认使用项目根目录下的数据目录；URL 仍保持 /static/archives/...
-        project_root = Path(__file__).resolve().parent.parent
-        configured_dir = os.environ.get("VIDSIGHT_ARCHIVE_DIR")
-        archive_base_dir = Path(configured_dir).expanduser() if configured_dir else project_root / "data" / "archives"
-        if not archive_base_dir.is_absolute():
-            archive_base_dir = project_root / archive_base_dir
+    safe_id = _safe_id(external_id)
+    archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
 
     archive_dir = archive_base_dir / safe_id
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -111,3 +121,45 @@ def archive_content(
                 results["image_map"][img_url] = local_path
 
     return results
+
+
+def archive_cover(
+    cover_url: str,
+    external_id: str,
+    referer: str | None = None,
+    archive_base_dir: Path | None = None,
+) -> str | None:
+    """Download the cover image into the archive dir; return its /static path or None.
+
+    Cover URLs from platforms like Xiaohongshu/Douyin are signed and expire
+    (~1 day); this makes the download unconditional (independent of
+    allow_archive) so covers survive after the signed URL 403s.
+    """
+    try:
+        parsed = urllib.parse.urlparse(cover_url)
+        # Only fetch over HTTP(S); a file:// URL would read a local file.
+        if parsed.scheme not in ("http", "https"):
+            print(f"Skipping unsafe cover URL: {cover_url}", file=sys.stderr)
+            return None
+
+        safe_id = _safe_id(external_id)
+        archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
+        archive_dir = archive_base_dir / safe_id
+        ext = Path(parsed.path).suffix or ".jpg"
+        cover_path = archive_dir / f"cover{ext}"
+        local_path = f"/static/archives/{safe_id}/cover{ext}"
+
+        if cover_path.exists():
+            return local_path
+
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        headers = {"User-Agent": USER_AGENT}
+        if referer:
+            headers["Referer"] = referer
+        req = urllib.request.Request(cover_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            cover_path.write_bytes(resp.read())
+        return local_path
+    except Exception as e:
+        print(f"Archiving cover {cover_url} failed: {e}", file=sys.stderr)
+        return None
