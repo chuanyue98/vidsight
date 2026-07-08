@@ -39,7 +39,7 @@ function openExport(format) {
 <template>
   <div class="vs-recent-card lib-card" style="cursor: pointer; position: relative;" @click="onCardClick">
     <div class="thumb">
-      <img v-if="imageUrl" class="lib-thumb-img" :src="imageUrl" alt="" loading="lazy" />
+      <img v-if="imageUrl" class="lib-thumb-img" :src="imageUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
       <div v-else class="lib-thumb-placeholder">{{ sourceLabel }}</div>
       <span class="pill">{{ pillLabel }}</span>
       <div v-if="batchMode" class="lib-checkbox-wrapper" style="position:absolute; top:8px; left:8px; z-index:10;">

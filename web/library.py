@@ -396,7 +396,7 @@ def list_analyses(
 _LIST_SELECT_COLS = (
     "id", "title", "owner", "description", "pic", "duration", "source_url",
     "embed_url", "source", "platform", "media_url", "images_json", "summary",
-    "content_type", "created_at",
+    "content_type", "created_at", "archive_json",
 )
 
 
@@ -435,16 +435,38 @@ def _date_range_filter(alias: str, date_range: str) -> str:
     return f"{alias}.created_at >= {expr}"
 
 
+def _cover_fallback(archive: dict[str, Any] | None) -> str | None:
+    """Pick a fallback cover image from archive_json when `pic` is empty.
+
+    Old records can have `pic`/`images_json` blank while the local archive
+    still holds images. Prefer an explicit `cover` field (written by newer
+    archivers), then fall back to the first entry of `images`.
+    """
+    if not archive:
+        return None
+    cover = archive.get("cover")
+    if cover:
+        return cover
+    images = archive.get("images")
+    if images:
+        return images[0]
+    return None
+
+
 def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
     summary_data = _loads_json(r["summary"], {})
     images_data = _loads_json(r["images_json"], [])
     platform = r["platform"] or infer_platform(r["source_url"], r["source"])
+    pic = r["pic"]
+    if not pic:
+        archive_data = _loads_json(r["archive_json"], None)
+        pic = _cover_fallback(archive_data)
     return {
         "id": r["id"],
         "title": r["title"],
         "owner": r["owner"],
         "description": r["description"],
-        "pic": r["pic"],
+        "pic": pic,
         "duration": r["duration"],
         "source_url": r["source_url"],
         "embed_url": r["embed_url"],

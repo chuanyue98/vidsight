@@ -181,6 +181,82 @@ async def test_library_items_include_display_metadata(client):
 
 
 @pytest.mark.anyio
+async def test_library_item_falls_back_to_archive_images_when_pic_missing(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, source, plain_text, summary, archive_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "legacy-archive-images",
+            "Legacy Archive Test",
+            "Tester",
+            "bilibili",
+            "Content",
+            json.dumps({"keywords": []}),
+            json.dumps({"images": ["/static/archives/x/image_0.jpg"]}),
+        ))
+
+    response = await client.get("/api/analyses")
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["pic"] == "/static/archives/x/image_0.jpg"
+
+
+@pytest.mark.anyio
+async def test_library_item_falls_back_to_archive_cover_before_images(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, source, plain_text, summary, archive_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "legacy-archive-cover",
+            "Legacy Cover Test",
+            "Tester",
+            "bilibili",
+            "Content",
+            json.dumps({"keywords": []}),
+            json.dumps({
+                "cover": "/static/archives/y/cover.jpg",
+                "images": ["/static/archives/y/image_0.jpg"],
+            }),
+        ))
+
+    response = await client.get("/api/analyses")
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["pic"] == "/static/archives/y/cover.jpg"
+
+
+@pytest.mark.anyio
+async def test_library_item_keeps_existing_pic_over_archive_fallback(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (
+                id, title, owner, source, plain_text, summary, pic, archive_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "has-pic-already",
+            "Has Pic Test",
+            "Tester",
+            "bilibili",
+            "Content",
+            json.dumps({"keywords": []}),
+            "http://example.com/existing-pic.jpg",
+            json.dumps({"images": ["/static/archives/z/image_0.jpg"]}),
+        ))
+
+    response = await client.get("/api/analyses")
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["pic"] == "http://example.com/existing-pic.jpg"
+
+
+@pytest.mark.anyio
 async def test_ask_question(client):
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""
