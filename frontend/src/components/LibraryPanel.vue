@@ -13,18 +13,52 @@ const dateRange = ref("");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
 
+const total = ref(0);
+const offset = ref(0);
+const loading = ref(false);
+const loadingMore = ref(false);
+const PAGE_SIZE = 60;
+
 async function load() {
+  loading.value = true;
   try {
     const data = await listAnalyses({
       q: query.value,
       source: platform.value,
       date_range: dateRange.value,
-      limit: 100,
+      limit: PAGE_SIZE,
+      offset: 0,
     });
     items.value = data.items || [];
+    total.value = data.total || 0;
+    offset.value = items.value.length;
   } catch (e) {
     reportError("Load library full failed:", e);
     notify("无法加载内容库", "error");
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value || items.value.length >= total.value) return;
+  loadingMore.value = true;
+  try {
+    const data = await listAnalyses({
+      q: query.value,
+      source: platform.value,
+      date_range: dateRange.value,
+      limit: PAGE_SIZE,
+      offset: offset.value,
+    });
+    items.value = [...items.value, ...(data.items || [])];
+    total.value = data.total || total.value;
+    offset.value = items.value.length;
+  } catch (e) {
+    reportError("Load more failed:", e);
+    notify("加载更多失败", "error");
+  } finally {
+    loadingMore.value = false;
   }
 }
 
@@ -114,7 +148,8 @@ async function clearAll() {
 
   <div class="lib-filters">
     <div class="lib-search-wrapper">
-      <span class="material-symbols-outlined lib-search-icon">search</span>
+      <span v-if="loading" class="vs-spin lib-search-icon" style="width: 14px; height: 14px; border-width: 2px;"></span>
+      <span v-else class="material-symbols-outlined lib-search-icon">search</span>
       <input
         v-model="query"
         type="text"
@@ -142,16 +177,22 @@ async function clearAll() {
     </select>
   </div>
 
-  <div v-if="items.length > 0" class="vs-recent-grid" style="flex: 1; overflow-y: auto; padding-bottom: 20px;">
-    <LibraryCard
-      v-for="it in items"
-      :key="it.id"
-      :item="it"
-      :batch-mode="batchMode"
-      :selected="selectedIds.has(it.id)"
-      @open="openDetail(it.id)"
-      @toggle-select="toggleSelect(it.id)"
-    />
+  <div v-if="items.length > 0" style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;">
+    <div class="vs-recent-grid">
+      <LibraryCard
+        v-for="it in items"
+        :key="it.id"
+        :item="it"
+        :batch-mode="batchMode"
+        :selected="selectedIds.has(it.id)"
+        @open="openDetail(it.id)"
+        @toggle-select="toggleSelect(it.id)"
+      />
+    </div>
+    <button v-if="items.length < total" class="vs-btn" style="align-self: center;" :disabled="loadingMore" @click="loadMore">
+      <span v-if="loadingMore" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
+      {{ loadingMore ? '加载中...' : `加载更多（已显示 ${items.length} / ${total}）` }}
+    </button>
   </div>
   <div v-else style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
     <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">inventory_2</span>
