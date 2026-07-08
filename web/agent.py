@@ -19,7 +19,7 @@ from web.summarization import summarize_locally, summarize_with_llm
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/agent")
+router = APIRouter(prefix="/api/agent", tags=["Agent API"])
 
 def build_analysis_service() -> AnalysisService:
     from web.app import build_analysis_service as app_build_service
@@ -166,7 +166,12 @@ async def verify_agent_token(authorization: Optional[str] = Header(None)) -> Non
             detail="Token 校验失败，鉴权无效"
         )
 
-@router.post("/analyze", status_code=202)
+@router.post(
+    "/analyze",
+    status_code=202,
+    summary="提交 URL 分析任务",
+    description="提交一个音视频或网页链接进行后台转写与总结分析。任务完成后，可使用返回的 record_id 获取最终结果。"
+)
 async def analyze_url_endpoint(
     request: AnalyzeRequest,
     _ = Depends(verify_agent_token)
@@ -174,7 +179,11 @@ async def analyze_url_endpoint(
     job_id = job_manager.submit_job(request)
     return {"job_id": job_id}
 
-@router.get("/jobs/{job_id}")
+@router.get(
+    "/jobs/{job_id}",
+    summary="获取分析任务状态与耗时",
+    description="轮询获取提交后台任务的当前执行状态、进度日志、最终记录 ID 或失败错误信息，同时包含创建时间与执行耗时。"
+)
 async def get_job_status_endpoint(
     job_id: str,
     _ = Depends(verify_agent_token)
@@ -183,9 +192,18 @@ async def get_job_status_endpoint(
     if not job:
         raise HTTPException(status_code=404, detail="未找到该任务")
     
+    completed_at = job.get("completed_at")
+    created_at = job.get("created_at")
+    if completed_at:
+        elapsed = completed_at - created_at
+    else:
+        elapsed = time.time() - created_at
+
     res = {
         "status": job["status"],
         "message": job["message"],
+        "created_at": created_at,
+        "elapsed_seconds": round(elapsed, 1),
     }
     if job["status"] == "done":
         res["record_id"] = job["record_id"]
