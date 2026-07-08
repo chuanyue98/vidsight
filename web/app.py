@@ -71,6 +71,7 @@ from web.summarization import (
     rewrite_summary,
     proofread_subtitles,
 )
+from web.agent import router as agent_router
 
 
 logging.basicConfig(
@@ -501,5 +502,6 @@ async def export_text(id: str):
     return _export_response(content, data["video"].get("title"), "txt", "text/plain")
 
 
+app.include_router(agent_router)
 app.mount("/static/archives", StaticFiles(directory=ARCHIVE_DIR, check_dir=False), name="archives")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

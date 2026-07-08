@@ -219,3 +219,14 @@ async def test_job_manager_background_tasks_execution(clean_env):
         # Give asyncio loop a tick to execute background tasks
         await asyncio.sleep(0.01)
         assert task_executed is True
+
+
+def test_app_includes_agent_router(clean_env):
+    from web.app import app
+    client = TestClient(app)
+    
+    with patch("web.agent.job_manager.get_job", return_value=None):
+        response = client.get("/api/agent/jobs/invalid-id")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "未找到该任务"}
+
