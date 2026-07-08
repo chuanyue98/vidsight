@@ -1,12 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
 import App from "../App.vue";
 import { readingBridge } from "../lib/readingBridge.js";
+import { libraryBridge } from "../lib/libraryBridge.js";
+import { processingBridge } from "../lib/processingBridge.js";
 import { router } from "../router.js";
 
 vi.mock("../lib/ui.js", () => ({
   notify: vi.fn(),
   confirmDialog: vi.fn(() => Promise.resolve(true)),
+  copyToClipboard: vi.fn(),
 }));
 vi.mock("../lib/api.js", () => ({
   proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
@@ -16,119 +19,199 @@ vi.mock("../lib/api.js", () => ({
   createAnalyzePayload: vi.fn((url) => ({ url })),
   fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
   uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
+  getAnalysisDetail: vi.fn(),
+  syncAnalysis: vi.fn(),
+  getAnalysisConfig: vi.fn(() => ({})),
+  rewriteSummary: vi.fn(),
+  askQuestion: vi.fn(),
 }));
 
-import { flushPromises } from "@vue/test-utils";
 import LibraryPanel from "../components/LibraryPanel.vue";
 import ProcessingPanel from "../components/ProcessingPanel.vue";
-import { libraryBridge } from "../lib/libraryBridge.js";
+import HomeScreen from "../components/HomeScreen.vue";
+import WorkbenchPanel from "../components/WorkbenchPanel.vue";
+import RewriteModal from "../components/RewriteModal.vue";
 import { confirmDialog } from "../lib/ui.js";
-import { proofreadSubtitles, listAnalyses, createAnalyzePayload, fetchAnalysisStream } from "../lib/api.js";
+import { proofreadSubtitles, listAnalyses, createAnalyzePayload, fetchAnalysisStream, getAnalysisDetail } from "../lib/api.js";
 
-describe("App.vue ReadingPanel bridge", () => {
+const DETAIL_FIXTURE = {
+  video: { id: "vid-1", title: "示例标题", owner: "up主", platform: "bilibili", duration: 10 },
+  summary: { overview: "摘要", chapter_outline: [], key_points: [], keywords: [], action_items: [] },
+  transcript: { lines: [{ start: 0, text: "a" }, { start: 5, text: "b" }] },
+  archive: null,
+};
+
+let mounted = [];
+function mountApp() {
+  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router] } });
+  mounted.push(wrapper);
+  return wrapper;
+}
+
+describe("App.vue", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     readingBridge.transcript = null;
     readingBridge.videoId = null;
+    getAnalysisDetail.mockResolvedValue(DETAIL_FIXTURE);
+    Element.prototype.scrollIntoView = vi.fn();
   });
 
-  it("can mount with the router", () => {
-    const wrapper = mount(App, {
-      global: {
-        plugins: [router]
-      }
-    });
+  afterEach(async () => {
+    mounted.forEach((w) => w.unmount());
+    mounted = [];
+    await router.push("/").catch(() => {});
+  });
+
+  it("mounts with the router and shows the home screen by default", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
     expect(wrapper.vm.$route).toBeDefined();
-    wrapper.unmount();
+    expect(wrapper.find("#screen-home").isVisible()).toBe(true);
+    expect(wrapper.find("#screen-home").findComponent(HomeScreen).exists()).toBe(true);
   });
 
-  it("updatePlaybackTime delegates to the mounted ReadingPanel and affects its rendered output", async () => {
-    // A no-op stub exposed method would pass a "doesn't throw" check but
-    // could never make this assertion pass — this proves the call actually
-    // reached ReadingPanel's internal state and re-rendered the DOM.
-    readingBridge.transcript = { lines: [{ start: 0, text: "a" }, { start: 5, text: "b" }] };
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [router]
-      }
-    });
+  it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
+    const wrapper = mountApp();
+    expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
+    libraryBridge.refreshTick++;
+    await flushPromises();
+    expect(listAnalyses).toHaveBeenCalled();
+  });
+
+  it("mounts ProcessingPanel inside #screen-processing", () => {
+    const wrapper = mountApp();
+    expect(wrapper.find("#screen-processing").findComponent(ProcessingPanel).exists()).toBe(true);
+  });
+
+  it("mounts WorkbenchPanel inside #screen-workbench", () => {
+    const wrapper = mountApp();
+    expect(wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).exists()).toBe(true);
+  });
+
+  it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
+    const wrapper = mountApp();
+    wrapper.vm.startParse("https://example.com/video");
+    await flushPromises();
+    expect(createAnalyzePayload).toHaveBeenCalledWith("https://example.com/video");
+    expect(fetchAnalysisStream).toHaveBeenCalled();
+  });
+
+  it("viewDetail fetches the record, stores it, and switches to the workbench screen", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+
+    expect(getAnalysisDetail).toHaveBeenCalledWith("vid-1");
+    expect(wrapper.vm.currentVideoId).toBe("vid-1");
+    expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
+    expect(wrapper.get("#wb-title").text()).toBe("示例标题");
+  });
+
+  it("HomeScreen's open event delegates to viewDetail", async () => {
+    const wrapper = mountApp();
+    wrapper.find("#screen-home").findComponent(HomeScreen).vm.$emit("open", "vid-1");
+    await flushPromises();
+    expect(getAnalysisDetail).toHaveBeenCalledWith("vid-1");
+  });
+
+  it("updatePlaybackTime delegates through WorkbenchPanel to the nested ReadingPanel, not a no-op stub", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+    await wrapper.find('[data-tab="reading"]').trigger("click");
 
     wrapper.vm.updatePlaybackTime(5);
     await wrapper.vm.$nextTick();
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
-
-    wrapper.unmount();
   });
 
-  it("requestProofread delegates to the mounted ReadingPanel's confirm/API flow, not a no-op stub", async () => {
-    readingBridge.videoId = "vid-1";
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [router]
-      }
-    });
+  it("requestProofread delegates through WorkbenchPanel to the nested ReadingPanel's confirm/API flow", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
 
     const promise = wrapper.vm.requestProofread();
-    expect(wrapper.vm.isProofreading).toBe(false); // still awaiting confirmDialog
+    expect(wrapper.vm.isProofreading).toBe(false);
     await promise;
 
-    // A no-op stub could never call these — proves the call reached
-    // ReadingPanel's actual requestProofread() implementation.
     expect(confirmDialog).toHaveBeenCalledTimes(1);
     expect(proofreadSubtitles).toHaveBeenCalledWith("vid-1");
-    expect(wrapper.vm.isProofreading).toBe(false); // reset after completion
-
-    wrapper.unmount();
   });
 
-  it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [router]
-      }
-    });
-    const panel = wrapper.findComponent(LibraryPanel);
-    expect(panel.exists()).toBe(true);
-    expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
+  it("processingBridge.onStart switches to the processing screen", async () => {
+    const wrapper = mountApp();
+    processingBridge.onStart();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find("#screen-processing").isVisible()).toBe(true);
+  });
 
-    // 桥接真的通：拨 refreshTick 触发面板拉数据
-    libraryBridge.refreshTick++;
+  it("processingBridge.onComplete stores the data and switches to the workbench screen", async () => {
+    const wrapper = mountApp();
+    processingBridge.onComplete({ video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
     await flushPromises();
-    expect(listAnalyses).toHaveBeenCalled();
-
-    wrapper.unmount();
+    expect(wrapper.vm.currentVideoId).toBe("vid-2");
+    expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
+    expect(wrapper.get("#wb-title").text()).toBe("解析完成的标题");
   });
 
-  it("mounts ProcessingPanel inside #screen-processing", () => {
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [router]
-      }
-    });
-    expect(wrapper.find("#screen-processing").findComponent(ProcessingPanel).exists()).toBe(true);
-    wrapper.unmount();
+  it("processingBridge.onExit switches back to the home screen", async () => {
+    const wrapper = mountApp();
+    processingBridge.onStart();
+    processingBridge.onExit();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find("#screen-home").isVisible()).toBe(true);
   });
 
-  it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
-    const wrapper = mount(App, {
-      attachTo: document.body,
-      global: {
-        plugins: [router]
-      }
-    });
-
-    wrapper.vm.startParse("https://example.com/video");
+  it("opening rewrite from WorkbenchPanel shows RewriteModal, and success closes it and refetches the record", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
     await flushPromises();
 
-    // A no-op stub could never reach these — proves the call reached
-    // ProcessingPanel's real startParse/runPipeline implementation.
-    expect(createAnalyzePayload).toHaveBeenCalledWith("https://example.com/video");
-    expect(fetchAnalysisStream).toHaveBeenCalled();
+    wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).vm.$emit("open-rewrite");
+    await flushPromises();
+    expect(wrapper.find("#rewrite-modal").exists()).toBe(true);
 
-    wrapper.unmount();
+    getAnalysisDetail.mockResolvedValueOnce({ ...DETAIL_FIXTURE, video: { ...DETAIL_FIXTURE.video, title: "改写后的标题" } });
+    wrapper.findComponent(RewriteModal).vm.$emit("success");
+    await flushPromises();
+
+    expect(wrapper.find("#rewrite-modal").exists()).toBe(false);
+    expect(wrapper.get("#wb-title").text()).toBe("改写后的标题");
+  });
+
+  it("the refresh event from WorkbenchPanel (proofread done) re-fetches the current record", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+
+    getAnalysisDetail.mockResolvedValueOnce({ ...DETAIL_FIXTURE, video: { ...DETAIL_FIXTURE.video, title: "校对后的标题" } });
+    wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).vm.$emit("refresh");
+    await flushPromises();
+
+    expect(wrapper.get("#wb-title").text()).toBe("校对后的标题");
+  });
+
+  it("open-chat from WorkbenchPanel opens the ChatDrawer", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+
+    wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).vm.$emit("open-chat");
+    await flushPromises();
+    expect(wrapper.get("#chat-drawer").attributes("style")).toContain("display: flex");
+  });
+
+  it("postMessage youtube progress events update the workbench's playback time", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+    await wrapper.find('[data-tab="reading"]').trigger("click");
+
+    window.dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ event: "infoDelivery", info: { currentTime: 5 } }),
+    }));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
   });
 });
