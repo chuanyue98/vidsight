@@ -61,8 +61,16 @@ def test_sync_to_obsidian_forbidden_path():
     with pytest.raises(ValueError, match="主目录"):
         sync_to_obsidian(data, "/etc")
     # Sensitive hidden directory under home
-    with pytest.raises(ValueError, match="仓库路径"):
+    with pytest.raises(ValueError, match="配置目录"):
         sync_to_obsidian(data, str(Path.home() / ".ssh"))
+    # Direct writes to /mnt or drive roots
+    with pytest.raises(ValueError, match="驱动器根目录"):
+        sync_to_obsidian(data, "/mnt")
+    with pytest.raises(ValueError, match="驱动器根目录"):
+        sync_to_obsidian(data, "/mnt/e")
+    # Sensitive hidden directory under /mnt
+    with pytest.raises(ValueError, match="配置目录"):
+        sync_to_obsidian(data, "/mnt/e/.ssh/vault")
 
 
 def test_sync_to_obsidian_wsl_path():
@@ -76,8 +84,13 @@ def test_sync_to_obsidian_wsl_path():
     }
     with patch.object(Path, "exists", return_value=True), \
          patch("builtins.open", MagicMock()):
-        result = sync_to_obsidian(data, r"E:\me\inbox")
-        assert result.startswith("/mnt/e/me/inbox")
+        # Windows backslash
+        result_backslash = sync_to_obsidian(data, r"E:\me\inbox")
+        assert result_backslash.startswith("/mnt/e/me/inbox")
+        
+        # Windows forward slash
+        result_forwardslash = sync_to_obsidian(data, "E:/me/inbox")
+        assert result_forwardslash.startswith("/mnt/e/me/inbox")
 
 
 @patch("urllib.request.urlopen")
