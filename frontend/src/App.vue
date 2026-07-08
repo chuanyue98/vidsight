@@ -111,9 +111,15 @@ function onMessage(event) {
   } catch (e) {}
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener("message", onMessage);
 
+  // 必须等初始导航完成再读路由：带 #/library 等 hash 直接打开时，此刻
+  // currentRoute 还是 START_LOCATION（name=undefined），兜底 showScreen("home")
+  // 的 push 会与未完成的初始导航互相触发 afterEach，形成导航死循环。
+  await router.isReady();
+  // 等待期间 afterEach 或 processingBridge 可能已经同步过屏幕，别覆盖它
+  if (activeScreen.value !== null) return;
   const currentRoute = router.currentRoute.value;
   if (currentRoute && currentRoute.name === "workbench" && currentRoute.params.id) {
     viewDetail(currentRoute.params.id);
