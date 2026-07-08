@@ -1,23 +1,31 @@
-# Vidsight Skill for Claude Code
+---
+name: vidsight
+description: Transcribe, summarize, search, and ask questions about videos and articles (Bilibili, YouTube, Douyin, Xiaohongshu, Zhihu, WeChat, X/Twitter) through a locally running Vidsight instance. Use when asked to summarize a video or article URL, extract subtitles, search the Vidsight content library, or answer questions about previously analyzed content.
+---
 
-This skill enables Claude to transcribe, analyze, and summarize videos (Bilibili, YouTube, Douyin) or articles using the Vidsight task-based Agent API.
+# Vidsight Skill
+
+This skill lets an AI agent drive a local [Vidsight](https://github.com/chuanyue98/vidsight) instance through its task-based Agent API: submit a URL for transcription and summarization, then search, export, or ask questions about the resulting records.
 
 ---
 
 ## Configuration
 
-To interact with the Vidsight API, Claude expects the following environment variables to be set in your terminal environment:
+The following environment variables are expected in the terminal environment:
 
-- `VIDSIGHT_BASE_URL`: The base URL where your Vidsight instance is running (e.g., `http://localhost:3000` or `http://192.168.1.100:3000`).
-- `VIDSIGHT_AGENT_TOKEN`: (Optional) The bearer authentication token matching the server's `VIDSIGHT_AGENT_TOKEN` environment variable.
+- `VIDSIGHT_BASE_URL`: Base URL of the running Vidsight instance. Defaults to `http://127.0.0.1:8000` when the server is started with `./serve`; a LAN deployment looks like `http://192.168.1.100:8000`.
+- `VIDSIGHT_AGENT_TOKEN`: (Optional) Bearer token matching the server's `VIDSIGHT_AGENT_TOKEN` environment variable. If the server does not set one, no authentication is required and the header can be omitted.
+
+If `VIDSIGHT_BASE_URL` is unset, try `http://127.0.0.1:8000`. If the server is unreachable, tell the user to start it with `./serve` from the Vidsight repository.
 
 ---
 
-## Usage Workflow
+## Workflow 1: Analyze a URL (Submit → Poll → Fetch)
 
-When asked to analyze or summarize a video or article URL:
+When asked to analyze, transcribe, or summarize a video or article URL:
 
 ### 1. Submit the Analysis Request
+
 Post a JSON payload to `POST /api/agent/analyze`.
 
 ```bash
@@ -37,8 +45,21 @@ curl -X POST "$VIDSIGHT_BASE_URL/api/agent/analyze" \
 }
 ```
 
+Useful optional fields on the request body:
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `use_llm` | `true` | `false` skips server-side summarization; see Summarization Modes below |
+| `custom_prompt` | `""` | Extra instructions merged into the summarization prompt |
+| `asr_model` | server default | Faster-Whisper model size for local transcription (e.g. `small`, `medium`) |
+| `asr_language` | server default | Transcription language hint |
+| `key_point_count` | `0` | Fixed number of key points; `0` lets the model pick 5–10 |
+| `allow_archive` | `false` | Also archive the original media/images locally |
+| `sync_on_complete` | `false` | Push the finished note to Notion/Obsidian/Feishu (requires the matching credential fields) |
+
 ### 2. Poll for Completion
-Poll `GET /api/agent/jobs/{job_id}` until the status is `"done"` or `"error"`. Wait **5–10 seconds** between polling attempts.
+
+Poll `GET /api/agent/jobs/{job_id}` until the status is `"done"` or `"error"`. Wait **5–10 seconds** between polling attempts. Transcription of long videos can take minutes; the server enforces a 30-minute cap per job.
 
 ```bash
 curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
@@ -55,33 +76,68 @@ curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
 ```
 
 ### 3. Retrieve Results
-Fetch the finalized structured summary or transcripts:
 
-- **Option A: Export Markdown (Recommended for knowledge base ingestion)**
+Fetch the finalized summary or transcript using the returned `record_id`:
+
+- **Option A: Export Markdown (recommended for knowledge-base ingestion)**
   ```bash
-  curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
-    "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/markdown"
+  curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/markdown"
   ```
-- **Option B: Retrieve raw transcript text**
+- **Option B: Raw transcript text**
   ```bash
-  curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
-    "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/text"
+  curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/text"
   ```
-- **Option C: Fetch structured JSON (includes metadata, highlights, chapters)**
+- **Option C: Structured JSON (metadata, summary, highlights, chapters, transcript)**
   ```bash
-  curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
-    "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz"
+  curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz"
   ```
+
+### Summarization Modes
+
+- **Vidsight-driven (`use_llm: true`)**: The server generates the structured summary with its configured LLM. Hands-off; requires an LLM API key configured on the server (or passed as `api_key`).
+- **Agent-driven (`use_llm: false`)**: The server only transcribes (local Whisper ASR) and stores the record. The agent then fetches the raw text/markdown and performs its own analysis in context. Recommended for highly customized summaries, and works without any server-side LLM key.
 
 ---
 
-## Summarization Modes
+## Workflow 2: Search the Content Library
 
-- **Vidsight-Driven Summarization (`use_llm: true`)**: Uses Vidsight's configured LLM API key and prompts to generate structured summaries. Useful for hands-off summaries.
-- **Agent-Driven Summarization (`use_llm: false`)**: Simply transcribes the media via local Whisper ASR and saves metadata. The agent (Claude) then downloads the raw text/markdown and performs custom analysis/summarization in its own context. Recommended for highly customized summaries.
+When asked what is already in the library, or to find previously analyzed content:
+
+```bash
+curl -s "$VIDSIGHT_BASE_URL/api/analyses?q=机器学习&limit=10"
+```
+
+Query parameters: `q` (full-text search, FTS5 relevance-ranked), `source` (platform filter), `date_range`, `limit` (default 24), `offset`. All optional; omit `q` to list recent records. Each item includes the record `id` usable with the endpoints above.
+
+---
+
+## Workflow 3: Ask Questions About a Record
+
+When asked a question about a specific analyzed video/article, answer it from the record's transcript via built-in QA:
+
+```bash
+curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/ask" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "作者对开源模型的核心观点是什么？"}'
+```
+
+Returns `{"answer": "..."}`. Requires an LLM key on the server (or `api_key` in the body). Optional `history` field carries prior Q&A turns as `[{"role": "user", "content": "..."}, ...]`.
+
+Alternatively, fetch the transcript with `export/text` and answer in your own context — preferable when the question spans multiple records.
+
+---
+
+## Workflow 4: Export Subtitles
+
+For subtitle files of a transcribed video:
+
+```bash
+curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/srt"   # SRT
+curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/vtt"   # WebVTT
+```
 
 ---
 
 ## Detailed Specifications
 
-For complete API options, error codes, and bulk concurrency behavior, refer to the [Vidsight Agent API Specification](file:///home/cy/github/chuanyue98/vidsight/docs/agent-api.md).
+For complete API options, error codes, and concurrency behavior, refer to the [Vidsight Agent API Specification](https://github.com/chuanyue98/vidsight/blob/main/docs/agent-api.md).
