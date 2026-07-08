@@ -350,3 +350,36 @@ async def test_proofread_subtitles_api(client):
     assert get_resp.status_code == 200
     assert get_resp.json()["transcript"]["plain_text"] == "Hello, clean text."
 
+
+@pytest.mark.anyio
+async def test_analyze_local_passes_summary_params(client):
+    captured = {}
+
+    def fake_build_service():
+        service = MagicMock()
+
+        async def fake_analyze_local_file(**kwargs):
+            captured.update(kwargs)
+            yield {"done": True, "payload": {"video": {"id": "local-1"}}}
+
+        service.analyze_local_file = fake_analyze_local_file
+        return service
+
+    with patch("web.app.build_analysis_service", side_effect=fake_build_service):
+        response = await client.post(
+            "/api/analyze/local",
+            files={"file": ("a.mp3", b"fake-audio", "audio/mpeg")},
+            data={
+                "custom_prompt": "突出结论",
+                "key_point_count": "6",
+                "show_emoji": "true",
+            },
+        )
+        assert response.status_code == 200
+        await response.aread()
+
+    config = captured["config"]
+    assert config.custom_prompt == "突出结论"
+    assert config.key_point_count == 6
+    assert config.show_emoji is True
+
