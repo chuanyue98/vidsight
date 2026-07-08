@@ -1,0 +1,88 @@
+<script setup>
+import { ref, computed } from "vue";
+import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
+
+const props = defineProps({
+  items: { type: Array, default: () => [] },
+  total: { type: Number, default: 0 },
+});
+const emit = defineEmits(["parse", "upload", "open"]);
+
+const url = ref("");
+const urlFocused = ref(false);
+const dropHover = ref(false);
+const fileInputRef = ref(null);
+
+const SOURCE_CHIPS = [
+  { label: "B站", url: "https://www.bilibili.com/video/BV1xK4y1A7Wz" },
+  { label: "YouTube", url: "https://youtu.be/8x3aT4xfH0w" },
+  { label: "抖音", url: "https://www.tiktok.com/@vidsight/video/12345" },
+  { label: "小红书", url: "https://www.xiaohongshu.com/explore/12345" },
+];
+
+const recentItems = computed(() => props.items.slice(0, 3));
+
+function onParseClick() {
+  emit("parse", url.value.trim());
+}
+
+function onUrlKeydown(e) {
+  if (e.key === "Enter") emit("parse", url.value.trim());
+}
+
+function onDrop(e) {
+  dropHover.value = false;
+  if (e.dataTransfer.files.length) emit("upload", e.dataTransfer.files[0]);
+}
+
+function onFileChange() {
+  if (fileInputRef.value.files.length) emit("upload", fileInputRef.value.files[0]);
+}
+</script>
+
+<template>
+  <div class="inner">
+      <span class="vs-eyebrow">新建解析</span>
+      <h1>把任意视频，<br />变成可检索的知识。</h1>
+      <p class="lead">粘贴 B站 / YouTube / 抖音 / 小红书 链接，或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。</p>
+
+      <div class="vs-url-lg" id="home-url-box" :class="{ focus: urlFocused }">
+          <span class="pfx" id="home-url-pfx">▸</span>
+          <input id="home-url-input" v-model="url" type="text" placeholder="https://www.bilibili.com/video/…" spellcheck="false" @focus="urlFocused = true" @blur="urlFocused = false" @keydown="onUrlKeydown" />
+          <button class="vs-btn primary lg" id="btn-home-parse" @click="onParseClick">
+              解析
+              <span class="material-symbols-outlined mi-sm" style="margin-left: 4px;">arrow_forward</span>
+          </button>
+      </div>
+
+      <div class="vs-srcrow">
+          <span class="vs-eyebrow" style="font-size: 9.5px;">来源</span>
+          <button v-for="chip in SOURCE_CHIPS" :key="chip.label" class="vs-srcchip" @click="url = chip.url">{{ chip.label }}</button>
+      </div>
+
+      <div class="vs-drop" id="home-drop-zone" :class="{ hover: dropHover }" @click="fileInputRef?.click()" @dragover.prevent="dropHover = true" @dragleave="dropHover = false" @drop.prevent="onDrop">
+          <span class="material-symbols-outlined mi-md" style="color: var(--fg-muted);">upload</span>
+          <span id="drop-text">拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3</span>
+          <input type="file" id="local-file-input" class="hidden" accept="video/*,audio/*" ref="fileInputRef" @change="onFileChange" />
+      </div>
+
+      <div class="vs-recent">
+          <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="vs-eyebrow">最近解析</span>
+              <span class="vs-mono" id="recent-count-label" style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;">共 {{ total }} 条</span>
+          </div>
+          <div class="grid" id="recent-grid">
+              <div v-if="items.length === 0" style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;">暂无历史记录</div>
+              <button v-for="item in recentItems" :key="item.id" class="vs-recent-card" @click="emit('open', item.id)">
+                  <div class="thumb">
+                      <img v-if="firstImage(item)" :src="firstImage(item)" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
+                      <div v-else style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">{{ platformLabel(item) }}</div>
+                      <span class="pill">{{ isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration) }}</span>
+                  </div>
+                  <div class="rt">{{ displayTitle(item) }}</div>
+                  <div class="rm">{{ formatDate(item.created_at) }} · {{ platformLabel(item) }}</div>
+              </button>
+          </div>
+      </div>
+  </div>
+</template>

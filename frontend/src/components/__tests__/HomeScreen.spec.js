@@ -1,0 +1,70 @@
+import { describe, it, expect } from "vitest";
+import { mount } from "@vue/test-utils";
+import HomeScreen from "../HomeScreen.vue";
+
+const ITEM = {
+  id: "v1",
+  title: "示例视频",
+  platform: "bilibili",
+  owner: "up主",
+  duration: 125,
+  created_at: "2026-01-01T00:00:00Z",
+  images: [],
+};
+
+describe("HomeScreen", () => {
+  it("shows the empty message when items is empty", () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    expect(wrapper.text()).toContain("暂无历史记录");
+  });
+
+  it("renders up to 3 recent cards and the total count label (not the loaded-batch length)", () => {
+    const items = [ITEM, { ...ITEM, id: "v2" }, { ...ITEM, id: "v3" }, { ...ITEM, id: "v4" }];
+    const wrapper = mount(HomeScreen, { props: { items, total: 42 } });
+    expect(wrapper.findAll(".vs-recent-card")).toHaveLength(3);
+    expect(wrapper.get("#recent-count-label").text()).toBe("共 42 条");
+  });
+
+  it("clicking a recent card emits open with the item id", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [ITEM], total: 1 } });
+    await wrapper.get(".vs-recent-card").trigger("click");
+    expect(wrapper.emitted("open")).toEqual([["v1"]]);
+  });
+
+  it("clicking a source chip fills the url input", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    await wrapper.get(".vs-srcchip").trigger("click");
+    expect(wrapper.get("#home-url-input").element.value).toBe("https://www.bilibili.com/video/BV1xK4y1A7Wz");
+  });
+
+  it("pressing Enter in the url input emits parse with the trimmed value", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const input = wrapper.get("#home-url-input");
+    await input.setValue("  https://example.com/x  ");
+    await input.trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("parse")).toEqual([["https://example.com/x"]]);
+  });
+
+  it("clicking the parse button emits parse", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    await wrapper.get("#home-url-input").setValue("https://example.com/y");
+    await wrapper.get("#btn-home-parse").trigger("click");
+    expect(wrapper.emitted("parse")).toEqual([["https://example.com/y"]]);
+  });
+
+  it("dropping a file emits upload with the file", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const file = new File(["x"], "clip.mp4");
+    await wrapper.get("#home-drop-zone").trigger("drop", { dataTransfer: { files: [file] } });
+    expect(wrapper.emitted("upload")).toEqual([[file]]);
+  });
+
+  it("selecting a file via the hidden input emits upload with the file", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const file = new File(["x"], "clip.mp4");
+    const input = wrapper.get("#local-file-input").element;
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await wrapper.get("#local-file-input").trigger("change");
+    expect(wrapper.emitted("upload")).toEqual([[file]]);
+  });
+});
