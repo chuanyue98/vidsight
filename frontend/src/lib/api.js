@@ -22,14 +22,22 @@ const DEFAULT_CONFIG = {
 };
 
 const stored = (key, fallback) => localStorage.getItem(key) ?? fallback;
+const storedNonEmpty = (key, fallback) => {
+  const v = localStorage.getItem(key);
+  return v === null || v.trim() === "" ? fallback : v;
+};
+const storedFloat = (key, fallback) => {
+  const v = parseFloat(storedNonEmpty(key, String(fallback)));
+  return Number.isFinite(v) ? v : fallback;
+};
 
 export const getAnalysisConfig = () => ({
-  api_base: stored("api_base", DEFAULT_CONFIG.api_base),
+  api_base: storedNonEmpty("api_base", DEFAULT_CONFIG.api_base),
   api_key: stored("api_key", DEFAULT_CONFIG.api_key),
-  model: stored("model", DEFAULT_CONFIG.model),
-  temperature: parseFloat(stored("temperature", String(DEFAULT_CONFIG.temperature))),
-  asr_model: stored("asr_model", DEFAULT_CONFIG.asr_model),
-  asr_language: stored("asr_language", DEFAULT_CONFIG.asr_language),
+  model: storedNonEmpty("model", DEFAULT_CONFIG.model),
+  temperature: storedFloat("temperature", DEFAULT_CONFIG.temperature),
+  asr_model: storedNonEmpty("asr_model", DEFAULT_CONFIG.asr_model),
+  asr_language: storedNonEmpty("asr_language", DEFAULT_CONFIG.asr_language),
   zhihu_cookies: stored("zhihu_cookies", DEFAULT_CONFIG.zhihu_cookies),
   custom_prompt: stored("custom_prompt", DEFAULT_CONFIG.custom_prompt),
   key_point_count: parseInt(stored("key_point_count", String(DEFAULT_CONFIG.key_point_count)), 10) || 0,

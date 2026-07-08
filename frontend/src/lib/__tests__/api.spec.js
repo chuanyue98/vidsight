@@ -36,3 +36,24 @@ describe("getAnalysisConfig 总结参数", () => {
     expect(fd.get("show_emoji")).toBe("true");
   });
 });
+
+describe("getAnalysisConfig 空值回落", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("localStorage 中的空串视为未设置，回落默认值", () => {
+    localStorage.setItem("api_base", "");
+    localStorage.setItem("model", "");
+    localStorage.setItem("temperature", "");
+    const config = getAnalysisConfig();
+    expect(config.api_base).toBe("https://api.deepseek.com/v1");
+    expect(config.model).toBe("deepseek-chat");
+    expect(config.temperature).toBe(0.2);
+  });
+
+  it("temperature 非法值回落 0.2，合法 0 保留", () => {
+    localStorage.setItem("temperature", "abc");
+    expect(getAnalysisConfig().temperature).toBe(0.2);
+    localStorage.setItem("temperature", "0");
+    expect(getAnalysisConfig().temperature).toBe(0);
+  });
+});

@@ -48,7 +48,13 @@ watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
 function onSave() {
   for (const k of Object.keys(FIELD_DEFAULTS)) {
-    localStorage.setItem(k, CHECKBOX_KEYS.includes(k) ? String(form[k]) : form[k]);
+    if (CHECKBOX_KEYS.includes(k)) {
+      localStorage.setItem(k, String(form[k]));
+    } else if (String(form[k]).trim() === "") {
+      localStorage.removeItem(k);
+    } else {
+      localStorage.setItem(k, form[k]);
+    }
   }
   notify("配置已保存", "success");
 }

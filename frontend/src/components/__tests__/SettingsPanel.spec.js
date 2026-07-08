@@ -55,6 +55,14 @@ describe("SettingsPanel", () => {
     expect(notify).toHaveBeenCalledWith("配置已保存", "success");
   });
 
+  it("保存时空字段从 localStorage 移除而不是写入空串", async () => {
+    localStorage.setItem("api_base", "https://old.example/v1");
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.get("#api_base").setValue("");
+    await wrapper.get("#btn-settings-save").trigger("click");
+    expect(localStorage.getItem("api_base")).toBeNull();
+  });
+
   it("渲染 5 个分组卡片和对应锚点", () => {
     const wrapper = mount(SettingsPanel, { props: { active: true } });
     const anchors = wrapper.findAll(".vs-settings-anchor");
