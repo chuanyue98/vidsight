@@ -65,6 +65,21 @@ def test_sync_to_obsidian_forbidden_path():
         sync_to_obsidian(data, str(Path.home() / ".ssh"))
 
 
+def test_sync_to_obsidian_wsl_path():
+    data = {
+        "video": {
+            "title": "Obsidian WSL Test Video",
+        },
+        "summary": {
+            "overview": "Test Overview",
+        }
+    }
+    with patch.object(Path, "exists", return_value=True), \
+         patch("builtins.open", MagicMock()):
+        result = sync_to_obsidian(data, r"E:\me\inbox")
+        assert result.startswith("/mnt/e/me/inbox")
+
+
 @patch("urllib.request.urlopen")
 def test_sync_to_notion_truncation(mock_urlopen):
     # Construct more than 100 children blocks to trigger Notion block truncation
