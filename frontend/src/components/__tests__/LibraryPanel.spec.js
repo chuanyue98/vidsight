@@ -167,4 +167,193 @@ describe("LibraryPanel", () => {
     await toggleBtn.trigger("click"); // 再进入
     expect(wrapper.find("input.lib-item-check").element.checked).toBe(false);
   });
+
+  it("shows a loading indicator while the initial/filtered load is in flight", async () => {
+    let resolveLoad;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveLoad = resolve; }));
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+    expect(wrapper.find(".vs-spin").exists()).toBe(true);
+
+    resolveLoad({ items: [item("a")], total: 1 });
+    await flushPromises();
+    expect(wrapper.find(".vs-spin").exists()).toBe(false);
+  });
+
+  it("requests PAGE_SIZE (60) and offset 0 on the initial/filtered load", async () => {
+    await mountWithItems([item("a")]);
+    expect(listAnalyses).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 60, offset: 0 }),
+    );
+  });
+
+  it("shows 加载更多 when more records exist, and clicking it appends the next page without replacing", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a"), item("b")], total: 5 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+
+    const moreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    expect(moreBtn).toBeDefined();
+    expect(moreBtn.text()).toContain("2 / 5");
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("c"), item("d")], total: 5 });
+    await moreBtn.trigger("click");
+    await flushPromises();
+
+    expect(listAnalyses).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 60, offset: 2 }),
+    );
+    expect(wrapper.findAll(".lib-card")).toHaveLength(4);
+  });
+
+  it("hides 加载更多 once all matching records are loaded", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b")]); // total === items.length
+    expect(wrapper.findAll("button").find((b) => b.text().includes("加载更多"))).toBeUndefined();
+  });
+
+  it("filter change replaces items instead of appending", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a"), item("b")], total: 5 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+    expect(wrapper.findAll(".lib-card")).toHaveLength(2);
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("x")], total: 1 });
+    await wrapper.find("select.lib-select").setValue("douyin");
+    await flushPromises();
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+  });
+
+  it("a failed 加载更多 keeps existing items and notifies", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a")], total: 3 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+
+    listAnalyses.mockRejectedValueOnce(new Error("网络错误"));
+    const moreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    await moreBtn.trigger("click");
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("加载更多失败", "error");
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+  });
+
+  it("a stale loadMore() response does not corrupt items after an intervening filter-change load()", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a"), item("b")], total: 5 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+
+    let resolveLoadMore;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveLoadMore = resolve; }));
+    const moreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    await moreBtn.trigger("click"); // loadMore() now in flight, unresolved
+
+    // A filter change fires and resolves before the in-flight loadMore().
+    listAnalyses.mockResolvedValueOnce({ items: [item("x")], total: 1 });
+    await wrapper.find("select.lib-select").setValue("douyin");
+    await flushPromises();
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+
+    // The stale loadMore() now resolves late — it must be discarded, not appended.
+    resolveLoadMore({ items: [item("c"), item("d")], total: 5 });
+    await flushPromises();
+
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card").at(0).text()).toContain(item("x").title);
+  });
+
+  it("filter change clears selectedIds so previously-selected, now-invisible items can't be deleted", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b")]);
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    await wrapper.findAll("input.lib-item-check")[0].trigger("click"); // select "a"
+    expect(wrapper.findAll("button").find((b) => b.text().includes("删除选中"))).toBeDefined();
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("x")], total: 1 });
+    await wrapper.find("select.lib-select").setValue("douyin");
+    await flushPromises();
+
+    expect(wrapper.findAll("button").find((b) => b.text().includes("删除选中"))).toBeUndefined();
+  });
+
+  it("an earlier-resolving stale load() does not prematurely clear the loading indicator while a newer load() is still in flight", async () => {
+    let resolveFirst;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++; // load() call A, in flight
+    await flushPromises();
+
+    let resolveSecond;
+    listAnalyses.mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+    libraryBridge.refreshTick++; // load() call B, supersedes A, also in flight
+    await flushPromises();
+
+    // A (stale) resolves first — the spinner must still show, since B is
+    // the authoritative in-flight request and hasn't resolved yet.
+    resolveFirst({ items: [item("a")], total: 1 });
+    await flushPromises();
+    expect(wrapper.find(".vs-spin").exists()).toBe(true);
+
+    // B resolves — now loading clears and B's data applies (not A's).
+    resolveSecond({ items: [item("b")], total: 1 });
+    await flushPromises();
+    expect(wrapper.find(".vs-spin").exists()).toBe(false);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card").at(0).text()).toContain(item("b").title);
+  });
+
+  // 按钮文本里还含有 material-symbols 图标的连字文本（如 "select_all全选"），
+  // 用 includes 而不是精确匹配；"取消全选" 本身包含子串 "全选"，所以要先排除它
+  // 才能唯一定位纯"全选"按钮。
+  function findSelectAllBtn(wrapper) {
+    return wrapper.findAll("button").find((b) => b.text().includes("全选") && !b.text().includes("取消"));
+  }
+  function findDeselectAllBtn(wrapper) {
+    return wrapper.findAll("button").find((b) => b.text().includes("取消全选"));
+  }
+
+  it("select-all button appears only in batch mode, selects all loaded items, and toggles to 取消全选", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b"), item("c")]);
+    expect(findSelectAllBtn(wrapper)).toBeUndefined();
+
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    const selectAllBtn = findSelectAllBtn(wrapper);
+    expect(selectAllBtn).toBeDefined();
+
+    await selectAllBtn.trigger("click");
+    const checks = wrapper.findAll("input.lib-item-check");
+    expect(checks.every((c) => c.element.checked)).toBe(true);
+
+    const deselectBtn = findDeselectAllBtn(wrapper);
+    expect(deselectBtn).toBeDefined();
+    await deselectBtn.trigger("click");
+    const checksAfter = wrapper.findAll("input.lib-item-check");
+    expect(checksAfter.every((c) => c.element.checked)).toBe(false);
+  });
+
+  it("loading more new items after 全选 does not auto-select the newly appended items", async () => {
+    listAnalyses.mockResolvedValueOnce({ items: [item("a"), item("b")], total: 4 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+
+    await wrapper.find("button.vs-btn").trigger("click"); // 批量管理
+    const selectAllBtn = findSelectAllBtn(wrapper);
+    await selectAllBtn.trigger("click");
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("c"), item("d")], total: 4 });
+    const moreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    await moreBtn.trigger("click");
+    await flushPromises();
+
+    const checks = wrapper.findAll("input.lib-item-check");
+    expect(checks).toHaveLength(4);
+    expect(checks[0].element.checked).toBe(true);
+    expect(checks[1].element.checked).toBe(true);
+    expect(checks[2].element.checked).toBe(false);
+    expect(checks[3].element.checked).toBe(false);
+  });
 });

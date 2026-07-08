@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch } from "vue";
+import { ref, computed, watch } from "vue";
 import LibraryCard from "./LibraryCard.vue";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
@@ -13,18 +13,62 @@ const dateRange = ref("");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
 
+const total = ref(0);
+const offset = ref(0);
+const loading = ref(false);
+const loadingMore = ref(false);
+const PAGE_SIZE = 60;
+let requestSeq = 0;
+
 async function load() {
+  const seq = ++requestSeq;
+  loading.value = true;
+  loadingMore.value = false;
+  selectedIds.value = new Set();
   try {
     const data = await listAnalyses({
       q: query.value,
       source: platform.value,
       date_range: dateRange.value,
-      limit: 100,
+      limit: PAGE_SIZE,
+      offset: 0,
     });
+    if (seq !== requestSeq) return;
     items.value = data.items || [];
+    total.value = data.total || 0;
+    offset.value = items.value.length;
   } catch (e) {
+    if (seq !== requestSeq) return;
     reportError("Load library full failed:", e);
     notify("无法加载内容库", "error");
+  } finally {
+    if (seq === requestSeq) loading.value = false;
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value || items.value.length >= total.value) return;
+  const seq = ++requestSeq;
+  loadingMore.value = true;
+  loading.value = false;
+  try {
+    const data = await listAnalyses({
+      q: query.value,
+      source: platform.value,
+      date_range: dateRange.value,
+      limit: PAGE_SIZE,
+      offset: offset.value,
+    });
+    if (seq !== requestSeq) return;
+    items.value = [...items.value, ...(data.items || [])];
+    total.value = data.total || total.value;
+    offset.value = items.value.length;
+  } catch (e) {
+    if (seq !== requestSeq) return;
+    reportError("Load more failed:", e);
+    notify("加载更多失败", "error");
+  } finally {
+    if (seq === requestSeq) loadingMore.value = false;
   }
 }
 
@@ -47,6 +91,18 @@ function toggleSelect(id) {
 function toggleBatchMode() {
   batchMode.value = !batchMode.value;
   if (!batchMode.value) selectedIds.value = new Set();
+}
+
+const allLoadedSelected = computed(() =>
+  items.value.length > 0 && items.value.every((it) => selectedIds.value.has(it.id))
+);
+
+function toggleSelectAll() {
+  if (allLoadedSelected.value) {
+    selectedIds.value = new Set();
+  } else {
+    selectedIds.value = new Set(items.value.map((it) => it.id));
+  }
 }
 
 function openDetail(id) {
@@ -104,6 +160,10 @@ async function clearAll() {
         <span class="material-symbols-outlined mi-sm">{{ batchMode ? "close" : "checklist" }}</span>
         {{ batchMode ? "取消选择" : "批量管理" }}
       </button>
+      <button v-if="batchMode" class="vs-btn" @click="toggleSelectAll">
+        <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
+        {{ allLoadedSelected ? "取消全选" : "全选" }}
+      </button>
       <button v-if="selectedIds.size > 0" class="vs-btn danger" @click="deleteSelected">
         <span class="material-symbols-outlined mi-sm">delete</span>
         删除选中 ({{ selectedIds.size }})
@@ -114,7 +174,8 @@ async function clearAll() {
 
   <div class="lib-filters">
     <div class="lib-search-wrapper">
-      <span class="material-symbols-outlined lib-search-icon">search</span>
+      <span v-if="loading" class="vs-spin lib-search-icon" style="width: 14px; height: 14px; border-width: 2px;"></span>
+      <span v-else class="material-symbols-outlined lib-search-icon">search</span>
       <input
         v-model="query"
         type="text"
@@ -142,16 +203,22 @@ async function clearAll() {
     </select>
   </div>
 
-  <div v-if="items.length > 0" class="vs-recent-grid" style="flex: 1; overflow-y: auto; padding-bottom: 20px;">
-    <LibraryCard
-      v-for="it in items"
-      :key="it.id"
-      :item="it"
-      :batch-mode="batchMode"
-      :selected="selectedIds.has(it.id)"
-      @open="openDetail(it.id)"
-      @toggle-select="toggleSelect(it.id)"
-    />
+  <div v-if="items.length > 0" style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;">
+    <div class="vs-recent-grid">
+      <LibraryCard
+        v-for="it in items"
+        :key="it.id"
+        :item="it"
+        :batch-mode="batchMode"
+        :selected="selectedIds.has(it.id)"
+        @open="openDetail(it.id)"
+        @toggle-select="toggleSelect(it.id)"
+      />
+    </div>
+    <button v-if="items.length < total" class="vs-btn" style="align-self: center;" :disabled="loadingMore" @click="loadMore">
+      <span v-if="loadingMore" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
+      {{ loadingMore ? '加载中...' : `加载更多（已显示 ${items.length} / ${total}）` }}
+    </button>
   </div>
   <div v-else style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
     <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">inventory_2</span>
