@@ -26,6 +26,7 @@ const inputRef = ref(null);
 function resetChat() {
   chatHistory = [];
   messages.value = freshGreeting();
+  chatBusy.value = false;
 }
 
 watch(() => props.videoId, resetChat);
@@ -51,7 +52,8 @@ async function sendChatMessage() {
   if (chatBusy.value) return;
   const q = question.value.trim();
   if (!q) return;
-  if (!props.videoId) {
+  const activeId = props.videoId;
+  if (!activeId) {
     appendBubble("assistant", "请先打开一条记录再开始提问。");
     return;
   }
@@ -62,17 +64,25 @@ async function sendChatMessage() {
   const pending = appendBubble("assistant", '<span style="color:var(--fg-muted);">思考中…</span>');
 
   try {
-    const { answer } = await askQuestion(props.videoId, q, [...chatHistory]);
+    const { answer } = await askQuestion(activeId, q, [...chatHistory]);
+    // The user may have switched to a different record while this request
+    // was in flight (resetChat already cleared chatHistory/chatBusy for the
+    // new one) — discard the stale result instead of polluting the new
+    // conversation.
+    if (props.videoId !== activeId) return;
     const text = (answer || "").trim() || "(模型未返回内容)";
     pending.html = escapeHtml(text).replace(/\n/g, "<br>");
     chatHistory.push({ role: "user", content: q });
     chatHistory.push({ role: "assistant", content: text });
   } catch (err) {
+    if (props.videoId !== activeId) return;
     reportError("[Chat] ask failed", err);
     pending.html = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;
   } finally {
-    chatBusy.value = false;
-    inputRef.value?.focus();
+    if (props.videoId === activeId) {
+      chatBusy.value = false;
+      inputRef.value?.focus();
+    }
   }
 }
 

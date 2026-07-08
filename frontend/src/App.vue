@@ -137,7 +137,7 @@ libraryBridge.onLibraryChanged = loadLibrary;
 processingBridge.onStart = () => showScreen("processing");
 processingBridge.onComplete = (finalData, finalDuration) => {
   workbenchData.value = { ...finalData, procTime: finalDuration };
-  currentVideoId.value = finalData.video?.id || finalData.video?.bvid;
+  currentVideoId.value = finalData?.video?.id || finalData?.video?.bvid;
   showScreen("workbench");
 };
 processingBridge.onExit = () => showScreen("home");

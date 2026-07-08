@@ -86,6 +86,44 @@ describe("ChatDrawer", () => {
     expect(askQuestion).toHaveBeenCalledWith("v1", "enter 测试", []);
   });
 
+  it("switching videoId while a query is in-flight does not pollute the new video's chat or leave it stuck busy", async () => {
+    let resolveOld;
+    askQuestion.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("v1 的问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    expect(wrapper.text()).toContain("思考中");
+
+    // Switch videos before the v1 request resolves.
+    await wrapper.setProps({ videoId: "v2" });
+    expect(wrapper.text()).not.toContain("思考中");
+    expect(wrapper.text()).not.toContain("v1 的问题");
+
+    // chatBusy must not be stuck true from the abandoned v1 request — a v2
+    // question should be sendable right away.
+    askQuestion.mockResolvedValueOnce({ answer: "v2 的答案" });
+    await wrapper.get("#chat-input").setValue("v2 的问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 的问题", []);
+    expect(wrapper.text()).toContain("v2 的答案");
+
+    // Now let the stale v1 request resolve late — it must not appear in the
+    // UI and must not get prepended into v2's history for the next call.
+    resolveOld({ answer: "v1 的迟到答案" });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("v1 的迟到答案");
+
+    askQuestion.mockResolvedValueOnce({ answer: "v2 的第二个答案" });
+    await wrapper.get("#chat-input").setValue("v2 追问");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 追问", [
+      { role: "user", content: "v2 的问题" },
+      { role: "assistant", content: "v2 的答案" },
+    ]);
+  });
+
   it("close button emits close", async () => {
     const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
     await wrapper.get("#btn-chat-close").trigger("click");

@@ -45,15 +45,16 @@ watch(() => props.videoId, (id) => { readingBridge.videoId = id; }, { immediate:
 
 // --- Player ---
 const playerRef = ref(null);
+const localVideoRef = ref(null);
 const embedSrc = ref("about:blank");
 
 function seekTo(seconds) {
   const iframe = playerRef.value;
-  const localVideo = document.getElementById("local-video");
+  const localVideo = localVideoRef.value;
 
   debugLog("[Player] Seeking to:", seconds);
 
-  if (localVideo && localVideo.offsetParent !== null) {
+  if (localVideo) {
     localVideo.currentTime = seconds;
     localVideo.play().catch(() => {});
     return;
@@ -292,11 +293,8 @@ defineExpose({
       <div class="col-scroll">
           <div class="vs-player" id="wb-player-wrap" v-show="!docMode">
             <iframe v-if="playerKind === 'iframe'" id="wb-player" ref="playerRef" style="position:absolute; inset:0; width:100%; height:100%; border:0;" :src="embedSrc" allowfullscreen></iframe>
-            <div v-else-if="playerKind === 'archive-video'" id="wb-local-player-container" style="width:100%; height:100%;">
-              <video id="local-video" controls :src="archiveVideoPath" style="width:100%; height:100%; border-radius:8px; background:#000;" @timeupdate="onLocalVideoTimeUpdate"></video>
-            </div>
-            <div v-else-if="playerKind === 'xhs-video'" id="wb-local-player-container" style="width:100%; height:100%;">
-              <video id="local-video" controls :src="video.media_url" style="width:100%; height:100%; border-radius:8px; background:#000;" @timeupdate="onLocalVideoTimeUpdate"></video>
+            <div v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video'" id="wb-local-player-container" style="width:100%; height:100%;">
+              <video id="local-video" ref="localVideoRef" controls :src="playerKind === 'archive-video' ? archiveVideoPath : video.media_url" style="width:100%; height:100%; border-radius:8px; background:#000;" @timeupdate="onLocalVideoTimeUpdate"></video>
             </div>
             <div v-else-if="playerKind === 'xhs-blocked'" id="wb-local-player-container" style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;">
               <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
@@ -398,7 +396,7 @@ defineExpose({
                       <div id="wb-thoughts-list" ref="thoughtsListRef" style="display: flex; flex-direction: column; gap: 10px;">
                         <template v-for="(t, i) in thoughts" :key="i">
                           <div v-if="typeof t === 'string'" class="vs-hl" style="background:var(--ink-2); border-color:var(--line);"><span class="n" style="background:var(--accent-lo); color:white;">●</span><span class="txt">{{ t }}</span></div>
-                          <div v-else class="vs-qa"><div class="q">{{ t.q || '' }}</div><div class="a">{{ t.a || '' }}</div></div>
+                          <div v-else class="vs-qa"><div class="q">{{ t?.q || '' }}</div><div class="a">{{ t?.a || '' }}</div></div>
                         </template>
                       </div>
                   </section>
