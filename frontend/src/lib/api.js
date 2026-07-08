@@ -6,6 +6,9 @@ const DEFAULT_CONFIG = {
   asr_model: "base",
   asr_language: "Chinese",
   zhihu_cookies: "",
+  custom_prompt: "",
+  key_point_count: 0,
+  show_emoji: false,
   use_llm: true,
   allow_asr: true,
   allow_archive: false,
@@ -28,6 +31,9 @@ export const getAnalysisConfig = () => ({
   asr_model: stored("asr_model", DEFAULT_CONFIG.asr_model),
   asr_language: stored("asr_language", DEFAULT_CONFIG.asr_language),
   zhihu_cookies: stored("zhihu_cookies", DEFAULT_CONFIG.zhihu_cookies),
+  custom_prompt: stored("custom_prompt", DEFAULT_CONFIG.custom_prompt),
+  key_point_count: parseInt(stored("key_point_count", String(DEFAULT_CONFIG.key_point_count)), 10) || 0,
+  show_emoji: localStorage.getItem("show_emoji") === "true",
   use_llm: localStorage.getItem("use_llm") !== "false",
   allow_asr: localStorage.getItem("allow_asr") !== "false",
   allow_archive: localStorage.getItem("allow_archive") === "true",
@@ -56,6 +62,9 @@ export const createLocalAnalysisFormData = (file) => {
   formData.append("asr_model", config.asr_model);
   formData.append("asr_language", config.asr_language);
   formData.append("use_llm", String(config.use_llm));
+  formData.append("custom_prompt", config.custom_prompt);
+  formData.append("key_point_count", String(config.key_point_count));
+  formData.append("show_emoji", String(config.show_emoji));
   formData.append("notion_api_key", config.notion_api_key);
   formData.append("notion_parent_id", config.notion_parent_id);
   formData.append("obsidian_vault_path", config.obsidian_vault_path);
