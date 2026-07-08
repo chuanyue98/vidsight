@@ -20,6 +20,11 @@ const routes = [
     component: { render: () => null }
   },
   {
+    path: '/settings',
+    name: 'settings',
+    component: { render: () => null }
+  },
+  {
     path: '/workbench/:id',
     name: 'workbench',
     component: { render: () => null }

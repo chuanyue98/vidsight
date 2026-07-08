@@ -96,9 +96,7 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8000` | Vite 开发代理目标 |
 
-Web 设置页可以配置 LLM API Base、API Key、模型、ASR 模型、ASR 语言、知乎 Cookie、是否启用本地转写和是否开启本地归档。
-
-`/api/analyze` 还支持三个总结参数（暂未在设置页暴露）：`custom_prompt`（自定义总结要求）、`key_point_count`（固定要点条数，`0` 表示由模型自选 5-10 条）、`show_emoji`（要点中加入 emoji）。
+Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模型服务（API Base/Key、模型、温度）、转写 ASR（开关、模型、语言）、总结偏好（LLM 总结开关、要点条数 `0`=自动 5-10 条、emoji、自定义总结要求）、平台 Cookie（知乎）、归档与笔记同步（原始数据归档、Notion/Obsidian/飞书、完成后自动同步）。所有配置保存在浏览器 localStorage，随请求携带。
 
 知乎文章/回答通常需要登录 Cookie。设置页支持 Netscape Cookie 文件内容，也支持 `name=value; name2=value2` 格式。
 
