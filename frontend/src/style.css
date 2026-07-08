@@ -1442,4 +1442,13 @@ input, textarea { font-family: inherit; }
   transform: scale(1.2);
 }
 
-
+/* ===== 设置屏：左锚点导航 + 分组卡片 ===== */
+.vs-settings-layout { display: flex; gap: 24px; flex: 1; min-height: 0; width: 100%; max-width: 960px; margin: 0 auto; }
+.vs-settings-nav { width: 160px; flex-shrink: 0; padding-top: 8px; }
+.vs-settings-nav-inner { position: sticky; top: 0; display: flex; flex-direction: column; gap: 4px; }
+.vs-settings-anchor.active { background: var(--ink-2); color: var(--ink-11); }
+@media (max-width: 720px) {
+  .vs-settings-layout { flex-direction: column; }
+  .vs-settings-nav { width: 100%; padding-top: 0; }
+  .vs-settings-nav-inner { position: static; flex-direction: row; overflow-x: auto; }
+}
