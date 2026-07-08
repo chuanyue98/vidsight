@@ -21,6 +21,7 @@ describe("Router Module", () => {
     expect(router.hasRoute("library")).toBe(true);
     expect(router.hasRoute("processing")).toBe(true);
     expect(router.hasRoute("workbench")).toBe(true);
+    expect(router.hasRoute("settings")).toBe(true);
   });
 
   it("calls window.__vidsightApp.showScreen when navigating to non-workbench routes", async () => {
@@ -32,6 +33,9 @@ describe("Router Module", () => {
 
     await router.push("/processing");
     expect(showScreenSpy).toHaveBeenCalledWith("processing");
+
+    await router.push("/settings");
+    expect(showScreenSpy).toHaveBeenCalledWith("settings");
   });
 
   it("calls window.__vidsightApp.viewDetail when navigating to a new workbench ID", async () => {
