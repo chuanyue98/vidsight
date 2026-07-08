@@ -255,3 +255,15 @@ def test_delete_keeps_fts_in_sync(db):
     with sqlite3.connect(db) as conn:
         conn.execute("DELETE FROM analyses WHERE id = ?", ("d",))
     assert library.list_analyses(db, q="deletable")["total"] == 0
+
+
+def test_init_db_creates_indexes(db):
+    with sqlite3.connect(db) as conn:
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
+    assert "idx_analyses_created_at" in indexes
+    assert "idx_analyses_source_url" in indexes

@@ -92,6 +92,15 @@ def init_db(db_path: Path) -> None:
             except sqlite3.OperationalError:
                 pass
 
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_analyses_created_at"
+            " ON analyses (created_at DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_analyses_source_url"
+            " ON analyses (source_url)"
+        )
+
         _init_fts(conn)
 
 
