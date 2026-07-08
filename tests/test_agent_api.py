@@ -8,8 +8,8 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from web.app import app as real_app, init_db
-from web.agent import JobManager, verify_agent_token, router, job_manager, project_path_from_env, build_analysis_service
+from web.agent import JobManager, verify_agent_token, router, job_manager, build_analysis_service
+from web.app import app as real_app, project_path_from_env
 from web.schemas import AnalyzeRequest
 
 
@@ -231,9 +231,7 @@ def test_app_includes_agent_router(clean_env, tmp_path):
     test_archive.mkdir(parents=True, exist_ok=True)
     
     with patch("web.app.DB_PATH", test_db), \
-         patch("web.app.ARCHIVE_DIR", test_archive), \
-         patch("web.agent.DB_PATH", test_db), \
-         patch("web.agent.ARCHIVE_DIR", test_archive):
+         patch("web.app.ARCHIVE_DIR", test_archive):
          
         from web.app import app
         with TestClient(app) as client:
@@ -250,7 +248,7 @@ def test_project_path_from_env(tmp_path):
     
     # Relative path
     rel_path = "relative/sub"
-    from web.agent import PROJECT_ROOT
+    from web.app import PROJECT_ROOT
     assert project_path_from_env(rel_path, tmp_path) == PROJECT_ROOT / rel_path
     
     # None
@@ -261,11 +259,11 @@ def test_build_analysis_service(tmp_path):
     test_db = tmp_path / "test_library.db"
     test_archive = tmp_path / "archives"
     
-    with patch("web.library.save_analysis") as mock_save_analysis, \
-         patch("web.library.update_archive") as mock_update_archive:
+    with patch("web.app.repo_save_analysis") as mock_save_analysis, \
+         patch("web.app.repo_update_archive") as mock_update_archive:
          
-        with patch("web.agent.DB_PATH", test_db), \
-             patch("web.agent.ARCHIVE_DIR", test_archive):
+        with patch("web.app.DB_PATH", test_db), \
+             patch("web.app.ARCHIVE_DIR", test_archive):
             service = build_analysis_service()
             assert service.db_path == test_db
             assert service.archive_dir == test_archive
@@ -447,7 +445,8 @@ def clear_job_manager():
 @pytest.fixture
 def test_db(tmp_path):
     db_file = tmp_path / "test_library.db"
-    with patch("web.app.DB_PATH", db_file), patch("web.agent.DB_PATH", db_file):
+    from web.app import init_db
+    with patch("web.app.DB_PATH", db_file):
         init_db()
         yield str(db_file)
 

@@ -21,35 +21,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agent")
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db"))
-
-def project_path_from_env(value: str | None, default: Path) -> Path:
-    path = Path(value).expanduser() if value else default
-    return path if path.is_absolute() else PROJECT_ROOT / path
-
-ARCHIVE_DIR = project_path_from_env(
-    os.environ.get("VIDSIGHT_ARCHIVE_DIR"),
-    PROJECT_ROOT / "data" / "archives",
-)
-
 def build_analysis_service() -> AnalysisService:
-    from web.library import save_analysis as repo_save_analysis, update_archive as repo_update_archive
-    
-    def local_save_analysis(payload: dict[str, Any]):
-        repo_save_analysis(payload, DB_PATH)
-        
-    return AnalysisService(
-        db_path=DB_PATH,
-        archive_dir=ARCHIVE_DIR,
-        dependencies=AnalysisDependencies(
-            resolve_content=resolve_content,
-            summarize_with_llm=summarize_with_llm,
-            summarize_locally=summarize_locally,
-            save_analysis=local_save_analysis,
-            update_archive=repo_update_archive,
-        ),
-    )
+    from web.app import build_analysis_service as app_build_service
+    return app_build_service()
 
 def _handle_task_result(task: asyncio.Task[Any]) -> None:
     try:
@@ -58,6 +32,19 @@ def _handle_task_result(task: asyncio.Task[Any]) -> None:
         pass
     except Exception as e:
         logger.exception("Background task failed: %s", e)
+
+def _handle_active_task_done(task: asyncio.Task[Any], active_tasks_dict: dict[str, Any], job_id: str) -> None:
+    active_tasks_dict.pop(job_id, None)
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.exception("Active task %s failed with exception: %s", job_id, e)
+
+def _handle_background_task_done(task: asyncio.Task[Any], background_tasks_set: set[asyncio.Task[Any]]) -> None:
+    background_tasks_set.discard(task)
+    _handle_task_result(task)
 
 
 class JobManager:
@@ -97,7 +84,7 @@ class JobManager:
         }
         task = asyncio.create_task(self._run_job(job_id, config))
         self._active_tasks[job_id] = task
-        task.add_done_callback(lambda t: self._active_tasks.pop(job_id, None))
+        task.add_done_callback(lambda t: _handle_active_task_done(t, self._active_tasks, job_id))
         return job_id
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
@@ -159,12 +146,7 @@ class JobManager:
                 for task in bg_tasks.tasks:
                     t = asyncio.create_task(task())
                     self._background_tasks.add(t)
-                    t.add_done_callback(
-                        lambda t: (
-                            self._background_tasks.discard(t),
-                            _handle_task_result(t)
-                        )
-                    )
+                    t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
 
 job_manager = JobManager()
 
