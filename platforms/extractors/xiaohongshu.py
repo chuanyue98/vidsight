@@ -37,6 +37,7 @@ def extract(url: str) -> ContentItem:
         duration=video_duration(note.get("video")),
         embed_url=final_url,
         metadata={"note_id": note_id},
+        pic=images[0] if images else None,
     )
 
     if video_url:

@@ -45,7 +45,7 @@ from core.asr import (
     transcribe_local_file,
     transcribe_video_url,
 )
-from core.archive import archive_content
+from core.archive import archive_content, archive_cover
 from core.main import main
 
 __all__ = [
@@ -91,6 +91,7 @@ __all__ = [
     "transcribe_video_url",
     # archive
     "archive_content",
+    "archive_cover",
     # cli
     "main",
 ]

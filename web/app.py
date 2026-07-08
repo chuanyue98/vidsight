@@ -60,6 +60,7 @@ from web.library import (
     merge_legacy_archive_item as repo_merge_legacy_archive_item,
     prepare_archive_dir as repo_prepare_archive_dir,
     save_analysis as repo_save_analysis,
+    update_analysis_pic as repo_update_analysis_pic,
     update_analysis_summary as repo_update_analysis_summary,
     update_analysis_transcript as repo_update_analysis_transcript,
     update_archive as repo_update_archive,
@@ -116,6 +117,7 @@ def build_analysis_service() -> AnalysisService:
             summarize_locally=summarize_locally,
             save_analysis=save_analysis,
             update_archive=repo_update_archive,
+            update_analysis_pic=repo_update_analysis_pic,
         ),
     )
 

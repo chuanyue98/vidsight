@@ -75,7 +75,7 @@ function onFileChange() {
               <div v-if="items.length === 0" style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;">暂无历史记录</div>
               <button v-for="item in recentItems" :key="item.id" class="vs-recent-card" @click="emit('open', item.id)">
                   <div class="thumb">
-                      <img v-if="firstImage(item)" :src="firstImage(item)" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
+                      <img v-if="firstImage(item)" :src="firstImage(item)" referrerpolicy="no-referrer" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
                       <div v-else style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">{{ platformLabel(item) }}</div>
                       <span class="pill">{{ isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration) }}</span>
                   </div>

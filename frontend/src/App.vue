@@ -181,7 +181,7 @@ defineExpose({
             <div id="history-list">
                 <div v-for="item in libraryItems.slice(0, 15)" :key="item.id" class="vs-history-item" @click="viewDetail(item.id)">
                     <div class="thumb">
-                        <img v-if="firstImage(item)" :src="firstImage(item)" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
+                        <img v-if="firstImage(item)" :src="firstImage(item)" referrerpolicy="no-referrer" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
                         <div v-else style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">{{ platformLabel(item).slice(0, 2) }}</div>
                         <span v-if="!isDocumentItem(item) && item.duration" class="pill">{{ formatDuration(item.duration) }}</span>
                     </div>

@@ -187,3 +187,47 @@ def test_extract_image_note(monkeypatch):
     assert "图文笔记" in item.transcript[0].text
     assert "第一段" in item.transcript[0].text
     assert {"type": "image", "src": "https://e.com/a.jpg"} in item.blocks
+    assert item.info.pic == "https://e.com/a.jpg"
+
+
+def test_extract_video_note_pic_is_first_image(monkeypatch):
+    note = {
+        "noteId": "vid456",
+        "title": "视频笔记",
+        "desc": "描述",
+        "user": {"nickname": "作者"},
+        "video": {
+            "media": {"stream": {"h264": [{"masterUrl": "https://e.com/v.mp4"}]}},
+            "capa": {"duration": 30},
+        },
+        "imageList": [{"urlDefault": "https://e.com/cover-frame.jpg"}],
+    }
+    monkeypatch.setattr(
+        xiaohongshu,
+        "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/vid456"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/vid456")
+
+    assert item.info.pic == "https://e.com/cover-frame.jpg"
+
+
+def test_extract_note_pic_is_none_without_images(monkeypatch):
+    note = {
+        "noteId": "noimg",
+        "title": "无图笔记",
+        "desc": "纯文字",
+        "user": {"nickname": "作者"},
+    }
+    monkeypatch.setattr(
+        xiaohongshu,
+        "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/noimg"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/noimg")
+
+    assert item.info.pic is None
