@@ -7,7 +7,7 @@ import ProcessingPanel from "./components/ProcessingPanel.vue";
 import WorkbenchPanel from "./components/WorkbenchPanel.vue";
 import ChatDrawer from "./components/ChatDrawer.vue";
 import RewriteModal from "./components/RewriteModal.vue";
-import SettingsModal from "./components/SettingsModal.vue";
+import SettingsPanel from "./components/SettingsPanel.vue";
 import { listAnalyses, getAnalysisDetail } from "./lib/api.js";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog, reportError } from "./lib/debug.js";
@@ -28,7 +28,6 @@ const workbenchData = ref(null);
 const currentlyLoadingId = ref(null);
 const chatOpen = ref(false);
 const rewriteOpen = ref(false);
-const settingsOpen = ref(false);
 
 async function loadLibrary() {
   try {
@@ -196,7 +195,7 @@ defineExpose({
 
         <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
             <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" :class="{ active: activeScreen === 'library' }" type="button" aria-label="内容库" data-tip="内容库" @click="showScreen('library')"><span class="material-symbols-outlined mi-md">video_library</span></button>
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" :class="{ active: settingsOpen }" type="button" aria-label="设置" data-tip="设置" @click="settingsOpen = true"><span class="material-symbols-outlined mi-md">settings</span></button>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" :class="{ active: activeScreen === 'settings' }" type="button" aria-label="设置" data-tip="设置" @click="showScreen('settings')"><span class="material-symbols-outlined mi-md">settings</span></button>
             <div style="flex: 1;"></div>
             <div class="vs-mono" style="font-size: 10px; color: var(--fg-disabled);">V2.4.2</div>
         </div>
@@ -237,13 +236,19 @@ defineExpose({
               @refresh="onWorkbenchRefresh"
             />
         </section>
+
+        <!-- SETTINGS SCREEN -->
+        <section id="screen-settings" class="vs-screen" v-show="activeScreen === 'settings'" style="flex-direction: column; padding: 24px 32px; overflow: hidden;">
+            <div style="margin-bottom: 16px; display: flex; align-items: center; gap: 12px; width: 100%; max-width: 960px; margin-left: auto; margin-right: auto;">
+                <span class="material-symbols-outlined" style="color: var(--accent);">settings</span>
+                <h2 style="font-size: 18px; font-weight: 600;">系统设置</h2>
+            </div>
+            <SettingsPanel :active="activeScreen === 'settings'" />
+        </section>
     </div>
 
     <!-- Chat Drawer -->
     <ChatDrawer :video-id="currentVideoId" :open="chatOpen" @close="chatOpen = false" />
-
-    <!-- Settings Modal -->
-    <SettingsModal :open="settingsOpen" @close="settingsOpen = false" />
 
     <!-- AI Rewrite Modal -->
     <RewriteModal :video-id="currentVideoId" :open="rewriteOpen" @close="rewriteOpen = false" @success="onRewriteSuccess" />

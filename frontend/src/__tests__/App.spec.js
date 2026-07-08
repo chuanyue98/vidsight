@@ -31,6 +31,7 @@ import ProcessingPanel from "../components/ProcessingPanel.vue";
 import HomeScreen from "../components/HomeScreen.vue";
 import WorkbenchPanel from "../components/WorkbenchPanel.vue";
 import RewriteModal from "../components/RewriteModal.vue";
+import SettingsPanel from "../components/SettingsPanel.vue";
 import { confirmDialog } from "../lib/ui.js";
 import { proofreadSubtitles, listAnalyses, createAnalyzePayload, fetchAnalysisStream, getAnalysisDetail } from "../lib/api.js";
 
@@ -213,5 +214,24 @@ describe("App.vue", () => {
     }));
     await wrapper.vm.$nextTick();
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+  });
+
+  it("点击侧边栏设置按钮切换到设置屏并高亮按钮", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+
+    await wrapper.get("#btn-sidebar-settings").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find("#screen-settings").isVisible()).toBe(true);
+    expect(wrapper.find("#screen-home").isVisible()).toBe(false);
+    expect(wrapper.get("#btn-sidebar-settings").classes()).toContain("active");
+    expect(wrapper.find("#screen-settings").findComponent(SettingsPanel).exists()).toBe(true);
+    expect(router.currentRoute.value.path).toBe("/settings");
+  });
+
+  it("设置屏不再以弹窗形式存在", () => {
+    const wrapper = mountApp();
+    expect(wrapper.find("#settings-modal").exists()).toBe(false);
   });
 });
