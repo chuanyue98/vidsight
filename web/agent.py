@@ -51,6 +51,15 @@ def build_analysis_service() -> AnalysisService:
         ),
     )
 
+def _handle_task_result(task: asyncio.Task[Any]) -> None:
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.exception("Background task failed: %s", e)
+
+
 class JobManager:
     def __init__(self) -> None:
         self._jobs: Dict[str, Dict[str, Any]] = {}
@@ -106,29 +115,39 @@ class JobManager:
             bg_tasks = BackgroundTasks()
 
             try:
-                service = build_analysis_service()
-                async for event in service.analyze_url(config, bg_tasks):
-                    if job_id not in self._jobs:
-                        return
-                    if "msg" in event:
-                        self._jobs[job_id]["message"] = event["msg"]
-                    
-                    if event.get("done") and "payload" in event:
-                        payload = event["payload"]
-                        record_id = payload["video"]["id"]
-                        self._jobs[job_id]["status"] = "done"
-                        self._jobs[job_id]["record_id"] = record_id
-                        self._jobs[job_id]["completed_at"] = time.time()
-                    elif "error" in event:
-                        self._jobs[job_id]["status"] = "error"
-                        self._jobs[job_id]["error"] = event["error"]
-                        self._jobs[job_id]["completed_at"] = time.time()
+                async def run_analysis() -> None:
+                    service = build_analysis_service()
+                    async for event in service.analyze_url(config, bg_tasks):
+                        if job_id not in self._jobs:
+                            return
+                        if "msg" in event:
+                            self._jobs[job_id]["message"] = event["msg"]
+                        
+                        if event.get("done") and "payload" in event:
+                            payload = event["payload"]
+                            record_id = payload["video"]["id"]
+                            self._jobs[job_id]["status"] = "done"
+                            self._jobs[job_id]["record_id"] = record_id
+                            self._jobs[job_id]["completed_at"] = time.time()
+                        elif "error" in event:
+                            self._jobs[job_id]["status"] = "error"
+                            self._jobs[job_id]["error"] = event["error"]
+                            self._jobs[job_id]["completed_at"] = time.time()
+
+                # Timeout after 30 minutes (1800 seconds)
+                await asyncio.wait_for(run_analysis(), timeout=1800.0)
 
                 if job_id in self._jobs and self._jobs[job_id]["status"] == "running":
                     # Fallback if generator finished but done/error wasn't caught
                     self._jobs[job_id]["status"] = "done"
                     self._jobs[job_id]["completed_at"] = time.time()
 
+            except asyncio.TimeoutError:
+                logger.error("Job %s timed out after 30 minutes", job_id)
+                if job_id in self._jobs:
+                    self._jobs[job_id]["status"] = "error"
+                    self._jobs[job_id]["error"] = "任务执行超时 (最大限制 30 分钟)"
+                    self._jobs[job_id]["completed_at"] = time.time()
             except Exception as e:
                 logger.exception("Error executing background job %s", job_id)
                 if job_id in self._jobs:
@@ -140,7 +159,12 @@ class JobManager:
                 for task in bg_tasks.tasks:
                     t = asyncio.create_task(task())
                     self._background_tasks.add(t)
-                    t.add_done_callback(self._background_tasks.discard)
+                    t.add_done_callback(
+                        lambda t: (
+                            self._background_tasks.discard(t),
+                            _handle_task_result(t)
+                        )
+                    )
 
 job_manager = JobManager()
 

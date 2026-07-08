@@ -612,4 +612,52 @@ async def test_agent_lazy_cleanup(client):
     assert job_id not in job_manager._jobs
 
 
+@pytest.mark.anyio
+async def test_job_manager_run_job_timeout():
+    req = AnalyzeRequest(url="https://example.com/video")
+    
+    async def mock_analyze_url(config, bg_tasks):
+        yield {"step": 0, "msg": "loading"}
+        await asyncio.sleep(1)
+        
+    mock_service = MagicMock()
+    mock_service.analyze_url = mock_analyze_url
 
+    async def mock_wait_for(fut, timeout=None):
+        fut.close()
+        raise asyncio.TimeoutError()
+
+    with patch("web.agent.build_analysis_service", return_value=mock_service), \
+         patch("asyncio.wait_for", side_effect=mock_wait_for):
+        jm = JobManager()
+        job_id = jm.submit_job(req)
+        
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+            
+        job = jm.get_job(job_id)
+        assert job is not None
+        assert job["status"] == "error"
+        assert "超时" in job["error"]
+
+
+@pytest.mark.anyio
+async def test_handle_task_result_exception():
+    from web.agent import _handle_task_result
+    
+    async def raise_error():
+        raise ValueError("test task exception")
+        
+    task = asyncio.create_task(raise_error())
+    try:
+        await task
+    except ValueError:
+        pass
+    
+    with patch("web.agent.logger.exception") as mock_log:
+        _handle_task_result(task)
+        mock_log.assert_called_once()
+        args, kwargs = mock_log.call_args
+        assert "Background task failed" in args[0]
+        assert isinstance(args[1], ValueError)
