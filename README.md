@@ -68,6 +68,21 @@ npm run build
 ./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
 ```
 
+## Agent Skill
+
+让 Claude Code 等 AI 助手直接调用本地 Vidsight 总结视频、检索内容库。安装：
+
+```bash
+npx skills add https://github.com/chuanyue98/vidsight/tree/main/skills/vidsight
+```
+
+skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询 → 取结果）与运行中的 `./serve` 实例通信。相关环境变量：
+
+- `VIDSIGHT_BASE_URL`：Vidsight 实例地址，默认 `http://127.0.0.1:8000`（agent 侧设置）。
+- `VIDSIGHT_AGENT_TOKEN`：可选的 Bearer 鉴权 token。服务端设置后，agent 侧需配置相同值；不设置则跳过鉴权，适合纯本机使用。
+
+安装后直接对 AI 助手说："用 vidsight 总结这个视频 https://www.bilibili.com/video/BV..."。
+
 ## 配置
 
 常用环境变量：
