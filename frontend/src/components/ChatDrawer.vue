@@ -122,7 +122,7 @@ watch(() => props.open, (v) => {
         <textarea id="chat-input" ref="inputRef" v-model="question" @keydown="onKeydown" placeholder="输入问题，按回车发送..."></textarea>
         <div class="bar">
           <span class="toggle"><span class="material-symbols-outlined mi-sm">video_library</span> 关联视频</span>
-          <div class="right"><button class="vs-btn sm primary" id="btn-chat-send" @click="sendChatMessage">发送</button></div>
+          <div class="right"><button class="vs-btn sm primary" id="btn-chat-send" :disabled="chatBusy" @click="sendChatMessage">{{ chatBusy ? '发送中…' : '发送' }}</button></div>
         </div>
       </div>
     </div>
