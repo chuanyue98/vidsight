@@ -24,3 +24,6 @@ downloads_360p/
 data/archives/
 web/static/archives/
 .cache/
+
+# Local git worktrees for isolated branch work
+.worktrees/
