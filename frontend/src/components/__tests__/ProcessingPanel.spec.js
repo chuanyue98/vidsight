@@ -82,6 +82,7 @@ describe("ProcessingPanel", () => {
     processingBridge.onStart = vi.fn();
     processingBridge.onComplete = vi.fn();
     processingBridge.onExit = vi.fn();
+    localStorage.removeItem("vidsight_active_job");
   });
 
   afterEach(() => {
@@ -288,5 +289,32 @@ describe("ProcessingPanel", () => {
 
     expect(wrapper.text()).toContain("upload analysis complete");
     expect(wrapper.text()).not.toContain("✓ analysis complete");
+  });
+
+  it("resumes polling a persisted job on mount (simulating a page refresh mid-parse)", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem("vidsight_active_job", JSON.stringify({ jobId: "job-resumed", url: "https://a.example/resumed" }));
+    const job = makeJobMock("job-resumed");
+    getAnalysisDetail.mockResolvedValueOnce({ marker: "resumed-payload" });
+
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    expect(processingBridge.onStart).toHaveBeenCalledTimes(1);
+    expect(submitAgentAnalysis).not.toHaveBeenCalled();
+    expect(getAgentJobStatus).toHaveBeenCalledWith("job-resumed");
+
+    job.setStatus({ status: "done", record_id: "rec-1" });
+    await advancePoll();
+
+    expect(wrapper.get("#proc-status-tag").text()).toBe("DONE");
+    vi.useRealTimers();
+    localStorage.removeItem("vidsight_active_job");
+  });
+
+  it("does nothing on mount when no job is persisted", () => {
+    localStorage.removeItem("vidsight_active_job");
+    mountPanel();
+    expect(processingBridge.onStart).not.toHaveBeenCalled();
   });
 });

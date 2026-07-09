@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, nextTick } from "vue";
+import { ref, computed, nextTick, onMounted } from "vue";
 import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
 import { notify, copyToClipboard } from "../lib/ui.js";
 import { debugWarn } from "../lib/debug.js";
@@ -364,6 +364,15 @@ function onCopyLog() {
 function onRetry() {
   lastAction?.();
 }
+
+onMounted(() => {
+  const persisted = readActiveJob();
+  if (persisted?.jobId) {
+    lastAction = () => startParse(persisted.url);
+    hasLastAction.value = true;
+    runJobPipeline(persisted.url, persisted.jobId);
+  }
+});
 
 defineExpose({ startParse, handleFileUpload });
 </script>

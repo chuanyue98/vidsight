@@ -64,6 +64,7 @@ describe("App.vue", () => {
     readingBridge.videoId = null;
     getAnalysisDetail.mockResolvedValue(DETAIL_FIXTURE);
     Element.prototype.scrollIntoView = vi.fn();
+    localStorage.removeItem("vidsight_active_job");
   });
 
   afterEach(async () => {
