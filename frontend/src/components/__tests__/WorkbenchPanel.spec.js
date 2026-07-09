@@ -199,6 +199,14 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get("#wb-sync-status-badge").text()).toContain("同步失败");
   });
 
+  it("renders the sync badge with a state class instead of an inline style object", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, sync_status: "success", sync_platforms: "notion" } }) });
+    const badge = wrapper.get("#wb-sync-status-badge");
+    expect(badge.classes()).toContain("vs-sync-badge");
+    expect(badge.classes()).toContain("success");
+    expect(badge.attributes("style")).toBeUndefined();
+  });
+
   it("export buttons open the correct export URL", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-more").trigger("click");

@@ -5,6 +5,7 @@ import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { reportError } from "../lib/debug.js";
 import { libraryBridge } from "../lib/libraryBridge.js";
+import { debounce } from "../lib/debounce.js";
 
 const items = ref([]);
 const query = ref("");
@@ -77,10 +78,10 @@ async function loadMore() {
 watch(() => libraryBridge.refreshTick, load);
 watch([platform, dateRange], load);
 
-let searchDebounceHandle = null;
-watch(query, () => {
-  clearTimeout(searchDebounceHandle);
-  searchDebounceHandle = setTimeout(load, 300);
+const debouncedLoad = debounce(load, 300);
+watch(query, (_newVal, _oldVal, onCleanup) => {
+  debouncedLoad();
+  onCleanup(() => debouncedLoad.cancel());
 });
 
 function toggleSelect(id) {
