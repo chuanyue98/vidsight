@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
+import { nextTick } from "vue";
 import ChatDrawer from "../ChatDrawer.vue";
 
 vi.mock("../../lib/api.js", () => ({ askQuestion: vi.fn() }));
@@ -124,9 +125,34 @@ describe("ChatDrawer", () => {
     ]);
   });
 
+  it("renders markdown formatting in the assistant's answer", async () => {
+    askQuestion.mockResolvedValueOnce({ answer: "**bold** and `code`" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("hi");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    const lastBubble = wrapper.findAll(".bubble .txt").at(-1);
+    expect(lastBubble.html()).toContain("<strong>bold</strong>");
+    expect(lastBubble.html()).toContain("<code>code</code>");
+  });
+
   it("close button emits close", async () => {
     const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
     await wrapper.get("#btn-chat-close").trigger("click");
     expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("disables the send button while a request is in flight", async () => {
+    let resolveAsk;
+    askQuestion.mockReturnValueOnce(new Promise((r) => { resolveAsk = r; }));
+    const wrapper = mount(ChatDrawer, { props: { videoId: "v1", open: true } });
+    await wrapper.find("#chat-input").setValue("hi");
+    await wrapper.find("#btn-chat-send").trigger("click");
+    await nextTick();
+    expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeDefined();
+    resolveAsk({ answer: "done" });
+    await flushPromises();
+    expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeUndefined();
   });
 });

@@ -46,6 +46,7 @@ from web.schemas import (
     SyncRequest,
     RewriteRequest,
     ProofreadRequest,
+    ModelListRequest,
 )
 from web.library import (
     AnalysisNotFound,
@@ -71,6 +72,7 @@ from web.summarization import (
     summarize_with_llm,
     rewrite_summary,
     proofread_subtitles,
+    list_openai_models,
 )
 from web.agent import router as agent_router
 
@@ -331,6 +333,19 @@ async def proofread_record_subtitles(id: str, request: ProofreadRequest):
         }
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/models/list")
+async def list_models(request: ModelListRequest):
+    if not request.effective_api_key():
+        raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
+    try:
+        models = await run_in_threadpool(
+            list_openai_models, request.api_base, request.effective_api_key()
+        )
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"models": models}
 
 
 @app.post("/api/analyze")
