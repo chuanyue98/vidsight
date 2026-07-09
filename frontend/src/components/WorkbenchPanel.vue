@@ -131,8 +131,6 @@ watch(() => video.value, (v) => {
   syncBadge.value = v ? computeBadge(v.sync_status, v.sync_error, v.sync_platforms) : { visible: false };
 }, { immediate: true });
 
-
-
 const syncing = ref(false);
 async function onSync() {
   if (!props.videoId) return;
