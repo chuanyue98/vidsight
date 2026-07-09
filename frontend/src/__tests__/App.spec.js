@@ -19,6 +19,8 @@ vi.mock("../lib/api.js", () => ({
   createAnalyzePayload: vi.fn((url) => ({ url })),
   fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
   uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
+  submitAgentAnalysis: vi.fn(() => Promise.resolve({ job_id: "job-1" })),
+  getAgentJobStatus: vi.fn(() => Promise.resolve({ status: "running" })),
   getAnalysisDetail: vi.fn(),
   syncAnalysis: vi.fn(),
   getAnalysisConfig: vi.fn(() => ({})),
@@ -39,7 +41,7 @@ import WorkbenchPanel from "../components/WorkbenchPanel.vue";
 import RewriteModal from "../components/RewriteModal.vue";
 import SettingsPanel from "../components/SettingsPanel.vue";
 import { confirmDialog } from "../lib/ui.js";
-import { proofreadSubtitles, listAnalyses, createAnalyzePayload, fetchAnalysisStream, getAnalysisDetail } from "../lib/api.js";
+import { proofreadSubtitles, listAnalyses, createAnalyzePayload, submitAgentAnalysis, getAnalysisDetail } from "../lib/api.js";
 
 const DETAIL_FIXTURE = {
   video: { id: "vid-1", title: "示例标题", owner: "up主", platform: "bilibili", duration: 10 },
@@ -62,6 +64,7 @@ describe("App.vue", () => {
     readingBridge.videoId = null;
     getAnalysisDetail.mockResolvedValue(DETAIL_FIXTURE);
     Element.prototype.scrollIntoView = vi.fn();
+    localStorage.removeItem("vidsight_active_job");
   });
 
   afterEach(async () => {
@@ -101,7 +104,7 @@ describe("App.vue", () => {
     wrapper.vm.startParse("https://example.com/video");
     await flushPromises();
     expect(createAnalyzePayload).toHaveBeenCalledWith("https://example.com/video");
-    expect(fetchAnalysisStream).toHaveBeenCalled();
+    expect(submitAgentAnalysis).toHaveBeenCalled();
   });
 
   it("viewDetail fetches the record, stores it, and switches to the workbench screen", async () => {

@@ -287,12 +287,11 @@ function seek(seconds) {
     <Teleport to="body">
       <div
         v-if="isProofreading"
-        id="proofread-loading-overlay"
-        style="position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(11, 13, 17, 0.85); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:9999;"
+        class="vs-proofread-badge"
+        style="position:fixed; bottom:20px; right:20px; display:flex; align-items:center; gap:10px; background:var(--ink-2); border:1px solid var(--line); border-radius:8px; padding:10px 14px; box-shadow:var(--sh-3); z-index:9999;"
       >
-        <span class="vs-spin" style="width: 32px; height: 32px; border-width: 3px;"></span>
-        <span style="font-size: 14px; font-weight: 600; color: var(--fg);">AI 正在智能校对字幕...</span>
-        <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">这大约需要 10-30 秒，完成后将自动刷新页面</span>
+        <span class="vs-spin" style="width: 16px; height: 16px; border-width: 2px;"></span>
+        <span style="font-size: 12.5px; color: var(--fg);">AI 正在智能校对字幕...</span>
       </div>
     </Teleport>
   </div>

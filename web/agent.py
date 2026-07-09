@@ -77,6 +77,8 @@ class JobManager:
         self._jobs[job_id] = {
             "status": "queued",
             "message": "已入队，等待调度...",
+            "step": None,
+            "video": None,
             "record_id": None,
             "error": None,
             "created_at": time.time(),
@@ -109,7 +111,11 @@ class JobManager:
                             return
                         if "msg" in event:
                             self._jobs[job_id]["message"] = event["msg"]
-                        
+                        if "step" in event:
+                            self._jobs[job_id]["step"] = event["step"]
+                        if "video" in event:
+                            self._jobs[job_id]["video"] = event["video"]
+
                         if event.get("done") and "payload" in event:
                             payload = event["payload"]
                             record_id = payload["video"]["id"]
@@ -202,6 +208,8 @@ async def get_job_status_endpoint(
     res = {
         "status": job["status"],
         "message": job["message"],
+        "step": job["step"],
+        "video": job["video"],
         "created_at": created_at,
         "elapsed_seconds": round(elapsed, 1),
     }

@@ -137,6 +137,8 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         mock_get.return_value = {
             "status": "running",
             "message": "processing",
+            "step": 1,
+            "video": None,
             "created_at": now,
             "completed_at": None,
         }
@@ -145,13 +147,17 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         data = response.json()
         assert data["status"] == "running"
         assert data["message"] == "processing"
+        assert data["step"] == 1
+        assert data["video"] is None
         assert data["created_at"] == now
         assert "elapsed_seconds" in data
-        
+
         # GET job done
         mock_get.return_value = {
             "status": "done",
             "message": "finished",
+            "step": 2,
+            "video": {"title": "t"},
             "record_id": "vid-123",
             "created_at": now - 10,
             "completed_at": now,
@@ -161,6 +167,8 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         data = response.json()
         assert data["status"] == "done"
         assert data["message"] == "finished"
+        assert data["step"] == 2
+        assert data["video"] == {"title": "t"}
         assert data["record_id"] == "vid-123"
         assert data["elapsed_seconds"] == 10.0
 
@@ -168,6 +176,8 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         mock_get.return_value = {
             "status": "error",
             "message": "failed",
+            "step": None,
+            "video": None,
             "error": "some error",
             "created_at": now - 5,
             "completed_at": now,
@@ -177,6 +187,8 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         data = response.json()
         assert data["status"] == "error"
         assert data["message"] == "failed"
+        assert data["step"] is None
+        assert data["video"] is None
         assert data["error"] == "some error"
         assert data["elapsed_seconds"] == 5.0
 
@@ -677,3 +689,34 @@ async def test_handle_task_result_exception():
         args, kwargs = mock_log.call_args
         assert "Background task failed" in args[0]
         assert isinstance(args[1], ValueError)
+
+
+@pytest.mark.anyio
+async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch):
+    from web.agent import JobManager
+    from web.schemas import AnalyzeRequest
+
+    async def fake_analyze_url(config, background_tasks):
+        yield {"step": 0, "msg": "正在拉取视频信息..."}
+        yield {"step": 1, "msg": "解析成功: t", "video": {"title": "t", "platform": "bilibili", "owner": "o", "duration": 12}}
+        yield {"done": True, "payload": {"video": {"id": "rec-1"}}}
+
+    class FakeService:
+        def analyze_url(self, config, background_tasks):
+            return fake_analyze_url(config, background_tasks)
+
+    monkeypatch.setattr("web.agent.build_analysis_service", lambda: FakeService())
+
+    manager = JobManager()
+    job_id = manager.submit_job(AnalyzeRequest(url="https://example.com/x"))
+
+    for _ in range(50):
+        job = manager.get_job(job_id)
+        if job["status"] == "done":
+            break
+        await asyncio.sleep(0.02)
+
+    job = manager.get_job(job_id)
+    assert job["status"] == "done"
+    assert job["step"] == 1
+    assert job["video"] == {"title": "t", "platform": "bilibili", "owner": "o", "duration": 12}

@@ -253,7 +253,7 @@ describe("ReadingPanel proofread", () => {
     readingBridge.videoId = "vid-1";
   });
 
-  it("shows the overlay (teleported to body) while proofreading and hides it after", async () => {
+  it("shows a non-blocking badge (teleported to body) while proofreading and hides it after", async () => {
     let resolveProofread;
     proofreadSubtitles.mockReturnValue(new Promise((r) => { resolveProofread = r; }));
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript }, attachTo: document.body });
@@ -262,13 +262,14 @@ describe("ReadingPanel proofread", () => {
     await wrapper.vm.$nextTick();
     await wrapper.vm.$nextTick();
     expect(wrapper.vm.isProofreading).toBe(true);
-    expect(document.getElementById("proofread-loading-overlay")).not.toBeNull();
+    expect(document.querySelector(".vs-proofread-badge")).not.toBeNull();
+    expect(document.getElementById("proofread-loading-overlay")).toBeNull();
 
     resolveProofread({ status: "ok" });
     await promise;
     await wrapper.vm.$nextTick();
     expect(wrapper.vm.isProofreading).toBe(false);
-    expect(document.getElementById("proofread-loading-overlay")).toBeNull();
+    expect(document.querySelector(".vs-proofread-badge")).toBeNull();
 
     wrapper.unmount();
   });

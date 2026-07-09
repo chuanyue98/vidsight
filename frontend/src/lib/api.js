@@ -311,3 +311,17 @@ export const listAvailableModels = (apiBase, apiKey) =>
     },
     "获取模型列表失败",
   );
+
+export const submitAgentAnalysis = (payload) =>
+  fetchJson(
+    "/api/agent/analyze",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "提交解析任务失败",
+  );
+
+export const getAgentJobStatus = (jobId, signal) =>
+  fetchJson(`/api/agent/jobs/${jobId}`, { signal });
