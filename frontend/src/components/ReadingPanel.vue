@@ -1,7 +1,9 @@
 <script setup>
 import { computed, ref, nextTick, watch, Teleport } from "vue";
 import { formatDuration } from "../lib/content.js";
-import { readingBridge } from "../lib/readingBridge.js";
+import { useAppStore } from "../stores/app.js";
+
+const store = useAppStore();
 import { notify, confirmDialog } from "../lib/ui.js";
 import { proofreadSubtitles } from "../lib/api.js";
 import { debounce } from "../lib/debounce.js";
@@ -131,7 +133,7 @@ const proofreadingVideoId = ref(null);
 
 async function requestProofread() {
   if (isProofreading.value) return;
-  const videoId = readingBridge.videoId;
+  const videoId = store.readingVideoId;
   if (!videoId) return;
 
   const ok = await confirmDialog({
@@ -211,7 +213,7 @@ function gotoMatch(delta) {
 }
 
 function seek(seconds) {
-  readingBridge.seekTo?.(seconds);
+  store.seekTo(seconds);
 }
 </script>
 

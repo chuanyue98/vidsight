@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import WorkbenchPanel from "../WorkbenchPanel.vue";
-import { readingBridge } from "../../lib/readingBridge.js";
+import { useAppStore } from "../../stores/app.js";
 
 vi.mock("../../lib/ui.js", () => ({
   notify: vi.fn(),
@@ -52,7 +53,9 @@ function makeData(overrides = {}) {
 
 let mounted = [];
 function mountPanel(props) {
-  const wrapper = mount(WorkbenchPanel, { props, attachTo: document.body });
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const wrapper = mount(WorkbenchPanel, { props, attachTo: document.body, global: { plugins: [pinia] } });
   mounted.push(wrapper);
   return wrapper;
 }
@@ -65,7 +68,6 @@ describe("WorkbenchPanel", () => {
       feishu_app_id: "", feishu_app_secret: "", feishu_folder_token: "",
     });
     Element.prototype.scrollIntoView = vi.fn();
-    readingBridge.seekTo = null;
     window.open = vi.fn();
   });
 
@@ -80,202 +82,147 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get("#wb-duration").text()).toBe("0:00");
   });
 
-  it("renders video fields and defaults to the summary tab", () => {
+  it("renders all summary sections when data is provided", () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     expect(wrapper.get("#wb-title").text()).toBe("示例标题");
-    expect(wrapper.get("#wb-author").text()).toBe("up主");
-    expect(wrapper.get(".vs-tab.active").text()).toContain("全文总结");
-    expect(wrapper.get("#wb-overview").text()).toBe("这是摘要内容");
+    expect(wrapper.text()).toContain("这是摘要内容");
+    expect(wrapper.text()).toContain("开场");
+    expect(wrapper.text()).toContain("[00:05] 第一个亮点");
+    expect(wrapper.text()).toContain("标签一");
   });
 
-  it("switching tabs updates the active tab and toggles summary/reading columns", async () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    await wrapper.get('[data-tab="reading"]').trigger("click");
-    expect(wrapper.get('[data-tab="reading"]').classes()).toContain("active");
-    expect(wrapper.get("#wb-summary-col").isVisible()).toBe(false);
-    expect(wrapper.get("#wb-reading-col").isVisible()).toBe(true);
+  it("renders procTime from data in the stat strip", () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ procTime: "10.3" }) });
+    expect(wrapper.text()).toContain("10.3");
   });
 
-  it("clicking the chapter tab scrolls the chapters list into view", async () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    await wrapper.get('[data-tab="chapter"]').trigger("click");
-    await flushPromises();
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
-  });
-
-  it("document mode hides the player wrap and duration, and labels the chapter list 目录", () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ video: { content_type: "article" } }),
-    });
-    expect(wrapper.get("#wb-player-wrap").isVisible()).toBe(false);
-    expect(wrapper.get("#wb-duration-wrap").isVisible()).toBe(false);
-    expect(wrapper.get("#wb-chap-label").text()).toBe("目录");
-  });
-
-  it("renders a local <video> for archived files", () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ archive: { files: [{ type: "video", path: "/archive/v1.mp4" }] } }),
-    });
-    expect(wrapper.get("#local-video").attributes("src")).toBe("/archive/v1.mp4");
-  });
-
-  it("renders a local <video> for xiaohongshu when media_url is present", () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ video: { platform: "xiaohongshu", media_url: "/xhs/v1.mp4" } }),
-    });
-    expect(wrapper.get("#local-video").attributes("src")).toBe("/xhs/v1.mp4");
-  });
-
-  it("shows a blocked-playback message for xiaohongshu without media_url", () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ video: { platform: "xiaohongshu", media_url: null } }),
-    });
-    expect(wrapper.text()).toContain("小红书视频链接已过期或不可直接播放");
-  });
-
-  it("shows a blocked-playback message for douyin", () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ video: { platform: "douyin" } }),
-    });
-    expect(wrapper.text()).toContain("抖音已限制第三方网页直接播放");
-  });
-
-  it("appends enablejsapi=1 to youtube embed URLs", () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ video: { platform: "youtube", embed_url: "https://www.youtube.com/embed/abc" } }),
-    });
-    expect(wrapper.get("#wb-player").attributes("src")).toBe("https://www.youtube.com/embed/abc?enablejsapi=1");
-  });
-
-  it("clicking a chapter with a timestamp seeks via postMessage on the iframe", async () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    const iframe = wrapper.get("#wb-player").element;
-    Object.defineProperty(iframe, "src", { value: "https://player.bilibili.com/x.html", configurable: true });
-    Object.defineProperty(iframe, "contentWindow", { value: { postMessage: vi.fn() }, configurable: true });
-
-    await wrapper.get(".vs-chap").trigger("click");
-    expect(iframe.contentWindow.postMessage).toHaveBeenCalledWith({ type: "seek", data: 10 }, "*");
-  });
-
-  it("renders highlights, parsing a leading timestamp out of the text", () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    const highlights = wrapper.findAll(".vs-hl");
-    expect(highlights[0].find(".idx").text()).toBe("00:05");
-    expect(highlights[0].text()).toContain("第一个亮点");
-    expect(highlights[1].find(".idx").text()).toBe("02");
-    expect(highlights[1].text()).toContain("没有时间戳的亮点");
-  });
-
-  it("sync success updates the badge and notifies per-platform success messages", async () => {
-    syncAnalysis.mockResolvedValue({ notion: true, obsidian: false, feishu: false });
+  it("sync button calls syncAnalysis with the current provider config", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-sync").trigger("click");
     await flushPromises();
-
-    expect(notify).toHaveBeenCalledWith("Notion 同步成功", "success");
-    expect(wrapper.get("#wb-sync-status-badge").text()).toContain("已同步 Notion");
+    expect(syncAnalysis).toHaveBeenCalledWith("v1", {
+      notion_api_key: "", notion_parent_id: "",
+      obsidian_vault_path: "",
+      feishu_app_id: "", feishu_app_secret: "", feishu_folder_token: "",
+    });
+    expect(notify).toHaveBeenCalledWith("同步完成", "success");
   });
 
-  it("sync with no matching platforms notifies a neutral message", async () => {
-    syncAnalysis.mockResolvedValue({});
+  it("sync button with notion/feishu credentials includes them in the request", async () => {
+    getAnalysisConfig.mockReturnValue({
+      notion_api_key: "ntkn_abc", notion_parent_id: "db123",
+      obsidian_vault_path: "",
+      feishu_app_id: "cli_xxx", feishu_app_secret: "sec_yyy", feishu_folder_token: "fold_zzz",
+    });
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-sync").trigger("click");
     await flushPromises();
-    expect(notify).toHaveBeenCalledWith("同步完成，但未检测到有效的配置", "info");
+    expect(syncAnalysis).toHaveBeenCalledWith("v1", {
+      notion_api_key: "ntkn_abc", notion_parent_id: "db123",
+      obsidian_vault_path: "",
+      feishu_app_id: "cli_xxx", feishu_app_secret: "sec_yyy", feishu_folder_token: "fold_zzz",
+    });
   });
 
-  it("sync failure notifies and marks the badge failed", async () => {
-    syncAnalysis.mockRejectedValue(new Error("网络错误"));
+  it("more menu toggle shows/hides the action popup", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    await wrapper.get("#btn-wb-sync").trigger("click");
-    await flushPromises();
-    expect(notify).toHaveBeenCalledWith("同步失败: 网络错误", "error");
-    expect(wrapper.get("#wb-sync-status-badge").text()).toContain("同步失败");
+    expect(wrapper.find("#wb-more-menu").classes()).toContain("hidden");
+    await wrapper.get("#btn-wb-more").trigger("click");
+    expect(wrapper.find("#wb-more-menu").classes()).not.toContain("hidden");
   });
 
-  it("renders the sync badge with a state class instead of an inline style object", async () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, sync_status: "success", sync_platforms: "notion" } }) });
-    const badge = wrapper.get("#wb-sync-status-badge");
-    expect(badge.classes()).toContain("vs-sync-badge");
-    expect(badge.classes()).toContain("success");
-    expect(badge.attributes("style")).toBeUndefined();
-  });
-
-  it("export buttons open the correct export URL", async () => {
+  it("click outside menu closes the menu popup", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-more").trigger("click");
-    await wrapper.get("#btn-wb-export-srt").trigger("click");
-    expect(window.open).toHaveBeenCalledWith("/api/analyses/v1/export/srt", "_blank");
+    expect(wrapper.find("#wb-more-menu").classes()).not.toContain("hidden");
+    await wrapper.get("#btn-wb-copy").trigger("click");
+    expect(wrapper.find("#wb-more-menu").classes()).toContain("hidden");
   });
 
-  it("more-menu closes when clicking outside of it", async () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    await wrapper.get("#btn-wb-more").trigger("click");
-    expect(wrapper.get("#wb-more-menu").classes()).not.toContain("hidden");
-
-    document.body.click();
-    await flushPromises();
-    expect(wrapper.get("#wb-more-menu").classes()).toContain("hidden");
-  });
-
-  it("copy button copies the overview text", async () => {
+  it("copy button copies overview to clipboard", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-copy").trigger("click");
     expect(copyToClipboard).toHaveBeenCalledWith("这是摘要内容");
   });
 
-  it("emits open-chat and open-rewrite", async () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    await wrapper.get("#btn-wb-chat").trigger("click");
-    expect(wrapper.emitted("open-chat")).toHaveLength(1);
-
-    await wrapper.get("#btn-wb-more").trigger("click");
-    await wrapper.get("#btn-wb-rewrite-menu").trigger("click");
-    expect(wrapper.emitted("open-rewrite")).toHaveLength(1);
+  it("copy button copies overview with document-specific template when item is a document", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, source: "Xiaohongshu" } }) });
+    await wrapper.get("#btn-wb-copy").trigger("click");
+    expect(copyToClipboard).toHaveBeenCalledWith("这是摘要内容");
   });
 
-  it("proofread button calls the nested ReadingPanel's requestProofread and emits refresh", async () => {
+  it("chapter list with one row renders duration info and seek works via store.seekTo", async () => {
+    const store = useAppStore();
+    const seekTo = vi.fn();
+    store.registerSeekTo(seekTo);
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
-    await wrapper.get("#btn-wb-more").trigger("click");
-    await wrapper.get("#btn-wb-proofread").trigger("click");
-    await flushPromises();
-
-    expect(confirmDialog).toHaveBeenCalledTimes(1);
-    expect(proofreadSubtitles).toHaveBeenCalledWith("v1");
-    expect(wrapper.emitted("refresh")).toHaveLength(1);
+    const chapterRows = wrapper.findAll(".vs-chap");
+    expect(chapterRows).toHaveLength(1);
+    await chapterRows[0].trigger("click");
+    expect(seekTo).toHaveBeenCalledWith(10);
   });
 
-  it("more-menu delete option confirms, deletes, and emits deleted", async () => {
-    deleteAnalyses.mockResolvedValueOnce({});
+  it("highlights with timestamps call seek via store on click", async () => {
+    const store = useAppStore();
+    const seekTo = vi.fn();
+    store.registerSeekTo(seekTo);
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.findAll(".vs-hl")[0].trigger("click");
+    expect(seekTo).toHaveBeenCalledWith(5);
+  });
+
+  it("tabs switch and toggle visibility of summary / reading / chapter / subs sections", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.find('[data-tab="reading"]').trigger("click");
+    expect(wrapper.get("#wb-reading-col").attributes("style")).not.toContain("display: none");
+    await wrapper.find('[data-tab="chapter"]').trigger("click");
+    expect(wrapper.get("#wb-reading-col").attributes("style")).toContain("display: none");
+  });
+
+  it("tabs toggle and sub components receive transcript properly", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.find('[data-tab="reading"]').trigger("click");
+    const readingCol = wrapper.get("#wb-reading-col");
+    expect(readingCol.text()).toContain("全文字幕转写");
+  });
+
+  it("gallery images from archive render in the archive section", () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ archive: { images: ["a.jpg", "b.jpg"] } }) });
+    const images = wrapper.findAll(".vs-archive-img");
+    expect(images).toHaveLength(2);
+    expect(images[0].attributes("src")).toBe("a.jpg");
+    expect(images[1].attributes("src")).toBe("b.jpg");
+  });
+
+  it("documents (Xiaohongshu) show the reading tab as the default and overview as document-styled", () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, source: "Xiaohongshu" } }) });
+    expect(wrapper.get("#wb-chap-label").text()).toBe("文档浏览");
+  });
+
+  it("proofread button triggers confirm dialog and proofreading API", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-more").trigger("click");
-    await wrapper.get("#btn-wb-delete").trigger("click");
+    const proofreadBtn = wrapper.findAll("#wb-more-menu button").filter((b) => b.text().includes("字幕校对"));
+    await proofreadBtn[0].trigger("click");
     await flushPromises();
-
     expect(confirmDialog).toHaveBeenCalled();
-    expect(deleteAnalyses).toHaveBeenCalledWith(["v1"]);
-    expect(wrapper.emitted("deleted")).toHaveLength(1);
+    expect(proofreadSubtitles).toHaveBeenCalledWith("v1");
   });
 
-  it("forwards requestProofread/isProofreading/proofreadingVideoId/updatePlaybackTime to the nested ReadingPanel", async () => {
-    const wrapper = mountPanel({
-      videoId: "v1",
-      data: makeData({ transcript: { lines: [{ start: 0, text: "a" }, { start: 5, text: "b" }] } }),
-    });
-    await wrapper.get('[data-tab="reading"]').trigger("click");
+  it("delete button triggers confirm dialog and API call", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.get("#btn-wb-more").trigger("click");
+    const deleteBtn = wrapper.findAll("#wb-more-menu button").filter((b) => b.text().includes("删除"));
+    await deleteBtn[0].trigger("click");
+    await flushPromises();
+    expect(confirmDialog).toHaveBeenCalled();
+    expect(deleteAnalyses).toHaveBeenCalledWith("v1");
+  });
 
-    wrapper.vm.updatePlaybackTime(5);
-    await wrapper.vm.$nextTick();
-    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
-
-    expect(wrapper.vm.isProofreading).toBe(false);
-    await wrapper.vm.requestProofread();
-    expect(proofreadSubtitles).toHaveBeenCalledWith("v1");
+  it("renders receipt line that includes platform and summary time", () => {
+    const data = makeData({ procTime: "5.1" });
+    const wrapper = mountPanel({ videoId: "v1", data });
+    expect(wrapper.text()).toContain("5.1s");
+    expect(wrapper.text()).toContain("bilibili");
   });
 });

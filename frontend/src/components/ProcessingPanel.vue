@@ -4,7 +4,9 @@ import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis, submitA
 import { notify, copyToClipboard } from "../lib/ui.js";
 import { debugWarn } from "../lib/debug.js";
 import { formatDuration } from "../lib/content.js";
-import { processingBridge } from "../lib/processingBridge.js";
+import { useAppStore } from "../stores/app.js";
+
+const store = useAppStore();
 
 const STEPS = [
   { label: "拉取视频信息", detail: "正在识别平台并读取标题、作者和封面。" },
@@ -115,7 +117,7 @@ function isActiveRun(id) {
 }
 
 function resetUi() {
-  processingBridge.onStart?.();
+  store.onProcessingStart();
   phase.value = "running";
   logLines.value = [];
   statusTitle.value = "解析中";
@@ -390,15 +392,15 @@ function onCancelClick() {
     clearActiveJob();
     if (abortController) abortController.abort();
   } else {
-    processingBridge.onExit?.();
+    store.onProcessingExit();
   }
 }
 
 function onDoneClick() {
   if (phase.value === "done") {
-    processingBridge.onComplete?.(finalData, finalDuration);
+    store.onProcessingComplete(finalData, finalDuration);
   } else if (phase.value === "cancelled" || phase.value === "error") {
-    processingBridge.onExit?.();
+    store.onProcessingExit();
   }
 }
 

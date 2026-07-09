@@ -113,14 +113,22 @@ Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模�
 │   ├── analysis.py            # URL 和本地文件分析编排服务
 │   ├── library.py             # SQLite 内容库和归档持久化
 │   ├── summarization.py       # LLM / 本地摘要逻辑
+│   ├── sync/                  # 笔记同步适配器（Notion / Obsidian / 飞书）
+│   │   ├── __init__.py
+│   │   ├── notion.py
+│   │   ├── obsidian.py
+│   │   └── feishu.py
 │   └── static/                # 前端构建产物
 ├── frontend/
 │   └── src/
 │       ├── App.vue            # Vue 页面壳层
-│       ├── legacy-app.js      # 现有交互和工作台状态
-│       ├── lib/api.js         # 前端 API 和配置读取封装
-│       ├── lib/content.js     # 内容展示 helper
-│       ├── lib/debug.js       # 前端调试日志封装
+│       ├── components/        # Vue 组件
+│       ├── stores/
+│       │   └── app.js         # Pinia 全局状态（替代 bridge 单例）
+│       ├── lib/
+│       │   ├── api.js         # 前端 API 和配置读取封装
+│       │   ├── content.js     # 内容展示 helper
+│       │   └── debug.js       # 前端调试日志封装
 │       ├── style.css          # 页面样式
 │       └── tokens.css         # 设计 token
 ├── tests/                     # Python 测试
@@ -130,7 +138,7 @@ Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模�
 
 后端分析流程由 `web.analysis.AnalysisService` 编排。`web/app.py` 只负责接收请求、写入上传文件、输出 SSE 事件和挂载静态资源。这样 URL 解析和本地文件上传共享同一套转写、总结和入库逻辑。
 
-前端仍保留 `legacy-app.js` 的工作台交互，但 API 调用和调试输出已经抽到 `frontend/src/lib/`，后续可以逐步迁移到 Vue 组件。
+全局状态使用 Pinia 管理（`frontend/src/stores/app.js`），替代了原先的三个 bridge 单例。各面板组件通过 `useAppStore()` 直接读写状态，iframe 播放器跳转等跨组件通信仍保留回调注入模式以保持对 DOM 元素的访问。
 
 ## 数据和归档
 
