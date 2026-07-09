@@ -220,3 +220,14 @@ export const proofreadSubtitles = (id) => {
     "AI 字幕校对失败"
   );
 };
+
+export const listAvailableModels = (apiBase, apiKey) =>
+  fetchJson(
+    "/api/models/list",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_base: apiBase, api_key: apiKey }),
+    },
+    "获取模型列表失败",
+  );

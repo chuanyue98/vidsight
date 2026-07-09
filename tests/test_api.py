@@ -498,3 +498,37 @@ async def test_analyze_local_passes_summary_params(client):
     assert config.key_point_count == 6
     assert config.show_emoji is True
 
+
+@pytest.mark.anyio
+async def test_list_models_api_success(client):
+    with patch("web.app.list_openai_models", return_value=["deepseek-chat", "deepseek-reasoner"]) as mock_list:
+        resp = await client.post(
+            "/api/models/list",
+            json={"api_base": "https://api.deepseek.com/v1", "api_key": "test-key"},
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"models": ["deepseek-chat", "deepseek-reasoner"]}
+    mock_list.assert_called_once_with("https://api.deepseek.com/v1", "test-key")
+
+
+@pytest.mark.anyio
+async def test_list_models_api_missing_key(client):
+    resp = await client.post(
+        "/api/models/list",
+        json={"api_base": "https://api.deepseek.com/v1", "api_key": ""},
+    )
+    assert resp.status_code == 400
+    assert "API Key" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_list_models_api_upstream_error(client):
+    from core import VideoSummaryError
+    with patch("web.app.list_openai_models", side_effect=VideoSummaryError("获取模型列表失败: HTTP 401")):
+        resp = await client.post(
+            "/api/models/list",
+            json={"api_base": "https://api.deepseek.com/v1", "api_key": "bad-key"},
+        )
+    assert resp.status_code == 400
+    assert "HTTP 401" in resp.json()["detail"]
+

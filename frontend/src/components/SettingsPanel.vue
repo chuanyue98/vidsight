@@ -1,6 +1,7 @@
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { notify } from "../lib/ui.js";
+import { listAvailableModels } from "../lib/api.js";
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -31,6 +32,22 @@ const form = reactive({ ...FIELD_DEFAULTS });
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
+
+const availableModels = ref([]);
+const fetchingModels = ref(false);
+
+async function onFetchModels() {
+  fetchingModels.value = true;
+  try {
+    const res = await listAvailableModels(form.api_base, form.api_key);
+    availableModels.value = res.models;
+    notify(`已获取 ${res.models.length} 个可用模型`, "success");
+  } catch (err) {
+    notify(err.message, "error");
+  } finally {
+    fetchingModels.value = false;
+  }
+}
 
 function load() {
   for (const k of Object.keys(FIELD_DEFAULTS)) {
@@ -113,10 +130,17 @@ onBeforeUnmount(() => observer?.disconnect());
           <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Key</label>
           <input id="api_key" v-model="form.api_key" type="password" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="保存在浏览器本地" />
         </div>
+        <button type="button" id="btn-fetch-models" class="vs-btn sm" :disabled="fetchingModels" @click="onFetchModels" style="align-self: flex-start;">
+          <span v-if="fetchingModels" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
+          {{ fetchingModels ? '获取中...' : '获取模型列表' }}
+        </button>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">模型名称</label>
-            <input id="model" v-model="form.model" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="deepseek-chat" />
+            <input id="model" v-model="form.model" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="deepseek-chat" list="model-suggestions" />
+            <datalist id="model-suggestions">
+              <option v-for="m in availableModels" :key="m" :value="m" />
+            </datalist>
           </div>
           <div>
             <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">温度 (Temp)</label>

@@ -65,3 +65,32 @@ export const firstImage = (item) =>
   item?.pic || (Array.isArray(item?.images) && item.images.length > 0 ? item.images[0] : "");
 
 export const displayTitle = (item) => item?.title || item?.description || "未命名记录";
+
+export const renderInlineMarkdown = (text) => {
+  if (!text) return "";
+  const paragraphs = String(text).split(/\n\s*\n/).filter((p) => p.trim() !== "");
+  return paragraphs
+    .map((para) => {
+      // Strip any pre-existing NUL chars so untrusted input can't collide
+      // with the code-span placeholder tokens below.
+      let html = escapeHtml(para).replace(/\u0000/g, "");
+      // Extract code spans first so later bold/italic regexes never reprocess
+      // their contents (e.g. `chat_history_list` or `a**b**c`).
+      const codeSpans = [];
+      html = html.replace(/`([^`]+)`/g, (_, code) => {
+        codeSpans.push(code);
+        return `\u0000${codeSpans.length - 1}\u0000`;
+      });
+      // Non-greedy so nested formatting (**bold *italic* bold**) resolves
+      // instead of the outer match swallowing everything to the last `**`.
+      html = html.replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
+      html = html.replace(/(?<!\*)\*([\s\S]+?)\*(?!\*)/g, "<em>$1</em>");
+      // Alphanumeric lookbehind/lookahead (not just `_`) so snake_case
+      // identifiers outside code spans aren't mangled mid-word.
+      html = html.replace(/(?<![a-zA-Z0-9])_([\s\S]+?)_(?![a-zA-Z0-9])/g, "<em>$1</em>");
+      html = html.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codeSpans[Number(i)]}</code>`);
+      html = html.replace(/\n/g, "<br>");
+      return `<p>${html}</p>`;
+    })
+    .join("");
+};
