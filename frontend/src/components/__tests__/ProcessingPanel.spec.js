@@ -326,6 +326,7 @@ describe("ProcessingPanel", () => {
 
     expect(processingBridge.onStart).toHaveBeenCalledTimes(1);
     expect(submitAgentAnalysis).not.toHaveBeenCalled();
+    // Preflight probe: called without signal
     expect(getAgentJobStatus).toHaveBeenCalledWith("job-resumed");
 
     job.setStatus({ status: "done", record_id: "rec-1" });
@@ -371,5 +372,53 @@ describe("ProcessingPanel", () => {
     expect(processingBridge.onStart).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith("解析失败: 网络错误", "error");
     expect(wrapper.get("#proc-status-tag").text()).toBe("ERROR");
+  });
+
+  it("transient network errors during polling are retried up to 3 times before succeeding", async () => {
+    vi.useFakeTimers();
+    submitAgentAnalysis.mockResolvedValueOnce({ job_id: "job-1" });
+    getAgentJobStatus
+      .mockRejectedValueOnce(new Error("NetworkError"))
+      .mockRejectedValueOnce(new Error("NetworkError"))
+      .mockImplementation(() => Promise.resolve({ status: "running", message: "", step: null, video: null, elapsed_seconds: 0 }));
+
+    const wrapper = mountPanel();
+    wrapper.vm.startParse("https://a.example/x");
+    await flushPromises();
+
+    // 1st poll: getAgentJobStatus rejects → retry sleep (2000ms)
+    await vi.advanceTimersByTimeAsync(2100);
+    // 2nd poll: getAgentJobStatus rejects → retry sleep (2000ms)
+    await vi.advanceTimersByTimeAsync(2100);
+    // 3rd poll: getAgentJobStatus resolves → back to normal polling
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(wrapper.get("#proc-status-tag").text()).toBe("RUNNING");
+    expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("解析失败"), "error");
+    vi.useRealTimers();
+  });
+
+  it("transient network errors exceeding 3 retries transition to error phase", async () => {
+    vi.useFakeTimers();
+    submitAgentAnalysis.mockResolvedValueOnce({ job_id: "job-2" });
+    getAgentJobStatus
+      .mockRejectedValueOnce(new Error("NetworkError"))
+      .mockRejectedValueOnce(new Error("NetworkError"))
+      .mockRejectedValueOnce(new Error("NetworkError"));
+
+    const wrapper = mountPanel();
+    wrapper.vm.startParse("https://a.example/x");
+    await flushPromises();
+
+    // 1st retry (2000ms)
+    await vi.advanceTimersByTimeAsync(2100);
+    // 2nd retry (2000ms)
+    await vi.advanceTimersByTimeAsync(2100);
+    // 3rd retry → exceeds limit → error phase
+    await vi.advanceTimersByTimeAsync(2100);
+
+    expect(wrapper.get("#proc-status-tag").text()).toBe("ERROR");
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("解析失败"), "error");
+    vi.useRealTimers();
   });
 });

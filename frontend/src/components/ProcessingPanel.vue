@@ -37,7 +37,6 @@ const hasLastAction = ref(false);
 
 let abortController = null;
 let runId = 0;
-let cancelledRunId = -1;
 let startTime = 0;
 let intervalHandle = null;
 let lastAction = null;
@@ -59,6 +58,24 @@ function readActiveJob() {
   } catch {
     return null;
   }
+}
+
+function abortableSleep(signal, ms) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(Object.assign(new Error("解析已被用户取消"), { name: "AbortError" }));
+      return;
+    }
+    const handle = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(handle);
+      reject(Object.assign(new Error("解析已被用户取消"), { name: "AbortError" }));
+    }
+    signal.addEventListener("abort", onAbort);
+  });
 }
 
 const stepStates = computed(() =>
@@ -264,14 +281,30 @@ async function runJobPipeline(url, resumeJobId = null) {
     }
     persistActiveJob(jobId, url);
 
+    let consecutiveFailures = 0;
+
     while (true) {
-      if (cancelledRunId === req.runId) {
+      if (req.signal.aborted) {
         const err = new Error("解析已被用户取消");
         err.name = "AbortError";
         throw err;
       }
       if (!isActiveRun(req.runId)) return;
-      const status = await getAgentJobStatus(jobId);
+
+      let status;
+      try {
+        status = await getAgentJobStatus(jobId, req.signal);
+        consecutiveFailures = 0;
+      } catch (err) {
+        if (err.name === "AbortError") throw err;
+        if (!isActiveRun(req.runId)) return;
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) throw err;
+        addLog("err", `→ 网络错误 (${consecutiveFailures}/3): ${err.message}，正在重试...`);
+        await abortableSleep(req.signal, 2000);
+        continue;
+      }
+
       if (!isActiveRun(req.runId)) return;
 
       if (typeof status.step === "number" && status.step !== lastSeenStep) {
@@ -317,7 +350,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         throw new Error(status.error || "解析失败");
       }
 
-      await new Promise((r) => setTimeout(r, 1500));
+      await abortableSleep(req.signal, 1500);
     }
   } catch (e) {
     if (!isActiveRun(req.runId)) return;
@@ -354,7 +387,6 @@ function handleFileUpload(file) {
 function onCancelClick() {
   if (abortController || phase.value === "running") {
     addLog("ar", "→ cancelling analysis...");
-    cancelledRunId = runId;
     clearActiveJob();
     if (abortController) abortController.abort();
   } else {
@@ -384,7 +416,7 @@ function onRetry() {
 
 onMounted(() => {
   const persisted = readActiveJob();
-  if (persisted?.jobId) {
+  if (persisted?.jobId && persisted?.url) {
     lastAction = () => startParse(persisted.url);
     hasLastAction.value = true;
     runJobPipeline(persisted.url, persisted.jobId);

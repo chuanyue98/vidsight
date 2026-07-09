@@ -323,4 +323,5 @@ export const submitAgentAnalysis = (payload) =>
     "提交解析任务失败",
   );
 
-export const getAgentJobStatus = (jobId) => fetchJson(`/api/agent/jobs/${jobId}`);
+export const getAgentJobStatus = (jobId, signal) =>
+  fetchJson(`/api/agent/jobs/${jobId}`, { signal });
