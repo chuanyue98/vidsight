@@ -65,3 +65,19 @@ export const firstImage = (item) =>
   item?.pic || (Array.isArray(item?.images) && item.images.length > 0 ? item.images[0] : "");
 
 export const displayTitle = (item) => item?.title || item?.description || "未命名记录";
+
+export const renderInlineMarkdown = (text) => {
+  if (!text) return "";
+  const paragraphs = String(text).split(/\n\s*\n/);
+  return paragraphs
+    .map((para) => {
+      let html = escapeHtml(para);
+      html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+      html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      html = html.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em>$1</em>");
+      html = html.replace(/(?<!_)_([^_]+)_(?!_)/g, "<em>$1</em>");
+      html = html.replace(/\n/g, "<br>");
+      return `<p>${html}</p>`;
+    })
+    .join("");
+};

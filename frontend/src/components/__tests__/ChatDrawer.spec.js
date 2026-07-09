@@ -124,6 +124,18 @@ describe("ChatDrawer", () => {
     ]);
   });
 
+  it("renders markdown formatting in the assistant's answer", async () => {
+    askQuestion.mockResolvedValueOnce({ answer: "**bold** and `code`" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("hi");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    const lastBubble = wrapper.findAll(".bubble .txt").at(-1);
+    expect(lastBubble.html()).toContain("<strong>bold</strong>");
+    expect(lastBubble.html()).toContain("<code>code</code>");
+  });
+
   it("close button emits close", async () => {
     const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
     await wrapper.get("#btn-chat-close").trigger("click");

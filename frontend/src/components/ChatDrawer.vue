@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch, nextTick } from "vue";
 import { askQuestion } from "../lib/api.js";
-import { escapeHtml } from "../lib/content.js";
+import { escapeHtml, renderInlineMarkdown } from "../lib/content.js";
 import { reportError } from "../lib/debug.js";
 
 const props = defineProps({
@@ -71,7 +71,7 @@ async function sendChatMessage() {
     // conversation.
     if (props.videoId !== activeId) return;
     const text = (answer || "").trim() || "(模型未返回内容)";
-    pending.html = escapeHtml(text).replace(/\n/g, "<br>");
+    pending.html = renderInlineMarkdown(text);
     chatHistory.push({ role: "user", content: q });
     chatHistory.push({ role: "assistant", content: text });
   } catch (err) {
