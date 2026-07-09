@@ -33,7 +33,7 @@ def extract(url: str) -> ContentItem:
         external_id=note_id,
         author=user.get("nickname"),
         owner=user.get("nickname"),
-        owner_pic=user.get("avatar"),
+        owner_pic=upgrade_scheme(user.get("avatar")),
         description=desc or None,
         duration=video_duration(note.get("video")),
         embed_url=final_url,
@@ -194,6 +194,14 @@ def image_urls(value: object) -> list[str]:
     return urls
 
 
+def upgrade_scheme(url: object) -> str | None:
+    """Upgrade an http image URL to https so the browser does not block it as
+    mixed content; xiaohongshu CDN URLs are served under both schemes."""
+    if isinstance(url, str) and url.startswith(("http://", "https://")):
+        return url.replace("http://", "https://", 1)
+    return None
+
+
 def pick_image_url(item: dict) -> str | None:
     """Resolve the best image URL across desktop and mobile page variants.
 
@@ -216,8 +224,9 @@ def pick_image_url(item: dict) -> str | None:
         *scene_url.values(),
     ]
     for candidate in candidates:
-        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
-            return candidate.replace("http://", "https://", 1)
+        upgraded = upgrade_scheme(candidate)
+        if upgraded:
+            return upgraded
     return None
 
 

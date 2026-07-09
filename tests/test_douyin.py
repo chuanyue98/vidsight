@@ -100,6 +100,31 @@ def test_extract_video(monkeypatch):
     assert item.blocks is None
 
 
+def test_author_avatar_url_prefers_larger_and_upgrades_scheme():
+    assert douyin.author_avatar_url(
+        {"avatar_larger": {"url_list": ["http://a.example.com/large.jpg"]}}
+    ) == "https://a.example.com/large.jpg"
+
+
+def test_author_avatar_url_falls_back_when_larger_missing():
+    assert douyin.author_avatar_url(
+        {
+            "avatar_medium": {"url_list": ["https://a.example.com/medium.jpg"]},
+            "avatar_thumb": {"url_list": ["https://a.example.com/thumb.jpg"]},
+        }
+    ) == "https://a.example.com/medium.jpg"
+
+
+def test_author_avatar_url_falls_back_to_thumb():
+    assert douyin.author_avatar_url(
+        {"avatar_thumb": {"url_list": ["https://a.example.com/thumb.jpg"]}}
+    ) == "https://a.example.com/thumb.jpg"
+
+
+def test_author_avatar_url_missing_returns_none():
+    assert douyin.author_avatar_url({}) is None
+
+
 def test_article_blocks_parses_headings_and_images():
     blocks = douyin.article_blocks("# 标题\n正文段落\n![alt](https://example.com/p.jpg)")
     assert blocks == [
@@ -120,7 +145,10 @@ SHARE_PAGE_HTML = (
                         "item_list": [
                             {
                                 "desc": "分享页标题",
-                                "author": {"nickname": "作者", "avatar_larger": {"url_list": ["https://example.com/share-avatar.jpg"]}},
+                                # The unsigned share page never includes avatar_larger (only
+                                # the signed web-detail API does) — avatar_medium/avatar_thumb
+                                # are what's actually available on this fallback path.
+                                "author": {"nickname": "作者", "avatar_medium": {"url_list": ["http://example.com/share-avatar.jpg"]}},
                                 "video": {
                                     "duration": 868843,
                                     "play_addr": {
@@ -167,6 +195,9 @@ def test_share_page_item_builds_video(monkeypatch):
     assert item.info.content_type == "video"
     assert item.info.title == "分享页标题"
     assert item.info.author == "作者"
+    # Falls back to avatar_medium (share page has no avatar_larger) and
+    # upgrades http -> https.
+    assert item.info.owner_pic == "https://example.com/share-avatar.jpg"
     assert item.info.duration == 868
     assert item.media_url.startswith("https://aweme.snssdk.com/")
     assert item.requires_asr is True
