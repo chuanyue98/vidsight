@@ -31,10 +31,17 @@ describe("HomeScreen", () => {
     expect(wrapper.emitted("open")).toEqual([["v1"]]);
   });
 
-  it("clicking a source chip fills the url input", async () => {
+  it("clicking a source chip fills the url input with that platform's domain", async () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
     await wrapper.get(".vs-srcchip").trigger("click");
-    expect(wrapper.get("#home-url-input").element.value).toBe("https://www.bilibili.com/video/BV1xK4y1A7Wz");
+    expect(wrapper.get("#home-url-input").element.value).toBe("https://www.bilibili.com/video/");
+  });
+
+  it("douyin chip prefills a douyin.com url, not tiktok.com", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const chip = wrapper.findAll(".vs-srcchip").find((c) => c.text() === "抖音");
+    await chip.trigger("click");
+    expect(wrapper.get("#home-url-input").element.value).toContain("douyin.com");
   });
 
   it("pressing Enter in the url input emits parse with the trimmed value", async () => {

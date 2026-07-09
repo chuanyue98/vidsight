@@ -14,10 +14,10 @@ const dropHover = ref(false);
 const fileInputRef = ref(null);
 
 const SOURCE_CHIPS = [
-  { label: "B站", url: "https://www.bilibili.com/video/BV1xK4y1A7Wz" },
-  { label: "YouTube", url: "https://youtu.be/8x3aT4xfH0w" },
-  { label: "抖音", url: "https://www.tiktok.com/@vidsight/video/12345" },
-  { label: "小红书", url: "https://www.xiaohongshu.com/explore/12345" },
+  { label: "B站", url: "https://www.bilibili.com/video/" },
+  { label: "YouTube", url: "https://youtu.be/" },
+  { label: "抖音", url: "https://www.douyin.com/video/" },
+  { label: "小红书", url: "https://www.xiaohongshu.com/explore/" },
 ];
 
 const recentItems = computed(() => props.items.slice(0, 3));
