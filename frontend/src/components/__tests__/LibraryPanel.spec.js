@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { nextTick } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 import LibraryPanel from "../LibraryPanel.vue";
 import { libraryBridge } from "../../lib/libraryBridge.js";
@@ -66,8 +67,33 @@ describe("LibraryPanel", () => {
 
   it("shows empty state when no items", async () => {
     const wrapper = await mountWithItems([]);
-    expect(wrapper.text()).toContain("没有找到匹配的记录");
+    expect(wrapper.text()).toContain("还没有任何记录");
     expect(wrapper.findAll(".lib-card")).toHaveLength(0);
+  });
+
+  it("does not show any empty-state message before the library has ever loaded", async () => {
+    const wrapper = mountPanel();
+    await nextTick();
+    expect(wrapper.text()).not.toContain("没有找到匹配的记录");
+    expect(wrapper.text()).not.toContain("还没有任何记录");
+  });
+
+  it("shows a first-parse invitation when the library has zero records and no filters are active", async () => {
+    const wrapper = await mountWithItems([]);
+    expect(wrapper.text()).toContain("还没有任何记录");
+  });
+
+  it("shows a no-match message when filters produce zero results but the library isn't empty", async () => {
+    listAnalyses.mockResolvedValue({ items: [], total: 0 });
+    const wrapper = mountPanel();
+    libraryBridge.refreshTick++;
+    await flushPromises();
+    vi.useFakeTimers();
+    await wrapper.find(".lib-search-wrapper input").setValue("nonexistent");
+    vi.advanceTimersByTime(350);
+    vi.useRealTimers();
+    await flushPromises();
+    expect(wrapper.text()).toContain("没有找到匹配的记录");
   });
 
   it("shows error notify when listAnalyses rejects", async () => {

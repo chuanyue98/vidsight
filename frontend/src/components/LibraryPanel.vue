@@ -15,10 +15,12 @@ const selectedIds = ref(new Set());
 
 const total = ref(0);
 const offset = ref(0);
-const loading = ref(false);
+const loading = ref(true);
 const loadingMore = ref(false);
 const PAGE_SIZE = 60;
 let requestSeq = 0;
+
+const hasActiveFilter = computed(() => query.value.trim() !== "" || platform.value !== "" || dateRange.value !== "");
 
 async function load() {
   const seq = ++requestSeq;
@@ -220,8 +222,13 @@ async function clearAll() {
       {{ loadingMore ? '加载中...' : `加载更多（已显示 ${items.length} / ${total}）` }}
     </button>
   </div>
-  <div v-else style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
+  <div v-else-if="!loading && hasActiveFilter" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
     <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">inventory_2</span>
     <p>没有找到匹配的记录</p>
+  </div>
+  <div v-else-if="!loading" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
+    <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">video_library</span>
+    <p>还没有任何记录</p>
+    <p style="font-size: 12px; margin-top: 4px;">回到首页粘贴一个链接，开始你的第一条解析</p>
   </div>
 </template>
