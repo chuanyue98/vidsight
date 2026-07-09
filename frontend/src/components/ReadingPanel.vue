@@ -4,6 +4,7 @@ import { formatDuration } from "../lib/content.js";
 import { readingBridge } from "../lib/readingBridge.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { proofreadSubtitles } from "../lib/api.js";
+import { debounce } from "../lib/debounce.js";
 import ImageCarousel from "./ImageCarousel.vue";
 
 const props = defineProps({
@@ -19,14 +20,10 @@ const props = defineProps({
 
 const searchQuery = ref("");
 const debouncedQuery = ref("");
-let searchDebounceHandle = null;
 
-function onSearchInput() {
-  clearTimeout(searchDebounceHandle);
-  searchDebounceHandle = setTimeout(() => {
-    debouncedQuery.value = searchQuery.value.trim().toLowerCase();
-  }, 150);
-}
+const onSearchInput = debounce(() => {
+  debouncedQuery.value = searchQuery.value.trim().toLowerCase();
+}, 150);
 
 function searchClass(text) {
   const q = debouncedQuery.value;
