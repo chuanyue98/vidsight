@@ -100,6 +100,15 @@ describe("LibraryCard", () => {
     expect(wrapper.emitted("open")).toBeUndefined();
   });
 
+  it("clicking a keyword tag in batch mode does not filter or clear the in-progress selection", async () => {
+    const wrapper = mount(LibraryCard, {
+      props: { item: { ...baseItem, keywords: ["AI"] }, batchMode: true },
+    });
+    await wrapper.findAll(".rk .vs-tag-inline").at(0).trigger("click");
+    expect(wrapper.emitted("filter-keyword")).toBeUndefined();
+    expect(wrapper.emitted("toggle-select")).toBeUndefined();
+  });
+
   it("delete button emits delete with the item id and does not emit open", async () => {
     const wrapper = mount(LibraryCard, { props: { item: baseItem } });
     await wrapper.find('button[title="删除"]').trigger("click");
