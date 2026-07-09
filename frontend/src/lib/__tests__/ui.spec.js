@@ -67,4 +67,13 @@ describe("copyToClipboard", () => {
     const toast = document.querySelector("#toast-root .vs-toast.error");
     expect(toast).not.toBeNull();
   });
+
+  it("falls back to execCommand when navigator.clipboard is unavailable", async () => {
+    Object.assign(navigator, { clipboard: undefined });
+    document.execCommand = vi.fn(() => true);
+    await copyToClipboard("hello");
+    expect(document.execCommand).toHaveBeenCalledWith("copy");
+    const toast = document.querySelector("#toast-root .vs-toast.success");
+    expect(toast).not.toBeNull();
+  });
 });
