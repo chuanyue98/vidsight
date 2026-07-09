@@ -17,6 +17,15 @@ describe("debounce", () => {
     expect(fn).toHaveBeenCalledWith("third");
   });
 
+  it("cancels the pending execution when cancel is called", () => {
+    const fn = vi.fn();
+    const debounced = debounce(fn, 300);
+    debounced("test");
+    debounced.cancel();
+    vi.advanceTimersByTime(300);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
   it("allows another call to fire after the delay elapses", () => {
     const fn = vi.fn();
     const debounced = debounce(fn, 300);

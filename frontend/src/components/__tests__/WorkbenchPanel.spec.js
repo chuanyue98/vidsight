@@ -204,7 +204,7 @@ describe("WorkbenchPanel", () => {
     const badge = wrapper.get("#wb-sync-status-badge");
     expect(badge.classes()).toContain("vs-sync-badge");
     expect(badge.classes()).toContain("success");
-    expect(badge.attributes("style")).not.toContain("background");
+    expect(badge.attributes("style")).toBeUndefined();
   });
 
   it("export buttons open the correct export URL", async () => {

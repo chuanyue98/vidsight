@@ -78,7 +78,11 @@ async function loadMore() {
 watch(() => libraryBridge.refreshTick, load);
 watch([platform, dateRange], load);
 
-watch(query, debounce(load, 300));
+const debouncedLoad = debounce(load, 300);
+watch(query, (_newVal, _oldVal, onCleanup) => {
+  debouncedLoad();
+  onCleanup(() => debouncedLoad.cancel());
+});
 
 function toggleSelect(id) {
   const next = new Set(selectedIds.value);

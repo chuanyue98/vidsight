@@ -270,7 +270,7 @@ defineExpose({
           <button class="vs-tab" :class="{ active: activeTab === 'thinking' }" data-tab="thinking" @click="switchTab('thinking')">思考</button>
       </div>
       <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
-          <span id="wb-sync-status-badge" v-show="syncBadge.visible" :title="syncBadge.title" class="vs-sync-badge" :class="syncBadge.cls" style="display:inline-flex;">
+          <span id="wb-sync-status-badge" v-show="syncBadge.visible" :title="syncBadge.title" class="vs-sync-badge" :class="syncBadge.cls">
             <span v-if="syncBadge.spinning" class="vs-spin" style="border-top-color: currentColor; width: 10px; height: 10px;"></span>
             <span v-else-if="syncBadge.icon" class="material-symbols-outlined mi-sm">{{ syncBadge.icon }}</span>
             {{ syncBadge.text }}
