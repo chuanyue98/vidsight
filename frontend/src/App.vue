@@ -118,6 +118,8 @@ onMounted(async () => {
   // currentRoute 还是 START_LOCATION（name=undefined），兜底 showScreen("home")
   // 的 push 会与未完成的初始导航互相触发 afterEach，形成导航死循环。
   await router.isReady();
+  // 无论从哪个页面刷新，侧边栏浏览历史都需要加载
+  loadLibrary();
   // 等待期间 afterEach 或 processingBridge 可能已经同步过屏幕，别覆盖它
   if (activeScreen.value !== null) return;
   const currentRoute = router.currentRoute.value;
@@ -128,8 +130,6 @@ onMounted(async () => {
   } else {
     showScreen("home");
   }
-  // 无论从哪个页面刷新，侧边栏浏览历史都需要加载
-  loadLibrary();
 });
 
 onUnmounted(() => {
