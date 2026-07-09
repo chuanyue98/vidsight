@@ -139,7 +139,7 @@ def test_extract_video_note(monkeypatch):
         "noteId": "vid123",
         "title": "视频笔记",
         "desc": "描述",
-        "user": {"nickname": "作者"},
+        "user": {"nickname": "作者", "avatar": "https://example.com/avatar.jpg"},
         "video": {
             "media": {"stream": {"h264": [{"masterUrl": "https://e.com/v.mp4"}]}},
             "capa": {"duration": 30},
@@ -157,6 +157,7 @@ def test_extract_video_note(monkeypatch):
     assert item.platform == "xiaohongshu"
     assert item.info.content_type == "video"
     assert item.info.author == "作者"
+    assert item.info.owner_pic == "https://example.com/avatar.jpg"
     assert item.info.duration == 30
     assert item.media_url == "https://e.com/v.mp4"
     assert item.requires_asr is True
@@ -168,7 +169,7 @@ def test_extract_image_note(monkeypatch):
         "noteId": "img123",
         "title": "图文笔记",
         "desc": "第一段\n第二段",
-        "user": {"nickname": "摄影师"},
+        "user": {"nickname": "摄影师", "avatar": "https://example.com/photo-avatar.jpg"},
         "imageList": [{"urlDefault": "https://e.com/a.jpg"}],
     }
     monkeypatch.setattr(
@@ -182,6 +183,7 @@ def test_extract_image_note(monkeypatch):
 
     assert item.info.content_type == "note"
     assert item.requires_asr is False
+    assert item.info.owner_pic == "https://example.com/photo-avatar.jpg"
     assert item.images == ["https://e.com/a.jpg"]
     assert item.transcript_source == "text"
     assert "图文笔记" in item.transcript[0].text
@@ -195,7 +197,7 @@ def test_extract_video_note_pic_is_first_image(monkeypatch):
         "noteId": "vid456",
         "title": "视频笔记",
         "desc": "描述",
-        "user": {"nickname": "作者"},
+        "user": {"nickname": "作者", "avatar": "https://example.com/video-avatar.jpg"},
         "video": {
             "media": {"stream": {"h264": [{"masterUrl": "https://e.com/v.mp4"}]}},
             "capa": {"duration": 30},
@@ -219,7 +221,7 @@ def test_extract_note_pic_is_none_without_images(monkeypatch):
         "noteId": "noimg",
         "title": "无图笔记",
         "desc": "纯文字",
-        "user": {"nickname": "作者"},
+        "user": {"nickname": "作者", "avatar": "https://example.com/noimg-avatar.jpg"},
     }
     monkeypatch.setattr(
         xiaohongshu,
@@ -231,3 +233,4 @@ def test_extract_note_pic_is_none_without_images(monkeypatch):
     item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/noimg")
 
     assert item.info.pic is None
+    assert item.info.owner_pic == "https://example.com/noimg-avatar.jpg"

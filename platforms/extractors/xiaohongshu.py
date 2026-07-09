@@ -33,6 +33,7 @@ def extract(url: str) -> ContentItem:
         external_id=note_id,
         author=user.get("nickname"),
         owner=user.get("nickname"),
+        owner_pic=user.get("avatar"),
         description=desc or None,
         duration=video_duration(note.get("video")),
         embed_url=final_url,

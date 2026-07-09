@@ -24,7 +24,10 @@ def test_extract_long_article(monkeypatch):
         monkeypatch,
         {
             "desc": "阿里agent暑期实习一面。#阿里巴巴",
-            "author": {"nickname": "懒大王成长日记"},
+            "author": {
+                "nickname": "懒大王成长日记",
+                "avatar_larger": {"url_list": ["https://example.com/avatar.jpg"]},
+            },
             "video": {"play_addr": {"url_list": ["https://example.com/header.mp4"]}, "duration": 0},
             "article_info": {"article_content": json.dumps({"markdown": markdown})},
         },
@@ -35,6 +38,7 @@ def test_extract_long_article(monkeypatch):
     assert item.platform == "douyin"
     assert item.info.content_type == "article"
     assert item.info.author == "懒大王成长日记"
+    assert item.info.owner_pic == "https://example.com/avatar.jpg"
     assert item.requires_asr is False
     assert len(item.blocks) == 3
     assert item.blocks[0] == {"type": "text", "text": "1. 自我介绍"}
@@ -46,7 +50,10 @@ def test_extract_image_album(monkeypatch):
         monkeypatch,
         {
             "desc": "九宫格图集",
-            "author": {"nickname": "摄影师"},
+            "author": {
+                "nickname": "摄影师",
+                "avatar_larger": {"url_list": ["https://example.com/photo-avatar.jpg"]},
+            },
             "images": [
                 {"url_list": ["http://example.com/a.jpg"]},
                 {"url_list": ["https://example.com/b.jpg"]},
@@ -57,6 +64,7 @@ def test_extract_image_album(monkeypatch):
     item = douyin.extract("https://v.douyin.com/abc/")
 
     assert item.info.content_type == "note"
+    assert item.info.owner_pic == "https://example.com/photo-avatar.jpg"
     assert item.requires_asr is False
     # http is upgraded to https so the browser does not block it as mixed content
     assert item.images == ["https://example.com/a.jpg", "https://example.com/b.jpg"]
@@ -69,7 +77,10 @@ def test_extract_video(monkeypatch):
         monkeypatch,
         {
             "desc": "一条普通视频",
-            "author": {"nickname": "UP主"},
+            "author": {
+                "nickname": "UP主",
+                "avatar_larger": {"url_list": ["https://example.com/video-avatar.jpg"]},
+            },
             "video": {
                 "play_addr": {"url_list": ["https://example.com/play.mp4"]},
                 "cover": {"url_list": ["https://example.com/cover.jpg"]},
@@ -81,6 +92,7 @@ def test_extract_video(monkeypatch):
     item = douyin.extract("https://www.douyin.com/video/123")
 
     assert item.info.content_type == "video"
+    assert item.info.owner_pic == "https://example.com/video-avatar.jpg"
     assert item.media_url == "https://example.com/play.mp4"
     assert item.info.pic == "https://example.com/cover.jpg"
     assert item.info.duration == 30
@@ -108,7 +120,7 @@ SHARE_PAGE_HTML = (
                         "item_list": [
                             {
                                 "desc": "分享页标题",
-                                "author": {"nickname": "作者"},
+                                "author": {"nickname": "作者", "avatar_larger": {"url_list": ["https://example.com/share-avatar.jpg"]}},
                                 "video": {
                                     "duration": 868843,
                                     "play_addr": {
