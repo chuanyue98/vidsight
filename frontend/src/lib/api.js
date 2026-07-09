@@ -1,4 +1,4 @@
-const DEFAULT_CONFIG = {
+export const DEFAULT_CONFIG = {
   api_base: "https://api.deepseek.com/v1",
   api_key: "",
   model: "deepseek-chat",
