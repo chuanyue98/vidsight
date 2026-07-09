@@ -683,5 +683,5 @@ def _loads_json(value: str | None, default: Any) -> Any:
         return default
     try:
         return json.loads(value)
-    except Exception:
+    except (json.JSONDecodeError, TypeError):
         return default

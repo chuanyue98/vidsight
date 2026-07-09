@@ -68,7 +68,7 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
         try:
             cj = http.cookiejar.MozillaCookieJar()
             cj.load(cookie_file, ignore_discard=True, ignore_expires=True)
-        except Exception:
+        except (FileNotFoundError, http.cookiejar.LoadError, PermissionError):
             pass
 
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
@@ -77,7 +77,7 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     try:
         udid_req = urllib.request.Request("https://www.zhihu.com/udid", headers=headers, method="POST")
         opener.open(udid_req, timeout=10)
-    except Exception:
+    except urllib.error.URLError:
         pass
 
     # Merge CookieJar cookies (e.g. d_c0 from /udid) into the explicit header,
@@ -141,7 +141,7 @@ def extract_initial_state(page_html: str) -> dict:
     except json.JSONDecodeError as exc:
         try:
             return json.loads(raw)
-        except Exception:
+        except (json.JSONDecodeError, TypeError, KeyError):
             raise VideoSummaryError("知乎页面状态不是有效 JSON。") from exc
 
 

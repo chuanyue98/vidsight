@@ -109,7 +109,7 @@ def fetch_page(url: str) -> tuple[str, str]:
             data = response.read()
             charset = response.headers.get_content_charset() or "utf-8"
             return data.decode(charset, errors="replace"), response.geturl()
-    except Exception:
+    except urllib.error.URLError:
         return fetch_text(url), url
 
 

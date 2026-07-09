@@ -428,7 +428,7 @@ async def analyze_local(
             if temp_file_path and temp_file_path.exists():
                 try:
                     temp_file_path.unlink()
-                except Exception:
+                except OSError:
                     pass
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

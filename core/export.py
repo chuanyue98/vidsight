@@ -13,7 +13,7 @@ def _format_time(seconds: float, sep: str = ",") -> str:
         minutes, rem = divmod(rem, 60_000)
         secs, millis = divmod(rem, 1000)
         return f"{hours:02}:{minutes:02}:{secs:02}{sep}{millis:03}"
-    except Exception:
+    except (ValueError, TypeError, ZeroDivisionError):
         return f"00:00:00{sep}000"
 
 

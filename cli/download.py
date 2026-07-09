@@ -20,8 +20,8 @@ def download_content(url: str, output_dir: str = "."):
         print(f"正在解析 {content.platform} 链接: {content.source_url}")
         print(f"发现内容: {content.info.title}")
         target_url = content.media_url or content.source_url
-    except Exception:
-        print(f"无法识别的链接，尝试直接交给 yt-dlp: {url}")
+    except Exception as e:
+        print(f"无法识别的链接 ({e})，尝试直接交给 yt-dlp: {url}")
         target_url = url
 
     print("开始下载视频...")

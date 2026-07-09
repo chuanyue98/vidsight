@@ -162,7 +162,7 @@ def fetch_fxtwitter_result(url: str) -> dict[str, Any]:
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.loads(response.read().decode("utf-8", errors="replace"))
-    except Exception:
+    except (urllib.error.URLError, json.JSONDecodeError):
         return {}
 
 
@@ -321,7 +321,7 @@ def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             page = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
-    except Exception:
+    except urllib.error.URLError:
         return {}
 
     title = meta_content(page, "og:title") or meta_content(page, "twitter:title") or html_title(page)

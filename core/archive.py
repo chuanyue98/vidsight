@@ -114,7 +114,7 @@ def archive_content(
                         img_path.write_bytes(resp.read())
                     results["images"].append(local_path)
                     results["image_map"][img_url] = local_path
-                except Exception as e:
+                except (urllib.error.URLError, OSError) as e:
                     print(f"Archiving image {img_url} failed: {e}", file=sys.stderr)
             else:
                 results["images"].append(local_path)
@@ -161,6 +161,6 @@ def archive_cover(
         with urllib.request.urlopen(req, timeout=10) as resp:
             cover_path.write_bytes(resp.read())
         return local_path
-    except Exception as e:
+    except (urllib.error.URLError, OSError) as e:
         print(f"Archiving cover {cover_url} failed: {e}", file=sys.stderr)
         return None

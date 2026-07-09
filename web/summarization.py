@@ -281,7 +281,7 @@ def summarize_with_llm(
     )
     try:
         return extract_json_object(content)
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         looks_like_json = content.lstrip().startswith("{")
         overview = (
             "摘要生成失败：模型未返回有效 JSON（可能被 max_tokens 截断，可调高后重试）。"
@@ -424,7 +424,7 @@ def rewrite_summary(
     
     try:
         return extract_json_object(raw_response)
-    except Exception as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         raise VideoSummaryError(f"模型改写后的响应无法解析为 JSON: {raw_response[:200]}") from exc
 
 
@@ -466,7 +466,7 @@ def extract_json_list(text: str) -> list[Any]:
     try:
         repaired = _repair_truncated_json_list(cleaned)
         return json.loads(repaired)
-    except Exception as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         raise ValueError("failed to parse or repair json list") from exc
 
 
@@ -532,7 +532,7 @@ def proofread_subtitles(
         
         try:
             corrected_chunk = extract_json_list(raw_response)
-        except Exception:
+        except (json.JSONDecodeError, ValueError):
             corrected_chunk = None
                 
         if not isinstance(corrected_chunk, list) or not all(isinstance(c, dict) for c in corrected_chunk):

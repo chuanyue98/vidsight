@@ -178,7 +178,7 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
             with urllib.request.urlopen(req_page, timeout=15) as res:
                 res_data = json.loads(res.read().decode("utf-8"))
                 return res_data.get("url") or "Success"
-        except Exception as exc2:
+        except urllib.error.URLError as exc2:
             raise Exception(f"Notion sync failed: {exc2}") from exc2
 
 
@@ -221,7 +221,7 @@ def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
     if not path.exists():
         try:
             path.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:
+        except OSError as exc:
             raise Exception(f"Unable to create Obsidian vault path: {exc}") from exc
 
     video = data.get("video") or {}
