@@ -1,0 +1,249 @@
+import builtins
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import MagicMock, PropertyMock, patch
+
+import pytest
+
+from core.models import VideoSummaryError
+from core.net import (
+    build_ytdlp_download_command,
+    build_ytdlp_metadata_command,
+    download_audio,
+    download_video_and_audio,
+    fetch_text,
+    require_command,
+    run_command,
+    should_write_danmaku,
+    yt_dlp_command,
+    ytdlp_request_args,
+)
+
+
+class TestYtdlpRequestArgs:
+    def test_default_user_agent(self):
+        args = ytdlp_request_args("https://example.com")
+        assert "--user-agent" in args
+
+    def test_bilibili_referer(self):
+        args = ytdlp_request_args("https://www.bilibili.com/video/BV123")
+        assert "Referer:https://www.bilibili.com/" in args
+
+    def test_douyin_referer(self):
+        args = ytdlp_request_args("https://douyin.com/video/123")
+        assert "Referer:https://www.douyin.com/" in args
+
+    def test_twitter_referer(self):
+        args = ytdlp_request_args("https://x.com/user/status/123")
+        assert "Referer:https://x.com/" in args
+
+
+class TestShouldWriteDanmaku:
+    def test_bilibili_returns_true(self):
+        assert should_write_danmaku("https://www.bilibili.com/video/BV123") is True
+
+    def test_non_bilibili_returns_false(self):
+        assert should_write_danmaku("https://douyin.com/video/123") is False
+
+
+class TestBuildCommands:
+    def test_download_command_includes_format_and_output(self):
+        cmd = build_ytdlp_download_command(
+            "https://example.com/video",
+            output_template="/tmp/out.%(ext)s",
+            format_selector="bestvideo+bestaudio/best",
+        )
+        assert "--no-playlist" in cmd
+        assert "-f" in cmd
+        assert "bestvideo+bestaudio/best" in cmd
+        assert "-o" in cmd
+        assert "/tmp/out.%(ext)s" in cmd
+        assert "https://example.com/video" in cmd
+
+    def test_download_command_with_danmaku(self):
+        cmd = build_ytdlp_download_command(
+            "https://www.bilibili.com/video/BV123",
+            output_template="/tmp/out.%(ext)s",
+            format_selector="best",
+            write_danmaku=True,
+        )
+        assert "--write-subs" in cmd
+        assert "--sub-langs" in cmd
+        assert "danmaku" in cmd
+
+    def test_metadata_command(self):
+        cmd = build_ytdlp_metadata_command("https://example.com/video")
+        assert "--dump-single-json" in cmd
+        assert "--skip-download" in cmd
+        assert "--no-playlist" in cmd
+
+
+class TestRequireCommand:
+    def test_raises_when_not_found(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda x: None)
+        with patch.object(Path, "exists", return_value=False):
+            with pytest.raises(VideoSummaryError, match="缺少命令"):
+                require_command("nonexistent-tool", "请安装")
+
+
+class TestFetchText:
+    def test_rejects_non_http(self):
+        with pytest.raises(VideoSummaryError, match="不支持的 URL 协议"):
+            fetch_text("file:///etc/passwd")
+
+    def test_rejects_ftp(self):
+        with pytest.raises(VideoSummaryError, match="不支持的 URL 协议"):
+            fetch_text("ftp://example.com/file")
+
+    def test_successful_fetch(self):
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_response.read.return_value = b"hello world"
+        mock_response.headers.get_content_charset.return_value = "utf-8"
+        with patch("urllib.request.urlopen", return_value=mock_response):
+            result = fetch_text("https://example.com")
+        assert result == "hello world"
+
+    def test_http_error(self):
+        def raise_http(*a, **kw):
+            raise urllib.error.HTTPError("https://example.com", 404, "Not Found", {}, None)
+        with patch("urllib.request.urlopen", side_effect=raise_http):
+            with pytest.raises(VideoSummaryError, match="HTTP 404"):
+                fetch_text("https://example.com")
+
+    def test_url_error(self):
+        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("timeout")):
+            with pytest.raises(VideoSummaryError, match="请求失败"):
+                fetch_text("https://example.com")
+
+    def test_includes_referer(self):
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_response.read.return_value = b"ok"
+        mock_response.headers.get_content_charset.return_value = "utf-8"
+        captured = []
+        def fake_urlopen(req, **kw):
+            captured.append(req)
+            return mock_response
+        with patch("urllib.request.urlopen", fake_urlopen):
+            fetch_text("https://example.com", referer="https://ref.com")
+        assert captured[0].headers["Referer"] == "https://ref.com"
+
+    def test_merges_extra_headers(self):
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_response.read.return_value = b"ok"
+        mock_response.headers.get_content_charset.return_value = "utf-8"
+        captured = []
+        def fake_urlopen(req, **kw):
+            captured.append(req)
+            return mock_response
+        with patch("urllib.request.urlopen", fake_urlopen):
+            fetch_text("https://example.com", headers={"X-Custom": "val"})
+        assert captured[0].headers["X-custom"] == "val"
+
+
+class TestRunCommand:
+    def test_success(self):
+        with patch("subprocess.run") as mock_run:
+            run_command(["echo", "hello"], "失败")
+        mock_run.assert_called_once_with(["echo", "hello"], check=True)
+
+    def test_failure_raises(self):
+        import subprocess
+        def raise_error(*a, **kw):
+            raise subprocess.CalledProcessError(1, ["test"])
+        with patch("subprocess.run", side_effect=raise_error):
+            with pytest.raises(VideoSummaryError, match="失败"):
+                run_command(["test"], "失败")
+
+
+class TestYtDlpCommand:
+    def test_uses_ytdlp_module_when_available(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "yt_dlp", MagicMock())
+        monkeypatch.setattr("sys.executable", "/usr/bin/python3")
+        cmd = yt_dlp_command()
+        assert cmd == ["/usr/bin/python3", "-m", "yt_dlp"]
+
+    def test_falls_back_to_binary_when_module_missing(self, monkeypatch):
+        import builtins
+        original_import = builtins.__import__
+        def mock_import(name, *args, **kwargs):
+            if name == "yt_dlp":
+                raise ImportError(f"No module named {name}")
+            return original_import(name, *args, **kwargs)
+        monkeypatch.setattr(builtins, "__import__", mock_import)
+        monkeypatch.delitem(sys.modules, "yt_dlp", raising=False)
+        monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/yt-dlp" if name == "yt-dlp" else None)
+        cmd = yt_dlp_command()
+        assert cmd == ["/usr/bin/yt-dlp"]
+
+
+class TestDownloadAudio:
+    @patch.object(Path, "stat", return_value=MagicMock(st_size=1000))
+    def test_returns_largest_audio_file(self, mock_stat):
+        work_dir = Path("/tmp/test_audio")
+        with (
+            patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
+            patch("core.net.run_command"),
+            patch("core.net.normalize_url", return_value="https://example.com/audio"),
+            patch.object(Path, "glob", return_value=[work_dir / "audio.mp3"]),
+            patch.object(Path, "is_file", return_value=True),
+        ):
+            result = download_audio("https://example.com/audio", work_dir)
+        assert result.name == "audio.mp3"
+
+    def test_raises_when_no_audio_found(self):
+        work_dir = Path("/tmp/test_audio_empty")
+        with (
+            patch("core.net.normalize_url", return_value="https://example.com/audio"),
+            patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
+            patch("core.net.run_command"),
+            patch.object(Path, "glob", return_value=[]),
+        ):
+            with pytest.raises(VideoSummaryError, match="没有找到下载后的音频文件"):
+                download_audio("https://example.com/audio", work_dir)
+
+
+class TestDownloadVideoAndAudio:
+    def test_returns_video_path(self):
+        work_dir = Path("/tmp/test_video")
+        with (
+            patch("core.net.normalize_url", return_value="https://example.com/video"),
+            patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
+            patch("core.net.run_command"),
+            patch("core.net.should_write_danmaku", return_value=False),
+            patch.object(Path, "exists", return_value=True),
+        ):
+            result = download_video_and_audio("https://example.com/video", work_dir)
+        assert result[0].name == "video.mp4"
+
+    def test_fallback_to_largest_file_when_no_mp4(self):
+        work_dir = Path("/tmp/test_video_fallback")
+        mkv = work_dir / "video.mkv"
+        with (
+            patch("core.net.normalize_url", return_value="https://example.com/video"),
+            patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
+            patch("core.net.run_command"),
+            patch("core.net.should_write_danmaku", return_value=False),
+            patch.object(Path, "exists", return_value=False),
+            patch.object(Path, "glob", return_value=[mkv]),
+            patch.object(Path, "stat", return_value=MagicMock(st_size=2000)),
+        ):
+            result = download_video_and_audio("https://example.com/video", work_dir)
+        assert result[0].name == "video.mkv"
+
+    def test_raises_when_no_video_found(self):
+        work_dir = Path("/tmp/test_video_missing")
+        with (
+            patch("core.net.normalize_url", return_value="https://example.com/video"),
+            patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
+            patch("core.net.run_command"),
+            patch("core.net.should_write_danmaku", return_value=False),
+            patch.object(Path, "exists", return_value=False),
+            patch.object(Path, "glob", return_value=[]),
+        ):
+            with pytest.raises(VideoSummaryError, match="未能找到下载的视频文件"):
+                download_video_and_audio("https://example.com/video", work_dir)
