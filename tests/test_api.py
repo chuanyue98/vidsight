@@ -513,10 +513,13 @@ async def test_list_models_api_success(client):
 
 @pytest.mark.anyio
 async def test_list_models_api_missing_key(client):
-    resp = await client.post(
-        "/api/models/list",
-        json={"api_base": "https://api.deepseek.com/v1", "api_key": ""},
-    )
+    # Force env keys empty so a server-side DEEPSEEK_API_KEY (e.g. from a local
+    # .env) doesn't satisfy effective_api_key() and mask the missing-key check.
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.post(
+            "/api/models/list",
+            json={"api_base": "https://api.deepseek.com/v1", "api_key": ""},
+        )
     assert resp.status_code == 400
     assert "API Key" in resp.json()["detail"]
 

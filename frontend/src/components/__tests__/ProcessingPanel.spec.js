@@ -94,11 +94,14 @@ describe("ProcessingPanel", () => {
   });
 
   it("startParse(url) with a valid URL calls store.onProcessingStart so it switches to the processing screen", async () => {
+    makeJobMock();
+    const wrapper = mountPanel();
+    // Must register after mountPanel: mounting creates and activates a fresh
+    // pinia, so registering on a store obtained beforehand binds to a
+    // stale/inactive instance the component never reads from.
     const store = useAppStore();
     const onStart = vi.fn();
     store.registerOnProcessingStart(onStart);
-    makeJobMock();
-    const wrapper = mountPanel();
 
     wrapper.vm.startParse("https://a.example/x");
     await flushPromises();
@@ -146,12 +149,12 @@ describe("ProcessingPanel", () => {
 
   it("clicking 查看结果 after completion calls store.onProcessingComplete with the fetched detail", async () => {
     vi.useFakeTimers();
-    const store = useAppStore();
-    const onComplete = vi.fn();
-    store.registerOnProcessingComplete(onComplete);
     const job = makeJobMock();
     getAnalysisDetail.mockResolvedValueOnce({ marker: "final-payload" });
     const wrapper = mountPanel();
+    const store = useAppStore();
+    const onComplete = vi.fn();
+    store.registerOnProcessingComplete(onComplete);
 
     wrapper.vm.startParse("https://a.example/x");
     await flushPromises();
@@ -187,12 +190,12 @@ describe("ProcessingPanel", () => {
 
   it("cancel button when idle (already finished) calls store.onProcessingExit", async () => {
     vi.useFakeTimers();
-    const store = useAppStore();
-    const onExit = vi.fn();
-    store.registerOnProcessingExit(onExit);
     const job = makeJobMock();
     getAnalysisDetail.mockResolvedValueOnce({ video: {}, summary: {} });
     const wrapper = mountPanel();
+    const store = useAppStore();
+    const onExit = vi.fn();
+    store.registerOnProcessingExit(onExit);
 
     wrapper.vm.startParse("https://a.example/x");
     await flushPromises();
@@ -267,14 +270,21 @@ describe("ProcessingPanel", () => {
 
   it("resumes polling a persisted job on mount (simulating a page refresh mid-parse)", async () => {
     vi.useFakeTimers();
-    const store = useAppStore();
-    const onStart = vi.fn();
-    store.registerOnProcessingStart(onStart);
     localStorage.setItem("vidsight_active_job", JSON.stringify({ jobId: "job-resumed", url: "https://a.example/resume" }));
     submitAgentAnalysis.mockClear();
     getAgentJobStatus.mockResolvedValue({ status: "running", message: "", step: 0, video: null, elapsed_seconds: 0 });
 
-    const wrapper = mountPanel();
+    // Resuming a persisted job fires onProcessingStart synchronously from
+    // onMounted, before mount() returns — so the spy must be registered on
+    // the pinia *before* mounting, unlike the click-driven tests above.
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAppStore();
+    const onStart = vi.fn();
+    store.registerOnProcessingStart(onStart);
+
+    const wrapper = mount(ProcessingPanel, { global: { plugins: [pinia] } });
+    mounted.push(wrapper);
     await flushPromises();
 
     expect(onStart).toHaveBeenCalledTimes(1);

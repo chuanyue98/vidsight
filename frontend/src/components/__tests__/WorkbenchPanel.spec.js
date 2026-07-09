@@ -18,9 +18,11 @@ vi.mock("../../lib/api.js", () => ({
   proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
   deleteAnalyses: vi.fn(() => Promise.resolve({})),
 }));
+vi.mock("../../lib/debug.js", () => ({ debugLog: vi.fn() }));
 
 import { notify, copyToClipboard, confirmDialog } from "../../lib/ui.js";
 import { syncAnalysis, getAnalysisConfig, proofreadSubtitles, deleteAnalyses } from "../../lib/api.js";
+import { debugLog } from "../../lib/debug.js";
 
 const VIDEO_BASE = {
   id: "v1",
@@ -87,7 +89,10 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get("#wb-title").text()).toBe("示例标题");
     expect(wrapper.text()).toContain("这是摘要内容");
     expect(wrapper.text()).toContain("开场");
-    expect(wrapper.text()).toContain("[00:05] 第一个亮点");
+    // The leading "[00:05]" is parsed into a separate timestamp badge (see
+    // `highlights` in WorkbenchPanel.vue), so the brackets don't appear verbatim.
+    expect(wrapper.text()).toContain("00:05");
+    expect(wrapper.text()).toContain("第一个亮点");
     expect(wrapper.text()).toContain("标签一");
   });
 
@@ -97,6 +102,7 @@ describe("WorkbenchPanel", () => {
   });
 
   it("sync button calls syncAnalysis with the current provider config", async () => {
+    syncAnalysis.mockResolvedValueOnce({ notion: true });
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-sync").trigger("click");
     await flushPromises();
@@ -105,7 +111,7 @@ describe("WorkbenchPanel", () => {
       obsidian_vault_path: "",
       feishu_app_id: "", feishu_app_secret: "", feishu_folder_token: "",
     });
-    expect(notify).toHaveBeenCalledWith("同步完成", "success");
+    expect(notify).toHaveBeenCalledWith("Notion 同步成功", "success");
   });
 
   it("sync button with notion/feishu credentials includes them in the request", async () => {
@@ -151,24 +157,21 @@ describe("WorkbenchPanel", () => {
     expect(copyToClipboard).toHaveBeenCalledWith("这是摘要内容");
   });
 
-  it("chapter list with one row renders duration info and seek works via store.seekTo", async () => {
-    const store = useAppStore();
-    const seekTo = vi.fn();
-    store.registerSeekTo(seekTo);
+  it("chapter list with one row seeks the local player on click", async () => {
+    // The chapter row's click handler calls the component's own local seekTo
+    // (which drives the iframe/video player) directly, not store.seekTo —
+    // registerSeekTo only exposes it *to* the store for other consumers.
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     const chapterRows = wrapper.findAll(".vs-chap");
     expect(chapterRows).toHaveLength(1);
     await chapterRows[0].trigger("click");
-    expect(seekTo).toHaveBeenCalledWith(10);
+    expect(debugLog).toHaveBeenCalledWith("[Player] Seeking to:", 10);
   });
 
-  it("highlights with timestamps call seek via store on click", async () => {
-    const store = useAppStore();
-    const seekTo = vi.fn();
-    store.registerSeekTo(seekTo);
+  it("highlights with timestamps seek the local player on click", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.findAll(".vs-hl")[0].trigger("click");
-    expect(seekTo).toHaveBeenCalledWith(5);
+    expect(debugLog).toHaveBeenCalledWith("[Player] Seeking to:", 5);
   });
 
   it("tabs switch and toggle visibility of summary / reading / chapter / subs sections", async () => {
@@ -194,9 +197,11 @@ describe("WorkbenchPanel", () => {
     expect(images[1].attributes("src")).toBe("b.jpg");
   });
 
-  it("documents (Xiaohongshu) show the reading tab as the default and overview as document-styled", () => {
-    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, source: "Xiaohongshu" } }) });
-    expect(wrapper.get("#wb-chap-label").text()).toBe("文档浏览");
+  it("document-type content (e.g. article) labels the chapter list 目录", () => {
+    // docMode is driven by content_type (see isDocument in lib/content.js), not
+    // by platform/source.
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, content_type: "article" } }) });
+    expect(wrapper.get("#wb-chap-label").text()).toBe("目录");
   });
 
   it("proofread button triggers confirm dialog and proofreading API", async () => {
@@ -216,13 +221,15 @@ describe("WorkbenchPanel", () => {
     await deleteBtn[0].trigger("click");
     await flushPromises();
     expect(confirmDialog).toHaveBeenCalled();
-    expect(deleteAnalyses).toHaveBeenCalledWith("v1");
+    // onDeleteRecord calls deleteAnalyses([videoId]) — a single-element batch,
+    // matching the bulk-delete API shape used elsewhere in the app.
+    expect(deleteAnalyses).toHaveBeenCalledWith(["v1"]);
   });
 
-  it("renders receipt line that includes platform and summary time", () => {
+  it("renders receipt line with the summary processing time", () => {
     const data = makeData({ procTime: "5.1" });
     const wrapper = mountPanel({ videoId: "v1", data });
     expect(wrapper.text()).toContain("5.1s");
-    expect(wrapper.text()).toContain("bilibili");
+    expect(wrapper.text()).toContain("总结完成");
   });
 });

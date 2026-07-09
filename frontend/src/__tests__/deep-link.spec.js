@@ -6,6 +6,7 @@
 // createWebHashHistory 在模块创建时快照 location，所以必须先设置 hash、再用
 // vi.resetModules + 动态导入拿到"以该 hash 启动"的全新 router/App。
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 
 vi.mock("../lib/ui.js", () => ({
@@ -39,7 +40,9 @@ async function mountAt(hash) {
   window.location.hash = hash;
   const { router } = await import("../router.js");
   const { default: App } = await import("../App.vue");
-  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router] } });
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router, pinia] } });
   window.__vidsightApp = wrapper.vm;
   await router.isReady();
   await flushPromises();

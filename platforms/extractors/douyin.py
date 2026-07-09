@@ -33,7 +33,7 @@ def extract(url: str) -> ContentItem:
     title = clean_text(detail.get("desc") or "抖音内容")
     author_data = detail.get("author") or {}
     author = author_data.get("nickname")
-    avatar = ((author_data.get("avatar_larger") or {}).get("url_list") or [None])[0]
+    avatar = author_avatar_url(author_data)
     description = clean_text(detail.get("desc") or "") or None
 
     base_info = dict(
@@ -290,6 +290,18 @@ def image_album_urls(images: object) -> list[str]:
 def first_cover(video: dict) -> str | None:
     for key in ("cover", "origin_cover", "dynamic_cover"):
         url_list = ((video.get(key) or {}).get("url_list")) or []
+        if url_list:
+            return url_list[0].replace("http://", "https://", 1)
+    return None
+
+
+def author_avatar_url(author: dict) -> str | None:
+    # avatar_larger only appears on the signed web-detail API response; the
+    # unsigned share-page fallback (the actual path in use while a_bogus
+    # signing is unimplemented, see fetch_detail_from_api) only has
+    # avatar_medium/avatar_thumb, so all three must be tried in order.
+    for key in ("avatar_larger", "avatar_medium", "avatar_thumb"):
+        url_list = ((author.get(key) or {}).get("url_list")) or []
         if url_list:
             return url_list[0].replace("http://", "https://", 1)
     return None

@@ -139,7 +139,7 @@ def test_extract_video_note(monkeypatch):
         "noteId": "vid123",
         "title": "视频笔记",
         "desc": "描述",
-        "user": {"nickname": "作者", "avatar": "https://example.com/avatar.jpg"},
+        "user": {"nickname": "作者", "avatar": "http://example.com/avatar.jpg"},
         "video": {
             "media": {"stream": {"h264": [{"masterUrl": "https://e.com/v.mp4"}]}},
             "capa": {"duration": 30},
@@ -157,6 +157,7 @@ def test_extract_video_note(monkeypatch):
     assert item.platform == "xiaohongshu"
     assert item.info.content_type == "video"
     assert item.info.author == "作者"
+    # http is upgraded to https so the browser does not block it as mixed content
     assert item.info.owner_pic == "https://example.com/avatar.jpg"
     assert item.info.duration == 30
     assert item.media_url == "https://e.com/v.mp4"

@@ -184,7 +184,7 @@ def test_item_shape_unchanged(db):
 
     item = library.list_analyses(db, q="shape test")["items"][0]
     assert set(item.keys()) == {
-        "id", "title", "owner", "description", "pic", "duration",
+        "id", "title", "owner", "owner_pic", "description", "pic", "duration",
         "source_url", "embed_url", "source", "platform", "media_url",
         "images", "content_type", "created_at", "keywords", "overview",
     }

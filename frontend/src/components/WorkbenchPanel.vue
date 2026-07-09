@@ -333,7 +333,7 @@ defineExpose({
           </div>
           <div class="vs-card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
               <div style="display: flex; align-items: center; gap: 10px;">
-                  <div id="wb-author-avatar" style="width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; overflow: hidden; background: var(--ink-3);"><img v-if="ownerPic" :src="ownerPic" alt="" style="width:100%; height:100%; object-fit:cover;" referrerpolicy="no-referrer" /><div v-else style="width:30px; height:30px;"></div></div>
+                  <div id="wb-author-avatar" style="width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; overflow: hidden; background: var(--ink-3);"><img v-if="ownerPic" :src="ownerPic" alt="" style="width:100%; height:100%; object-fit:cover;" referrerpolicy="no-referrer" /></div>
                   <div style="flex: 1; min-width: 0;">
                       <div id="wb-author" style="font-size: 13px; font-weight: 600; color: var(--fg);">{{ video?.owner || '作者' }}</div>
                       <div id="wb-author-handle" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">@{{ video?.source || 'unknown' }}</div>
