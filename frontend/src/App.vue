@@ -128,6 +128,8 @@ onMounted(async () => {
   } else {
     showScreen("home");
   }
+  // 无论从哪个页面刷新，侧边栏浏览历史都需要加载
+  loadLibrary();
 });
 
 onUnmounted(() => {
