@@ -127,6 +127,37 @@ describe("ReadingPanel search", () => {
     expect(paragraphs[1].classes()).toContain("vs-search-dim");
     vi.useRealTimers();
   });
+
+  it("shows a match count and enables prev/next once a search term matches something", async () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.find(".vs-reading-search-input").setValue("句子1");
+    await new Promise((r) => setTimeout(r, 160));
+    await wrapper.vm.$nextTick();
+    // "句子1" only appears in paragraph 0 (lines 句子0..句子4); paragraph 1
+    // (句子5, 句子6) doesn't contain it, so there's exactly 1 match, not 2.
+    expect(wrapper.find(".vs-search-nav-count").text()).toBe("1 / 1");
+    expect(wrapper.find(".vs-search-nav-next").attributes("disabled")).toBeUndefined();
+  });
+
+  it("next/prev wrap around and scroll the matched paragraph into view", async () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    await wrapper.find(".vs-reading-search-input").setValue("句子");
+    await new Promise((r) => setTimeout(r, 160));
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".vs-search-nav-count").text()).toBe("1 / 2");
+    await wrapper.find(".vs-search-nav-next").trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".vs-search-nav-count").text()).toBe("2 / 2");
+    await wrapper.find(".vs-search-nav-next").trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".vs-search-nav-count").text()).toBe("1 / 2");
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("shows no match-nav controls when the search box is empty", () => {
+    const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
+    expect(wrapper.find(".vs-search-nav-count").exists()).toBe(false);
+  });
 });
 
 describe("ReadingPanel playback sync", () => {

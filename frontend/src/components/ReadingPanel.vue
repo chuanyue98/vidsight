@@ -169,6 +169,50 @@ defineExpose({ updatePlaybackTime, requestProofread, isProofreading, proofreadin
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
 
+const blockRefs = [];
+watch(renderableBlocks, () => { blockRefs.length = 0; });
+
+const matchPositions = computed(() => {
+  const q = debouncedQuery.value;
+  const positions = [];
+  if (!q) return positions;
+  if (hasBlocks.value) {
+    renderableBlocks.value.forEach((b, i) => {
+      if (b.kind === "text" && b.text.toLowerCase().includes(q)) positions.push(i);
+    });
+  } else {
+    paragraphs.value.forEach((para, i) => {
+      if (para.map((l) => l.text).join(" ").toLowerCase().includes(q)) positions.push(i);
+    });
+  }
+  return positions;
+});
+
+const currentMatchPos = ref(-1);
+watch(matchPositions, (positions) => {
+  currentMatchPos.value = positions.length ? 0 : -1;
+});
+
+const matchCountLabel = computed(() =>
+  currentMatchPos.value >= 0 ? `${currentMatchPos.value + 1} / ${matchPositions.value.length}` : ""
+);
+
+function scrollToCurrentMatch() {
+  const blockIndex = matchPositions.value[currentMatchPos.value];
+  if (blockIndex === undefined) return;
+  nextTick(() => {
+    const el = hasBlocks.value ? blockRefs[blockIndex] : paragraphRefs[blockIndex];
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+}
+
+function gotoMatch(delta) {
+  const count = matchPositions.value.length;
+  if (count === 0) return;
+  currentMatchPos.value = (currentMatchPos.value + delta + count) % count;
+  scrollToCurrentMatch();
+}
+
 function seek(seconds) {
   readingBridge.seekTo?.(seconds);
 }
@@ -186,6 +230,11 @@ function seek(seconds) {
         style="width: 100%; padding: 6px 10px 6px 32px; font-size: 12.5px;"
         placeholder="在字幕中搜索..."
       />
+      <div v-if="debouncedQuery" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); display:flex; align-items:center; gap:4px;">
+        <span class="vs-mono vs-search-nav-count" style="font-size:11px; color:var(--fg-muted); min-width:36px; text-align:right;">{{ matchCountLabel || "0 / 0" }}</span>
+        <button type="button" class="vs-btn ghost icon vs-search-nav-prev" style="width:22px; height:22px; padding:0;" :disabled="matchPositions.length === 0" @click="gotoMatch(-1)"><span class="material-symbols-outlined" style="font-size:16px;">expand_less</span></button>
+        <button type="button" class="vs-btn ghost icon vs-search-nav-next" style="width:22px; height:22px; padding:0;" :disabled="matchPositions.length === 0" @click="gotoMatch(1)"><span class="material-symbols-outlined" style="font-size:16px;">expand_more</span></button>
+      </div>
     </div>
     <template v-if="hasBlocks">
       <template v-for="(item, i) in renderableBlocks" :key="i">
@@ -193,6 +242,7 @@ function seek(seconds) {
         <component
           v-else
           :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+          :ref="el => { if (el) blockRefs[i] = el.$el || el; }"
           class="vs-searchable-block"
           :class="searchClass(item.text)"
           :style="item.type === 'heading'
