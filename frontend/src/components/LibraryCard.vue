@@ -15,7 +15,7 @@ const props = defineProps({
   batchMode: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
 });
-const emit = defineEmits(["open", "toggle-select", "filter-keyword"]);
+const emit = defineEmits(["open", "toggle-select", "filter-keyword", "delete"]);
 
 const imageUrl = computed(() => firstImage(props.item));
 const sourceLabel = computed(() => platformLabel(props.item));
@@ -60,6 +60,9 @@ function openExport(format) {
         </button>
         <button class="lib-action-btn" title="导出文本" @click.stop="openExport('text')">
           <span class="material-symbols-outlined" style="font-size:16px;">article</span>
+        </button>
+        <button class="lib-action-btn" title="删除" @click.stop="emit('delete', item.id)">
+          <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
         </button>
       </div>
     </div>

@@ -15,10 +15,11 @@ vi.mock("../../lib/api.js", () => ({
     feishu_app_id: "", feishu_app_secret: "", feishu_folder_token: "",
   })),
   proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
+  deleteAnalyses: vi.fn(() => Promise.resolve({})),
 }));
 
 import { notify, copyToClipboard, confirmDialog } from "../../lib/ui.js";
-import { syncAnalysis, getAnalysisConfig, proofreadSubtitles } from "../../lib/api.js";
+import { syncAnalysis, getAnalysisConfig, proofreadSubtitles, deleteAnalyses } from "../../lib/api.js";
 
 const VIDEO_BASE = {
   id: "v1",
@@ -240,6 +241,18 @@ describe("WorkbenchPanel", () => {
     expect(confirmDialog).toHaveBeenCalledTimes(1);
     expect(proofreadSubtitles).toHaveBeenCalledWith("v1");
     expect(wrapper.emitted("refresh")).toHaveLength(1);
+  });
+
+  it("more-menu delete option confirms, deletes, and emits deleted", async () => {
+    deleteAnalyses.mockResolvedValueOnce({});
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.get("#btn-wb-more").trigger("click");
+    await wrapper.get("#btn-wb-delete").trigger("click");
+    await flushPromises();
+
+    expect(confirmDialog).toHaveBeenCalled();
+    expect(deleteAnalyses).toHaveBeenCalledWith(["v1"]);
+    expect(wrapper.emitted("deleted")).toHaveLength(1);
   });
 
   it("forwards requestProofread/isProofreading/proofreadingVideoId/updatePlaybackTime to the nested ReadingPanel", async () => {

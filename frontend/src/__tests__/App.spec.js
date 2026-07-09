@@ -199,6 +199,21 @@ describe("App.vue", () => {
     expect(wrapper.get("#wb-title").text()).toBe("校对后的标题");
   });
 
+  it("navigates to the library screen and refreshes it when the workbench emits deleted", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+    expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
+
+    listAnalyses.mockClear();
+    wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).vm.$emit("deleted");
+    await flushPromises();
+
+    expect(wrapper.find("#screen-library").isVisible()).toBe(true);
+    expect(wrapper.find("#screen-workbench").isVisible()).toBe(false);
+    expect(listAnalyses).toHaveBeenCalled();
+  });
+
   it("open-chat from WorkbenchPanel opens the ChatDrawer", async () => {
     const wrapper = mountApp();
     await wrapper.vm.viewDetail("vid-1");

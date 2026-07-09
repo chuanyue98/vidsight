@@ -390,4 +390,22 @@ describe("LibraryPanel", () => {
     await nextTick();
     expect(wrapper.find(".lib-search-wrapper input").element.value).toBe("AI知识库");
   });
+
+  it("deleting a single card confirms, calls deleteAnalyses with one id, and reloads", async () => {
+    const wrapper = await mountWithItems([item("v1"), item("v2")]);
+    listAnalyses.mockResolvedValue({ items: [item("v2")], total: 1 });
+    await wrapper.findAllComponents(LibraryCard).at(0).vm.$emit("delete", "v1");
+    await flushPromises();
+    expect(confirmDialog).toHaveBeenCalled();
+    expect(deleteAnalyses).toHaveBeenCalledWith(["v1"]);
+    expect(libraryBridge.onLibraryChanged).toHaveBeenCalled();
+  });
+
+  it("does not delete when the confirm dialog is cancelled", async () => {
+    confirmDialog.mockResolvedValueOnce(false);
+    const wrapper = await mountWithItems([item("v1")]);
+    await wrapper.findComponent(LibraryCard).vm.$emit("delete", "v1");
+    await flushPromises();
+    expect(deleteAnalyses).not.toHaveBeenCalled();
+  });
 });

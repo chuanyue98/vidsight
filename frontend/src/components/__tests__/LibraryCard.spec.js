@@ -99,4 +99,11 @@ describe("LibraryCard", () => {
     expect(wrapper.emitted("filter-keyword")).toEqual([["AI"]]);
     expect(wrapper.emitted("open")).toBeUndefined();
   });
+
+  it("delete button emits delete with the item id and does not emit open", async () => {
+    const wrapper = mount(LibraryCard, { props: { item: baseItem } });
+    await wrapper.find('button[title="删除"]').trigger("click");
+    expect(wrapper.emitted("delete")).toEqual([["id-1"]]);
+    expect(wrapper.emitted("open")).toBeUndefined();
+  });
 });

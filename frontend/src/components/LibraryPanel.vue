@@ -132,6 +132,24 @@ async function deleteSelected() {
   }
 }
 
+async function deleteOne(id) {
+  const confirmed = await confirmDialog({
+    title: "删除记录",
+    message: "将永久删除这条分析记录，此操作不可撤销。",
+    okText: "删除",
+  });
+  if (!confirmed) return;
+  try {
+    await deleteAnalyses([id]);
+    notify("删除成功", "success");
+    await load();
+    libraryBridge.onLibraryChanged?.();
+  } catch (e) {
+    reportError("Delete one failed:", e);
+    notify("删除失败: " + e.message, "error");
+  }
+}
+
 async function clearAll() {
   const confirmed = await confirmDialog({
     title: "清空所有记录",
@@ -216,6 +234,7 @@ async function clearAll() {
         @open="openDetail(it.id)"
         @toggle-select="toggleSelect(it.id)"
         @filter-keyword="query = $event"
+        @delete="deleteOne(it.id)"
       />
     </div>
     <button v-if="items.length < total" class="vs-btn" style="align-self: center;" :disabled="loadingMore" @click="loadMore">

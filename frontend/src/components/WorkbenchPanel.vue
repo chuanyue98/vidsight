@@ -2,8 +2,8 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { formatDate, formatDuration, isDocument } from "../lib/content.js";
 import { debugLog } from "../lib/debug.js";
-import { notify, copyToClipboard } from "../lib/ui.js";
-import { syncAnalysis, getAnalysisConfig } from "../lib/api.js";
+import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
+import { syncAnalysis, getAnalysisConfig, deleteAnalyses } from "../lib/api.js";
 import { readingBridge } from "../lib/readingBridge.js";
 import ReadingPanel from "./ReadingPanel.vue";
 
@@ -11,7 +11,7 @@ const props = defineProps({
   videoId: { type: [String, Number], default: null },
   data: { type: Object, default: null },
 });
-const emit = defineEmits(["open-chat", "open-rewrite", "refresh"]);
+const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted"]);
 
 const activeTab = ref("summary");
 const readingPanelRef = ref(null);
@@ -211,6 +211,24 @@ function onOpenRewrite() {
   emit("open-rewrite");
 }
 
+async function onDeleteRecord() {
+  if (!props.videoId) return;
+  moreMenuOpen.value = false;
+  const confirmed = await confirmDialog({
+    title: "删除记录",
+    message: "将永久删除这条分析记录，此操作不可撤销。",
+    okText: "删除",
+  });
+  if (!confirmed) return;
+  try {
+    await deleteAnalyses([props.videoId]);
+    notify("删除成功", "success");
+    emit("deleted");
+  } catch (err) {
+    notify("删除失败: " + err.message, "error");
+  }
+}
+
 // --- Chapters / highlights / tags / thoughts ---
 const chapterLabel = computed(() => (docMode.value ? "目录" : "章节"));
 const chapterCount = computed(() => (summary.value?.chapter_outline ? summary.value.chapter_outline.length : 0));
@@ -283,6 +301,8 @@ defineExpose({
                   <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
                   <button type="button" id="btn-wb-rewrite-menu" @click="onOpenRewrite"><span class="material-symbols-outlined mi-sm">edit_note</span>AI 总结改写</button>
                   <button type="button" id="btn-wb-proofread" @click="onProofread"><span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对</button>
+                  <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
+                  <button type="button" id="btn-wb-delete" @click="onDeleteRecord"><span class="material-symbols-outlined mi-sm">delete</span>删除记录</button>
               </div>
           </div>
       </div>
