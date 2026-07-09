@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import ReadingPanel from "../ReadingPanel.vue";
 import ImageCarousel from "../ImageCarousel.vue";
-import { readingBridge } from "../../lib/readingBridge.js";
+import { useAppStore } from "../../stores/app.js";
 
 vi.mock("../../lib/ui.js", () => ({
   notify: vi.fn(),
@@ -26,11 +27,8 @@ const blocksTranscript = {
 };
 
 beforeEach(() => {
-  readingBridge.seekTo = null;
-  // jsdom doesn't implement scrollIntoView; mock it globally (not just in the
-  // one test that asserts on it) so every playback-sync test that triggers a
-  // paragraph transition doesn't throw an unhandled rejection from inside the
-  // component's own `nextTick(() => el?.scrollIntoView(...))` callback.
+  const pinia = createPinia();
+  setActivePinia(pinia);
   Element.prototype.scrollIntoView = vi.fn();
 });
 
@@ -67,17 +65,19 @@ describe("ReadingPanel transcript parsing", () => {
     expect(paragraphs[1].text()).toBe("第二段");
   });
 
-  it("calls readingBridge.seekTo when a time-anchor is clicked", async () => {
+  it("calls store.seekTo when a time-anchor is clicked", async () => {
+    const store = useAppStore();
     const seekTo = vi.fn();
-    readingBridge.seekTo = seekTo;
+    store.registerSeekTo(seekTo);
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     await wrapper.find(".vs-paragraph .time-anchor").trigger("click");
     expect(seekTo).toHaveBeenCalledWith(0);
   });
 
-  it("calls readingBridge.seekTo when a line span is clicked", async () => {
+  it("calls store.seekTo when a line span is clicked", async () => {
+    const store = useAppStore();
     const seekTo = vi.fn();
-    readingBridge.seekTo = seekTo;
+    store.registerSeekTo(seekTo);
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     const secondLine = wrapper.findAll(".rline")[1];
     await secondLine.trigger("click");
@@ -254,7 +254,7 @@ describe("ReadingPanel proofread", () => {
     vi.clearAllMocks();
     confirmDialog.mockResolvedValue(true);
     proofreadSubtitles.mockResolvedValue({ status: "ok" });
-    readingBridge.videoId = "vid-1";
+    useAppStore().readingVideoId = "vid-1";
   });
 
   it("shows a non-blocking badge (teleported to body) while proofreading and hides it after", async () => {

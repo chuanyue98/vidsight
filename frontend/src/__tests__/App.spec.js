@@ -1,9 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import App from "../App.vue";
-import { readingBridge } from "../lib/readingBridge.js";
-import { libraryBridge } from "../lib/libraryBridge.js";
-import { processingBridge } from "../lib/processingBridge.js";
+import { useAppStore } from "../stores/app.js";
 import { router } from "../router.js";
 
 vi.mock("../lib/ui.js", () => ({
@@ -52,7 +51,9 @@ const DETAIL_FIXTURE = {
 
 let mounted = [];
 function mountApp() {
-  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router] } });
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const wrapper = mount(App, { attachTo: document.body, global: { plugins: [pinia, router] } });
   mounted.push(wrapper);
   return wrapper;
 }
@@ -60,8 +61,6 @@ function mountApp() {
 describe("App.vue", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    readingBridge.transcript = null;
-    readingBridge.videoId = null;
     getAnalysisDetail.mockResolvedValue(DETAIL_FIXTURE);
     Element.prototype.scrollIntoView = vi.fn();
     localStorage.removeItem("vidsight_active_job");
@@ -84,7 +83,8 @@ describe("App.vue", () => {
   it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
     const wrapper = mountApp();
     expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
-    libraryBridge.refreshTick++;
+    const store = useAppStore();
+    store.refreshLibrary();
     await flushPromises();
     expect(listAnalyses).toHaveBeenCalled();
   });
@@ -149,26 +149,29 @@ describe("App.vue", () => {
     expect(proofreadSubtitles).toHaveBeenCalledWith("vid-1");
   });
 
-  it("processingBridge.onStart switches to the processing screen", async () => {
+  it("store.onProcessingStart switches to the processing screen", async () => {
     const wrapper = mountApp();
-    processingBridge.onStart();
+    const store = useAppStore();
+    store.onProcessingStart();
     await wrapper.vm.$nextTick();
     expect(wrapper.find("#screen-processing").isVisible()).toBe(true);
   });
 
-  it("processingBridge.onComplete stores the data and switches to the workbench screen", async () => {
+  it("store.onProcessingComplete stores the data and switches to the workbench screen", async () => {
     const wrapper = mountApp();
-    processingBridge.onComplete({ video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
+    const store = useAppStore();
+    store.onProcessingComplete({ video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
     await flushPromises();
-    expect(wrapper.vm.currentVideoId).toBe("vid-2");
+    expect(store.currentVideoId).toBe("vid-2");
     expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
     expect(wrapper.get("#wb-title").text()).toBe("解析完成的标题");
   });
 
-  it("processingBridge.onExit switches back to the home screen", async () => {
+  it("store.onProcessingExit switches back to the home screen", async () => {
     const wrapper = mountApp();
-    processingBridge.onStart();
-    processingBridge.onExit();
+    const store = useAppStore();
+    store.onProcessingStart();
+    store.onProcessingExit();
     await wrapper.vm.$nextTick();
     expect(wrapper.find("#screen-home").isVisible()).toBe(true);
   });

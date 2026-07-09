@@ -1,6 +1,8 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from "vue";
 import { router } from "./router.js";
+import { getAnalysisDetail } from "./lib/api.js";
+import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
 import LibraryPanel from "./components/LibraryPanel.vue";
 import ProcessingPanel from "./components/ProcessingPanel.vue";
@@ -8,46 +10,40 @@ import WorkbenchPanel from "./components/WorkbenchPanel.vue";
 import ChatDrawer from "./components/ChatDrawer.vue";
 import RewriteModal from "./components/RewriteModal.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
-import { listAnalyses, getAnalysisDetail } from "./lib/api.js";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
-import { debugLog, reportError } from "./lib/debug.js";
+import { debugLog } from "./lib/debug.js";
 import { notify } from "./lib/ui.js";
-import { libraryBridge } from "./lib/libraryBridge.js";
-import { processingBridge } from "./lib/processingBridge.js";
+
+const store = useAppStore();
 
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
 
 const processingPanelRef = ref(null);
 const workbenchPanelRef = ref(null);
 
-const activeScreen = ref(null);
-const currentVideoId = ref(null);
-const libraryItems = ref([]);
-const libraryTotal = ref(0);
-const workbenchData = ref(null);
-const currentlyLoadingId = ref(null);
-const chatOpen = ref(false);
-const rewriteOpen = ref(false);
-
 async function loadLibrary() {
-  try {
-    const data = await listAnalyses({ limit: 20 });
-    libraryItems.value = data.items || [];
-    libraryTotal.value = data.total || 0;
-  } catch (e) {
-    reportError("Library sync failed", e);
-  }
+  await store.loadLibrary();
 }
 
+store.registerViewDetail(viewDetail);
+store.registerOnLibraryChanged(loadLibrary);
+store.registerOnProcessingStart(() => showScreen("processing"));
+store.registerOnProcessingComplete((finalData, finalDuration) => {
+  store.workbenchData = { ...finalData, procTime: finalDuration };
+  store.currentVideoId = finalData?.video?.id || finalData?.video?.bvid;
+  showScreen("workbench");
+});
+store.registerOnProcessingExit(() => showScreen("home"));
+
 function showScreen(name) {
-  if (activeScreen.value === name) return;
-  activeScreen.value = name;
+  if (store.activeScreen === name) return;
+  store.activeScreen = name;
   debugLog("[View] Switching to:", name);
   const currentRoute = router.currentRoute.value;
   if (currentRoute && currentRoute.name !== name) {
     if (name === "workbench") {
-      if (currentVideoId.value) {
-        router.push({ name, params: { id: currentVideoId.value } }).catch(() => {});
+      if (store.currentVideoId) {
+        router.push({ name, params: { id: store.currentVideoId } }).catch(() => {});
       } else {
         router.push({ name: "home" }).catch(() => {});
       }
@@ -56,7 +52,7 @@ function showScreen(name) {
     }
   }
   if (name === "home") loadLibrary();
-  if (name === "library") libraryBridge.refreshTick++;
+  if (name === "library") store.refreshLibrary();
 }
 
 async function viewDetail(id) {
@@ -64,8 +60,8 @@ async function viewDetail(id) {
     notify("AI 字幕校对进行中，请稍候再切换", "info");
     return;
   }
-  if (currentlyLoadingId.value === id) return;
-  currentlyLoadingId.value = id;
+  if (store.currentlyLoadingId === id) return;
+  store.currentlyLoadingId = id;
   const currentRoute = router.currentRoute.value;
   if (currentRoute && (currentRoute.name !== "workbench" || String(currentRoute.params.id) !== String(id))) {
     await router.push({ name: "workbench", params: { id } }).catch(() => {});
@@ -78,31 +74,31 @@ async function viewDetail(id) {
       debugLog("[Data] Discarding stale fetch or navigated away for:", id);
       return;
     }
-    workbenchData.value = data;
-    currentVideoId.value = id;
+    store.workbenchData = data;
+    store.currentVideoId = id;
     showScreen("workbench");
   } catch (e) {
     reportError("View detail failed:", e);
     notify("无法加载记录: " + e.message, "error");
-    const fallbackScreen = ["home", "processing", "library"].find((s) => activeScreen.value === s) || "home";
+    const fallbackScreen = ["home", "processing", "library"].find((s) => store.activeScreen === s) || "home";
     router.push({ name: fallbackScreen }).catch(() => {});
   } finally {
-    if (currentlyLoadingId.value === id) currentlyLoadingId.value = null;
+    if (store.currentlyLoadingId === id) store.currentlyLoadingId = null;
   }
 }
 
 function onWorkbenchRefresh() {
-  if (currentVideoId.value) viewDetail(currentVideoId.value);
+  if (store.currentVideoId) viewDetail(store.currentVideoId);
 }
 
 function onWorkbenchDeleted() {
-  libraryBridge.onLibraryChanged?.();
+  store.refreshLibrary();
   showScreen("library");
 }
 
 function onRewriteSuccess() {
-  rewriteOpen.value = false;
-  if (currentVideoId.value) viewDetail(currentVideoId.value);
+  store.rewriteOpen = false;
+  if (store.currentVideoId) viewDetail(store.currentVideoId);
 }
 
 function onMessage(event) {
@@ -119,14 +115,9 @@ function onMessage(event) {
 onMounted(async () => {
   window.addEventListener("message", onMessage);
 
-  // 必须等初始导航完成再读路由：带 #/library 等 hash 直接打开时，此刻
-  // currentRoute 还是 START_LOCATION（name=undefined），兜底 showScreen("home")
-  // 的 push 会与未完成的初始导航互相触发 afterEach，形成导航死循环。
   await router.isReady();
-  // 无论从哪个页面刷新，侧边栏浏览历史都需要加载
   loadLibrary();
-  // 等待期间 afterEach 或 processingBridge 可能已经同步过屏幕，别覆盖它
-  if (activeScreen.value !== null) return;
+  if (store.activeScreen !== null) return;
   const currentRoute = router.currentRoute.value;
   if (currentRoute && currentRoute.name === "workbench" && currentRoute.params.id) {
     viewDetail(currentRoute.params.id);
@@ -141,19 +132,6 @@ onUnmounted(() => {
   window.removeEventListener("message", onMessage);
 });
 
-// Bridge callbacks: LibraryPanel 点卡片打开详情、删改后刷新侧边栏
-libraryBridge.viewDetail = viewDetail;
-libraryBridge.onLibraryChanged = loadLibrary;
-
-// Bridge callbacks: ProcessingPanel 开始时切到解析屏幕，完成后渲染工作台，取消/失败态退出返回首页
-processingBridge.onStart = () => showScreen("processing");
-processingBridge.onComplete = (finalData, finalDuration) => {
-  workbenchData.value = { ...finalData, procTime: finalDuration };
-  currentVideoId.value = finalData?.video?.id || finalData?.video?.bvid;
-  showScreen("workbench");
-};
-processingBridge.onExit = () => showScreen("home");
-
 defineExpose({
   requestProofread: () => workbenchPanelRef.value?.requestProofread(),
   updatePlaybackTime: (t) => workbenchPanelRef.value?.updatePlaybackTime(t),
@@ -163,14 +141,13 @@ defineExpose({
   handleFileUpload: (file) => processingPanelRef.value?.handleFileUpload(file),
   showScreen,
   viewDetail,
-  get currentVideoId() { return currentVideoId.value; },
+  get currentVideoId() { return store.currentVideoId; },
 });
 </script>
 
 <template>
 <div class="app-root">
 
-    <!-- Sidebar History -->
     <aside id="sidebar" class="vs-side" style="width: 244px; flex-shrink: 0;">
         <div class="brand-row">
             <div class="vs-mark" id="btn-brand-home" @click="showScreen('home')">
@@ -189,10 +166,10 @@ defineExpose({
         <div class="scroll">
             <div class="group-label">
                 <span>浏览历史</span>
-                <span class="ct" id="history-count">{{ libraryTotal }}</span>
+                <span class="ct" id="history-count">{{ store.libraryTotal }}</span>
             </div>
             <div id="history-list">
-                <div v-for="item in libraryItems.slice(0, 15)" :key="item.id" class="vs-history-item" @click="viewDetail(item.id)">
+                <div v-for="item in store.libraryItems.slice(0, 15)" :key="item.id" class="vs-history-item" @click="viewDetail(item.id)">
                     <div class="thumb">
                         <img v-if="firstImage(item)" :src="firstImage(item)" referrerpolicy="no-referrer" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
                         <div v-else style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">{{ platformLabel(item).slice(0, 2) }}</div>
@@ -207,65 +184,57 @@ defineExpose({
         </div>
 
         <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" :class="{ active: activeScreen === 'library' }" type="button" aria-label="内容库" data-tip="内容库" @click="showScreen('library')"><span class="material-symbols-outlined mi-md">video_library</span></button>
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" :class="{ active: activeScreen === 'settings' }" type="button" aria-label="设置" data-tip="设置" @click="showScreen('settings')"><span class="material-symbols-outlined mi-md">settings</span></button>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" :class="{ active: store.activeScreen === 'library' }" type="button" aria-label="内容库" data-tip="内容库" @click="showScreen('library')"><span class="material-symbols-outlined mi-md">video_library</span></button>
+            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" :class="{ active: store.activeScreen === 'settings' }" type="button" aria-label="设置" data-tip="设置" @click="showScreen('settings')"><span class="material-symbols-outlined mi-md">settings</span></button>
             <div style="flex: 1;"></div>
             <div class="vs-mono" style="font-size: 10px; color: var(--fg-disabled);">V2.4.2</div>
         </div>
     </aside>
 
-    <!-- Main Screens Container -->
     <div id="screens" style="flex: 1; min-width: 0; display: flex; flex-direction: column;">
 
-        <!-- HOME SCREEN -->
-        <section id="screen-home" class="vs-home vs-screen" v-show="activeScreen === 'home'">
+        <section id="screen-home" class="vs-home vs-screen" v-show="store.activeScreen === 'home'">
             <HomeScreen
-              :items="libraryItems"
-              :total="libraryTotal"
+              :items="store.libraryItems"
+              :total="store.libraryTotal"
               @parse="processingPanelRef?.startParse($event)"
               @upload="processingPanelRef?.handleFileUpload($event)"
               @open="viewDetail"
             />
         </section>
 
-        <!-- LIBRARY SCREEN -->
-        <section id="screen-library" class="vs-screen" v-show="activeScreen === 'library'" style="flex-direction: column; padding: 24px 32px;">
+        <section id="screen-library" class="vs-screen" v-show="store.activeScreen === 'library'" style="flex-direction: column; padding: 24px 32px;">
             <LibraryPanel />
         </section>
 
-        <!-- PROCESSING SCREEN -->
-        <section id="screen-processing" class="vs-proc vs-screen" v-show="activeScreen === 'processing'">
+        <section id="screen-processing" class="vs-proc vs-screen" v-show="store.activeScreen === 'processing'">
             <ProcessingPanel ref="processingPanelRef" />
         </section>
 
-        <!-- WORKBENCH SCREEN -->
-        <section id="screen-workbench" class="vs-screen" v-show="activeScreen === 'workbench'" style="flex-direction: column;">
+        <section id="screen-workbench" class="vs-screen" v-show="store.activeScreen === 'workbench'" style="flex-direction: column;">
             <WorkbenchPanel
               ref="workbenchPanelRef"
-              :video-id="currentVideoId"
-              :data="workbenchData"
-              @open-chat="chatOpen = true"
-              @open-rewrite="rewriteOpen = true"
+              :video-id="store.currentVideoId"
+              :data="store.workbenchData"
+              @open-chat="store.chatOpen = true"
+              @open-rewrite="store.rewriteOpen = true"
               @refresh="onWorkbenchRefresh"
               @deleted="onWorkbenchDeleted"
             />
         </section>
 
-        <!-- SETTINGS SCREEN -->
-        <section id="screen-settings" class="vs-screen" v-show="activeScreen === 'settings'" style="flex-direction: column; padding: 24px 32px; overflow: hidden;">
+        <section id="screen-settings" class="vs-screen" v-show="store.activeScreen === 'settings'" style="flex-direction: column; padding: 24px 32px; overflow: hidden;">
             <div style="margin-bottom: 16px; display: flex; align-items: center; gap: 12px; width: 100%; max-width: 960px; margin-left: auto; margin-right: auto;">
                 <span class="material-symbols-outlined" style="color: var(--accent);">settings</span>
                 <h2 style="font-size: 18px; font-weight: 600;">系统设置</h2>
             </div>
-            <SettingsPanel :active="activeScreen === 'settings'" />
+            <SettingsPanel :active="store.activeScreen === 'settings'" />
         </section>
     </div>
 
-    <!-- Chat Drawer -->
-    <ChatDrawer :video-id="currentVideoId" :open="chatOpen" @close="chatOpen = false" />
+    <ChatDrawer :video-id="store.currentVideoId" :open="store.chatOpen" @close="store.chatOpen = false" />
 
-    <!-- AI Rewrite Modal -->
-    <RewriteModal :video-id="currentVideoId" :open="rewriteOpen" @close="rewriteOpen = false" @success="onRewriteSuccess" />
+    <RewriteModal :video-id="store.currentVideoId" :open="store.rewriteOpen" @close="store.rewriteOpen = false" @success="onRewriteSuccess" />
 
     <div id="toast-root" class="vs-toast-root" aria-live="polite" aria-atomic="true"></div>
 

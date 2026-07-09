@@ -4,8 +4,10 @@ import LibraryCard from "./LibraryCard.vue";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { reportError } from "../lib/debug.js";
-import { libraryBridge } from "../lib/libraryBridge.js";
+import { useAppStore } from "../stores/app.js";
 import { debounce } from "../lib/debounce.js";
+
+const store = useAppStore();
 
 const items = ref([]);
 const query = ref("");
@@ -75,7 +77,7 @@ async function loadMore() {
   }
 }
 
-watch(() => libraryBridge.refreshTick, load);
+watch(() => store.libraryRefreshTick, load);
 watch([platform, dateRange], load);
 
 const debouncedLoad = debounce(load, 300);
@@ -109,7 +111,7 @@ function toggleSelectAll() {
 }
 
 function openDetail(id) {
-  libraryBridge.viewDetail?.(id);
+  store.viewDetail(id);
 }
 
 async function deleteSelected() {
@@ -126,7 +128,7 @@ async function deleteSelected() {
     notify("删除成功", "success");
     selectedIds.value = new Set();
     await load();
-    libraryBridge.onLibraryChanged?.();
+    store.onLibraryChanged();
   } catch (e) {
     reportError("Delete selected failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -144,7 +146,7 @@ async function deleteOne(id) {
     await deleteAnalyses([id]);
     notify("删除成功", "success");
     await load();
-    libraryBridge.onLibraryChanged?.();
+    store.onLibraryChanged();
   } catch (e) {
     reportError("Delete one failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -162,7 +164,7 @@ async function clearAll() {
     await clearAllAnalyses();
     notify("记录已清空", "success");
     await load();
-    libraryBridge.onLibraryChanged?.();
+    store.onLibraryChanged();
   } catch (e) {
     reportError("Clear all failed:", e);
     notify("操作失败: " + e.message, "error");

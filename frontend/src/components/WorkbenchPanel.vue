@@ -4,7 +4,9 @@ import { formatDate, formatDuration, isDocument } from "../lib/content.js";
 import { debugLog } from "../lib/debug.js";
 import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
 import { syncAnalysis, getAnalysisConfig, deleteAnalyses } from "../lib/api.js";
-import { readingBridge } from "../lib/readingBridge.js";
+import { useAppStore } from "../stores/app.js";
+
+const store = useAppStore();
 import ReadingPanel from "./ReadingPanel.vue";
 
 const props = defineProps({
@@ -40,8 +42,8 @@ const showSummaryCol = computed(() => ["summary", "chapter", "thinking"].include
 const showReadingCol = computed(() => ["reading", "subs"].includes(activeTab.value));
 
 watch(() => props.data, () => { activeTab.value = "summary"; }, { immediate: true });
-watch(() => transcript.value, (t) => { readingBridge.transcript = t; }, { immediate: true });
-watch(() => props.videoId, (id) => { readingBridge.videoId = id; }, { immediate: true });
+watch(() => transcript.value, (t) => { store.transcript = t; }, { immediate: true });
+watch(() => props.videoId, (id) => { store.readingVideoId = id; }, { immediate: true });
 
 // --- Player ---
 const playerRef = ref(null);
@@ -69,7 +71,7 @@ function seekTo(seconds) {
   }
 }
 
-readingBridge.seekTo = seekTo;
+store.registerSeekTo(seekTo);
 
 function parseTimestamp(ts) {
   if (!ts) return 0;
