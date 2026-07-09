@@ -31,13 +31,14 @@ function generateId() {
 function migrateOldConfig() {
   const oldBase = localStorage.getItem("api_base");
   if (oldBase && !localStorage.getItem(PROVIDERS_KEY)) {
+    const oldTemp = parseFloat(localStorage.getItem("temperature"));
     const provider = {
       id: generateId(),
       name: "默认",
       api_base: oldBase,
       api_key: localStorage.getItem("api_key") || "",
       model: localStorage.getItem("model") || DEFAULT_CONFIG.model,
-      temperature: Number.isFinite(parseFloat(localStorage.getItem("temperature"))) ? parseFloat(localStorage.getItem("temperature")) : DEFAULT_CONFIG.temperature,
+      temperature: Number.isFinite(oldTemp) ? oldTemp : DEFAULT_CONFIG.temperature,
     };
     localStorage.setItem(PROVIDERS_KEY, JSON.stringify([provider]));
     localStorage.setItem(ACTIVE_KEY, provider.id);
@@ -51,7 +52,8 @@ function migrateOldConfig() {
 export function getProviders() {
   migrateOldConfig();
   try {
-    return JSON.parse(localStorage.getItem(PROVIDERS_KEY)) || [];
+    const data = JSON.parse(localStorage.getItem(PROVIDERS_KEY));
+    return Array.isArray(data) ? data : [];
   } catch {
     return [];
   }

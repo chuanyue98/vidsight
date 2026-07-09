@@ -13,9 +13,14 @@ vi.mock("../../lib/api.js", () => ({
   setActiveProvider: vi.fn(),
   saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
   deleteProvider: vi.fn(),
-  DEFAULT_CONFIG: { temperature: 0.2 },
+  DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2 },
 }));
-import { listAvailableModels } from "../../lib/api.js";
+import {
+  listAvailableModels,
+  getProviders,
+  saveProvider,
+  setActiveProvider,
+} from "../../lib/api.js";
 
 describe("SettingsPanel", () => {
   beforeEach(() => {
@@ -80,6 +85,15 @@ describe("SettingsPanel", () => {
     expect(wrapper.find("#sec-summary").exists()).toBe(true);
     expect(wrapper.find("#sec-cookies").exists()).toBe(true);
     expect(wrapper.find("#sec-sync").exists()).toBe(true);
+  });
+
+  it("新用户（无 provider）打开设置时自动创建默认 provider，而不是留下空下拉框", () => {
+    mount(SettingsPanel, { props: { active: true } });
+    expect(saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "默认", api_base: "https://api.deepseek.com/v1", model: "deepseek-chat" }),
+    );
+    expect(setActiveProvider).toHaveBeenCalledWith("mock-id");
+    expect(getProviders).toHaveBeenCalled();
   });
 
   it("点击锚点滚动到对应分组并高亮", async () => {

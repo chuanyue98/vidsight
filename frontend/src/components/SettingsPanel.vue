@@ -53,6 +53,18 @@ async function onFetchModels() {
 
 function loadProviders() {
   providers.value = getProviders();
+  if (providers.value.length === 0) {
+    const provider = saveProvider({
+      id: "",
+      name: "默认",
+      api_base: DEFAULT_CONFIG.api_base,
+      api_key: "",
+      model: DEFAULT_CONFIG.model,
+      temperature: DEFAULT_CONFIG.temperature,
+    });
+    setActiveProvider(provider.id);
+    providers.value = getProviders();
+  }
   const active = getActiveProvider();
   activeProviderId.value = active?.id || "";
   if (active) {
@@ -93,12 +105,13 @@ function onAddProvider() {
 function onSaveProvider() {
   const provider = providers.value.find((p) => p.id === activeProviderId.value);
   if (!provider) return;
+  const temp = parseFloat(form.temperature);
   saveProvider({
     ...provider,
     api_base: form.api_base,
     api_key: form.api_key,
     model: form.model,
-    temperature: parseFloat(form.temperature) || DEFAULT_CONFIG.temperature,
+    temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
   });
   notify(`Provider「${provider.name}」已保存`, "success");
 }
