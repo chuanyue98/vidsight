@@ -1,9 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, flushPromises } from "@vue/test-utils";
+import { nextTick } from "vue";
 import SettingsPanel from "../SettingsPanel.vue";
 
 vi.mock("../../lib/ui.js", () => ({ notify: vi.fn() }));
 import { notify } from "../../lib/ui.js";
+
+vi.mock("../../lib/api.js", () => ({
+  listAvailableModels: vi.fn(),
+}));
+import { listAvailableModels } from "../../lib/api.js";
 
 describe("SettingsPanel", () => {
   beforeEach(() => {
@@ -84,5 +90,45 @@ describe("SettingsPanel", () => {
     expect(anchors[2].classes()).toContain("active");
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
     wrapper.unmount();
+  });
+});
+
+describe("SettingsPanel model discovery", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("fetches models using the current (unsaved) form values, not localStorage", async () => {
+    listAvailableModels.mockResolvedValueOnce({ models: ["deepseek-chat", "deepseek-reasoner"] });
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.get("#api_base").setValue("https://api.example.com/v1");
+    await wrapper.get("#api_key").setValue("live-unsaved-key");
+    await wrapper.get("#btn-fetch-models").trigger("click");
+    await flushPromises();
+
+    expect(listAvailableModels).toHaveBeenCalledWith("https://api.example.com/v1", "live-unsaved-key");
+    const options = wrapper.findAll("#model-suggestions option").map((o) => o.attributes("value"));
+    expect(options).toEqual(["deepseek-chat", "deepseek-reasoner"]);
+  });
+
+  it("shows an error toast and leaves the model input usable when the fetch fails", async () => {
+    listAvailableModels.mockRejectedValueOnce(new Error("获取模型列表失败: HTTP 401"));
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.get("#btn-fetch-models").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get("#model").attributes("disabled")).toBeUndefined();
+    await wrapper.get("#model").setValue("still-typeable");
+    expect(wrapper.get("#model").element.value).toBe("still-typeable");
+  });
+
+  it("disables the fetch button while the request is in flight", async () => {
+    let resolveFetch;
+    listAvailableModels.mockReturnValueOnce(new Promise((r) => { resolveFetch = r; }));
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.get("#btn-fetch-models").trigger("click");
+    await nextTick();
+    expect(wrapper.get("#btn-fetch-models").attributes("disabled")).toBeDefined();
+    resolveFetch({ models: [] });
+    await flushPromises();
+    expect(wrapper.get("#btn-fetch-models").attributes("disabled")).toBeUndefined();
   });
 });
