@@ -31,7 +31,9 @@ def extract(url: str) -> ContentItem:
     detail = fetch_detail(aweme_id)
 
     title = clean_text(detail.get("desc") or "抖音内容")
-    author = (detail.get("author") or {}).get("nickname")
+    author_data = detail.get("author") or {}
+    author = author_data.get("nickname")
+    avatar = ((author_data.get("avatar_larger") or {}).get("url_list") or [None])[0]
     description = clean_text(detail.get("desc") or "") or None
 
     base_info = dict(
@@ -39,6 +41,7 @@ def extract(url: str) -> ContentItem:
         external_id=aweme_id,
         author=author,
         owner=author,
+        owner_pic=avatar,
         description=description,
         embed_url=page_url,
         metadata={"aweme_id": aweme_id},

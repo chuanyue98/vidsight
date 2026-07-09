@@ -114,8 +114,10 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
 
     bvid = video.get("bvid") or video_id
     owner = None
+    owner_pic = None
     if isinstance(video.get("owner"), dict):
         owner = video["owner"].get("name")
+        owner_pic = video["owner"].get("face")
 
     # Bilibili-specific identifiers (bvid/aid/cid/page) live in metadata so
     # ContentInfo stays platform-agnostic; the subtitle/embed helpers read them.
@@ -125,6 +127,7 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
         external_id=bvid,
         author=owner,
         owner=owner,
+        owner_pic=owner_pic,
         description=html.unescape(video.get("desc") or "") or None,
         pic=video.get("pic"),
         duration=page.get("duration") or video.get("duration"),

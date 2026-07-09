@@ -15,6 +15,7 @@ class ContentInfo:
     owner: str | None = None
     description: str | None = None
     pic: str | None = None
+    owner_pic: str | None = None
     duration: int | None = None
     embed_url: str | None = None
     # Platform-specific extras (e.g. bilibili bvid/cid/page, zhihu sections) go

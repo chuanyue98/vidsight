@@ -83,6 +83,7 @@ def init_db(db_path: Path) -> None:
             "platform TEXT",
             "media_url TEXT",
             "images_json TEXT",
+            "owner_pic TEXT",
             "sync_status TEXT",
             "sync_error TEXT",
             "sync_platforms TEXT",
@@ -243,13 +244,14 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
     with _connect(db_path) as conn:
         conn.execute("""
             INSERT INTO analyses (
-                id, title, owner, description, pic, duration, source_url, embed_url, source,
+                id, title, owner, owner_pic, description, pic, duration, source_url, embed_url, source,
                 platform, media_url, images_json, plain_text, timestamped_text, lines_json,
                 summary, archive_json, blocks_json, content_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
+                owner_pic=excluded.owner_pic,
                 description=excluded.description,
                 pic=excluded.pic,
                 duration=excluded.duration,
@@ -271,6 +273,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
             video.get("id") or video.get("bvid"),
             video["title"],
             video["owner"],
+            video.get("owner_pic"),
             video["description"],
             video.get("pic"),
             video.get("duration"),
@@ -402,7 +405,7 @@ def list_analyses(
 
 # Columns selected for the library item shape; shared by the LIKE and FTS paths.
 _LIST_SELECT_COLS = (
-    "id", "title", "owner", "description", "pic", "duration", "source_url",
+    "id", "title", "owner", "owner_pic", "description", "pic", "duration", "source_url",
     "embed_url", "source", "platform", "media_url", "images_json", "summary",
     "content_type", "created_at", "archive_json",
 )
@@ -475,6 +478,7 @@ def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
         "id": r["id"],
         "title": r["title"],
         "owner": r["owner"],
+        "owner_pic": r["owner_pic"],
         "description": r["description"],
         "pic": pic,
         "duration": r["duration"],
@@ -601,6 +605,7 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
                 "aid": None,
                 "cid": 0,
                 "owner": row["owner"],
+                "owner_pic": row["owner_pic"],
                 "description": row["description"],
                 "pic": row["pic"],
                 "duration": row["duration"],
