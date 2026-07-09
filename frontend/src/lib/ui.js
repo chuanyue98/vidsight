@@ -55,7 +55,7 @@ export function confirmDialog({ title = "确认操作", message = "此操作不�
         okBtn?.addEventListener("click", onOk);
         modal.addEventListener("click", onBackdrop);
         document.addEventListener("keydown", onKeydown);
-        okBtn?.focus();
+        cancelBtn?.focus();
     });
 }
 

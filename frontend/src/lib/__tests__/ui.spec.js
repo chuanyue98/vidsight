@@ -41,6 +41,11 @@ describe("confirmDialog", () => {
     document.getElementById("confirm-cancel").click();
     await expect(promise).resolves.toBe(false);
   });
+
+  it("focuses the Cancel button by default, not the destructive OK button", () => {
+    confirmDialog({ title: "t", message: "m", okText: "清空" });
+    expect(document.activeElement).toBe(document.getElementById("confirm-cancel"));
+  });
 });
 
 describe("copyToClipboard", () => {
