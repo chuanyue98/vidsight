@@ -168,6 +168,29 @@ def test_list_openai_models_raises_on_malformed_response(monkeypatch):
         list_openai_models("https://api.deepseek.com/v1", "test-key")
 
 
+def test_list_openai_models_skips_non_dict_data_items_instead_of_crashing(monkeypatch):
+    from web.summarization import list_openai_models
+
+    class FakeResponse:
+        def __init__(self, body):
+            self._body = body
+        def read(self):
+            return self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    # A malformed upstream response where `data` is a list of bare strings
+    # instead of {"id": ...} objects must be skipped gracefully, not crash
+    # with an unhandled AttributeError from calling .get() on a str.
+    body = json.dumps({"data": ["deepseek-chat", "deepseek-reasoner"]}).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: FakeResponse(body))
+
+    result = list_openai_models("https://api.deepseek.com/v1", "test-key")
+    assert result == []
+
+
 def test_list_openai_models_raises_on_http_error(monkeypatch):
     from web.summarization import list_openai_models
     from core import VideoSummaryError

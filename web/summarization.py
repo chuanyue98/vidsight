@@ -145,7 +145,7 @@ def list_openai_models(api_base: str, api_key: str, timeout: float = 15.0) -> li
         raise VideoSummaryError("获取模型列表超时") from exc
 
     try:
-        ids = [item["id"] for item in res["data"] if item.get("id")]
+        ids = [item["id"] for item in res["data"] if isinstance(item, dict) and item.get("id")]
     except (KeyError, TypeError) as exc:
         raise VideoSummaryError("模型列表接口返回了无法解析的响应") from exc
     return sorted(ids)
