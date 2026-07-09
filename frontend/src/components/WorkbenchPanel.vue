@@ -240,7 +240,6 @@ const highlights = computed(() => {
 const keywords = computed(() => summary.value?.keywords || []);
 const thoughts = computed(() => summary.value?.action_items || summary.value?.thoughts || []);
 const parsedAtLabel = computed(() => formatDate(summary.value?.created_at || new Date()));
-const tokensLabel = computed(() => (transcript.value ? (transcript.value.line_count * 12).toLocaleString() : "--"));
 
 defineExpose({
   requestProofread: () => readingPanelRef.value?.requestProofread(),
@@ -323,17 +322,12 @@ defineExpose({
                       <div id="wb-author" style="font-size: 13px; font-weight: 600; color: var(--fg);">{{ video?.owner || '作者' }}</div>
                       <div id="wb-author-handle" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">@{{ video?.source || 'unknown' }}</div>
                   </div>
-                  <button class="vs-btn sm">+ 订阅</button>
               </div>
               <h1 id="wb-title" style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;">{{ video?.title || '未命名视频' }}</h1>
               <div style="display: flex; gap: 14px; flex-wrap: wrap;">
                   <span class="vs-mono" id="wb-duration-wrap" v-show="!docMode" style="font-size: 11px; color: var(--fg-muted);">
                       <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">schedule</span>
                       <span id="wb-duration">{{ formatDuration(video?.duration) }}</span>
-                  </span>
-                  <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
-                      <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">visibility</span>
-                      <span id="wb-views">--</span>
                   </span>
                   <span style="margin-left: auto;" class="vs-tag dot ok">已总结</span>
               </div>
@@ -365,14 +359,13 @@ defineExpose({
                   <div class="vs-receipt">
                       <span class="vs-tag ok dot">总结完成</span>
                       <span class="seq">
-                          <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s · <span id="wb-tokens">{{ tokensLabel }}</span> tok
+                          <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s
                       </span>
                   </div>
                   <div class="vs-statstrip" style="margin-top: 26px;">
                       <div class="vs-stat" id="wb-stat-duration-wrap" v-show="!docMode"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">{{ formatDuration(video?.duration) }}</span></div>
                       <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">{{ chapterCount }}<span class="u">段</span></span></div>
                       <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">{{ highlights.length }}<span class="u">条</span></span></div>
-                      <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">language</span>语言</span><span class="val" id="wb-stat-lang" style="font-size: 15px;">ZH</span></div>
                   </div>
                   <section class="vs-block" style="margin-top: 26px;">
                       <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>

@@ -41,6 +41,11 @@ describe("confirmDialog", () => {
     document.getElementById("confirm-cancel").click();
     await expect(promise).resolves.toBe(false);
   });
+
+  it("focuses the Cancel button by default, not the destructive OK button", () => {
+    confirmDialog({ title: "t", message: "m", okText: "清空" });
+    expect(document.activeElement).toBe(document.getElementById("confirm-cancel"));
+  });
 });
 
 describe("copyToClipboard", () => {
@@ -60,6 +65,15 @@ describe("copyToClipboard", () => {
     navigator.clipboard.writeText = vi.fn(() => Promise.reject(new Error("denied")));
     await copyToClipboard("hello");
     const toast = document.querySelector("#toast-root .vs-toast.error");
+    expect(toast).not.toBeNull();
+  });
+
+  it("falls back to execCommand when navigator.clipboard is unavailable", async () => {
+    Object.assign(navigator, { clipboard: undefined });
+    document.execCommand = vi.fn(() => true);
+    await copyToClipboard("hello");
+    expect(document.execCommand).toHaveBeenCalledWith("copy");
+    const toast = document.querySelector("#toast-root .vs-toast.success");
     expect(toast).not.toBeNull();
   });
 });
