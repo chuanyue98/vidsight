@@ -234,4 +234,31 @@ describe("App.vue", () => {
     const wrapper = mountApp();
     expect(wrapper.find("#settings-modal").exists()).toBe(false);
   });
+
+  describe("sidebar browsing history loads on any initial route (regression)", () => {
+    async function mountOnRoute(route) {
+      listAnalyses.mockClear();
+      await router.push(route).catch(() => {});
+      const wrapper = mountApp();
+      await flushPromises();
+      return wrapper;
+    }
+
+    it("loads on default home route", async () => {
+      await mountOnRoute("/");
+      expect(listAnalyses).toHaveBeenCalled();
+    });
+
+    it("loads on settings route", async () => {
+      const wrapper = await mountOnRoute("/settings");
+      expect(listAnalyses).toHaveBeenCalled();
+      expect(wrapper.find("#screen-settings").isVisible()).toBe(true);
+    });
+
+    it("loads on library route", async () => {
+      const wrapper = await mountOnRoute("/library");
+      expect(listAnalyses).toHaveBeenCalled();
+      expect(wrapper.find("#screen-library").isVisible()).toBe(true);
+    });
+  });
 });
