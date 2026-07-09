@@ -115,21 +115,26 @@ describe("LibraryPanel", () => {
   });
 
   it("card click outside batch mode calls store.viewDetail", async () => {
+    // Must register after mountWithItems: mounting creates and activates a
+    // fresh pinia, so a store obtained beforehand is stale/inactive.
+    const wrapper = await mountWithItems([item("a")]);
     const store = useAppStore();
     const viewDetail = vi.fn();
     store.registerViewDetail(viewDetail);
-    const wrapper = await mountWithItems([item("a")]);
     await wrapper.find(".lib-card").trigger("click");
     expect(viewDetail).toHaveBeenCalledWith("a");
   });
 
   it("card click in batch mode does not open detail", async () => {
+    const wrapper = await mountWithItems([item("a")]);
     const store = useAppStore();
     const viewDetail = vi.fn();
     store.registerViewDetail(viewDetail);
 
-    const wrapper = await mountWithItems([item("a")]);
-    await wrapper.get(".vs-btn.primary").trigger("click");
+    // The batch-mode toggle only gains the "primary" class once active, so it
+    // must be targeted by its initial "批量管理" label, not by that class.
+    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+    await batchToggle.trigger("click");
     await wrapper.find(".lib-card").trigger("click");
     expect(viewDetail).not.toHaveBeenCalled();
   });
@@ -157,14 +162,18 @@ describe("LibraryPanel", () => {
     expect(wrapper.findAll(".lib-card")).toHaveLength(60);
 
     listAnalyses.mockResolvedValueOnce({ items: manyItems.slice(60), total: 61 });
-    await wrapper.get("button:has(.vs-spin)").trigger("click");
+    // The button only contains a .vs-spin element while loadingMore is true,
+    // so it can't be located by that marker before the click that sets it.
+    const loadMoreBtn = wrapper.findAll("button").find((b) => b.text().includes("加载更多"));
+    await loadMoreBtn.trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".lib-card")).toHaveLength(61);
   });
 
   it("batch mode toggle selects and deselects all in current page", async () => {
     const wrapper = await mountWithItems([item("a"), item("b")]);
-    await wrapper.get(".vs-btn.primary").trigger("click");
+    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+    await batchToggle.trigger("click");
     await wrapper.findAll(".lib-card")[0].trigger("click");
     expect(wrapper.text()).toContain("删除选中 (1)");
   });
@@ -212,12 +221,13 @@ describe("LibraryPanel", () => {
   });
 
   it("deleteSelected calls onLibraryChanged to trigger sidebar refresh", async () => {
+    const wrapper = await mountWithItems([item("a")]);
     const store = useAppStore();
     const libChanged = vi.fn();
     store.registerOnLibraryChanged(libChanged);
 
-    const wrapper = await mountWithItems([item("a")]);
-    await wrapper.get(".vs-btn.primary").trigger("click");
+    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+    await batchToggle.trigger("click");
     await wrapper.findAll(".lib-card")[0].trigger("click");
     await wrapper.get(".vs-btn.danger:not(.ghost)").trigger("click");
     await flushPromises();
