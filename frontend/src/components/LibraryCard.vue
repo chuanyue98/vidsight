@@ -15,7 +15,7 @@ const props = defineProps({
   batchMode: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
 });
-const emit = defineEmits(["open", "toggle-select"]);
+const emit = defineEmits(["open", "toggle-select", "filter-keyword"]);
 
 const imageUrl = computed(() => firstImage(props.item));
 const sourceLabel = computed(() => platformLabel(props.item));
@@ -66,7 +66,7 @@ function openExport(format) {
     <div class="rt">{{ displayTitle(item) }}</div>
     <div v-if="overview" class="rp">{{ overview }}</div>
     <div v-if="tags.length" class="rk">
-      <span v-for="k in tags" :key="k" class="vs-tag-inline sm"><span class="hash">#</span>{{ k }}</span>
+      <span v-for="k in tags" :key="k" class="vs-tag-inline sm" style="cursor:pointer;" @click.stop="emit('filter-keyword', k)"><span class="hash">#</span>{{ k }}</span>
     </div>
     <div class="rm">{{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}</div>
   </div>

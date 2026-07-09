@@ -90,4 +90,13 @@ describe("LibraryCard", () => {
     const wrapper = mount(LibraryCard, { props: { item: baseItem } });
     expect(wrapper.find(".rk").exists()).toBe(false);
   });
+
+  it("clicking a keyword tag emits filter-keyword with that keyword, without opening the card", async () => {
+    const wrapper = mount(LibraryCard, {
+      props: { item: { ...baseItem, keywords: ["AI", "教程"] } },
+    });
+    await wrapper.findAll(".rk .vs-tag-inline").at(0).trigger("click");
+    expect(wrapper.emitted("filter-keyword")).toEqual([["AI"]]);
+    expect(wrapper.emitted("open")).toBeUndefined();
+  });
 });

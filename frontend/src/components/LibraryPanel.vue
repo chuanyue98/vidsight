@@ -215,6 +215,7 @@ async function clearAll() {
         :selected="selectedIds.has(it.id)"
         @open="openDetail(it.id)"
         @toggle-select="toggleSelect(it.id)"
+        @filter-keyword="query = $event"
       />
     </div>
     <button v-if="items.length < total" class="vs-btn" style="align-self: center;" :disabled="loadingMore" @click="loadMore">
