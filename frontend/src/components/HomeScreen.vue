@@ -6,6 +6,7 @@ import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
+  active: { type: Boolean, default: false },
 });
 const emit = defineEmits(["parse", "upload", "open"]);
 
@@ -15,6 +16,7 @@ const dropHover = ref(false);
 const fileInputRef = ref(null);
 const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
 watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
+watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
 
 const SOURCE_CHIPS = [
   { label: "B站", url: "https://www.bilibili.com/video/" },
