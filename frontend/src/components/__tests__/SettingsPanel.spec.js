@@ -18,15 +18,21 @@ vi.mock("../../lib/api.js", () => ({
 import {
   listAvailableModels,
   getProviders,
+  getActiveProvider,
   saveProvider,
   setActiveProvider,
+  deleteProvider,
 } from "../../lib/api.js";
+
+const MOCK_PROVIDER = { id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5 };
 
 describe("SettingsPanel", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
     Element.prototype.scrollIntoView = vi.fn();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
   });
 
   it("开关默认值：use_llm/allow_asr 勾选，allow_archive/show_emoji/sync_on_complete 不勾选", () => {
@@ -87,13 +93,14 @@ describe("SettingsPanel", () => {
     expect(wrapper.find("#sec-sync").exists()).toBe(true);
   });
 
-  it("新用户（无 provider）打开设置时自动创建默认 provider，而不是留下空下拉框", () => {
+  it("新用户（无 provider）打开设置时自动创建默认 provider", () => {
+    getProviders.mockReturnValue([]);
+    getActiveProvider.mockReturnValue(null);
     mount(SettingsPanel, { props: { active: true } });
     expect(saveProvider).toHaveBeenCalledWith(
       expect.objectContaining({ name: "默认", api_base: "https://api.deepseek.com/v1", model: "deepseek-chat" }),
     );
     expect(setActiveProvider).toHaveBeenCalledWith("mock-id");
-    expect(getProviders).toHaveBeenCalled();
   });
 
   it("点击锚点滚动到对应分组并高亮", async () => {
@@ -106,6 +113,33 @@ describe("SettingsPanel", () => {
     expect(anchors[2].classes()).toContain("active");
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it("保存当前 provider 并通知", async () => {
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.get("#api_base").setValue("https://updated.com/v1");
+    await wrapper.findAll("button").filter((b) => b.text() === "保存")[0].trigger("click");
+    expect(saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "prov-1", api_base: "https://updated.com/v1" }),
+    );
+    expect(notify).toHaveBeenCalledWith("Provider「Test」已保存", "success");
+  });
+
+  it("最后一个 provider 不允许删除", async () => {
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.findAll("button").filter((b) => b.text() === "删除")[0].trigger("click");
+    expect(deleteProvider).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith("至少保留一个 provider", "error");
+  });
+
+  it("切换 provider 后表单使用该 provider 的值", async () => {
+    const second = { id: "prov-2", name: "Second", api_base: "https://other.com/v1", api_key: "key-2", model: "claude", temperature: 0.8 };
+    getProviders.mockReturnValue([MOCK_PROVIDER, second]);
+    getActiveProvider.mockReturnValue(second);
+    const wrapper = mount(SettingsPanel, { props: { active: true } });
+    await wrapper.find("select").setValue("prov-2");
+    expect(wrapper.get("#api_base").element.value).toBe("https://other.com/v1");
   });
 });
 

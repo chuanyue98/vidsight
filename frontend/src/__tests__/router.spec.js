@@ -99,6 +99,18 @@ describe("Router Module", () => {
     expect(router.currentRoute.value.path).toBe("/");
   });
 
+  it("logs an error when viewDetail rejects during navigation", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const viewDetailSpy = vi.fn().mockRejectedValue(new Error("网络错误"));
+    window.__vidsightApp = { showScreen: vi.fn(), viewDetail: viewDetailSpy, currentVideoId: null };
+
+    await router.push("/workbench/999");
+    await new Promise((r) => setTimeout(r, 10)); // let the catch fire
+
+    expect(consoleSpy).toHaveBeenCalledWith("Failed to load workbench video detail:", expect.any(Error));
+    consoleSpy.mockRestore();
+  });
+
   it("does not result in duplicate viewDetail calls when navigating via viewDetail", async () => {
     let callCount = 0;
     let currentlyLoadingId = null;

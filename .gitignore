@@ -27,3 +27,6 @@ web/static/archives/
 
 # Local git worktrees for isolated branch work
 .worktrees/
+=== gitignore ===
+.coverage
+frontend/coverage/
