@@ -68,10 +68,12 @@ export const displayTitle = (item) => item?.title || item?.description || "æœªå‘
 
 export const renderInlineMarkdown = (text) => {
   if (!text) return "";
-  const paragraphs = String(text).split(/\n\s*\n/);
+  const paragraphs = String(text).split(/\n\s*\n/).filter((p) => p.trim() !== "");
   return paragraphs
     .map((para) => {
-      let html = escapeHtml(para);
+      // Strip any pre-existing NUL chars so untrusted input can't collide
+      // with the code-span placeholder tokens below.
+      let html = escapeHtml(para).replace(/\u0000/g, "");
       // Extract code spans first so later bold/italic regexes never reprocess
       // their contents (e.g. `chat_history_list` or `a**b**c`).
       const codeSpans = [];
@@ -79,9 +81,13 @@ export const renderInlineMarkdown = (text) => {
         codeSpans.push(code);
         return `\u0000${codeSpans.length - 1}\u0000`;
       });
-      html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      html = html.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em>$1</em>");
-      html = html.replace(/(?<!_)_([^_]+)_(?!_)/g, "<em>$1</em>");
+      // Non-greedy so nested formatting (**bold *italic* bold**) resolves
+      // instead of the outer match swallowing everything to the last `**`.
+      html = html.replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>");
+      html = html.replace(/(?<!\*)\*([\s\S]+?)\*(?!\*)/g, "<em>$1</em>");
+      // Alphanumeric lookbehind/lookahead (not just `_`) so snake_case
+      // identifiers outside code spans aren't mangled mid-word.
+      html = html.replace(/(?<![a-zA-Z0-9])_([\s\S]+?)_(?![a-zA-Z0-9])/g, "<em>$1</em>");
       html = html.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codeSpans[Number(i)]}</code>`);
       html = html.replace(/\n/g, "<br>");
       return `<p>${html}</p>`;

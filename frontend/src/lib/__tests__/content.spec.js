@@ -37,4 +37,30 @@ describe("renderInlineMarkdown", () => {
     expect(html).toContain("line one<br>line two");
     expect(html).toMatch(/<p>.*<\/p>\s*<p>.*<\/p>/s);
   });
+
+  it("resolves nested formatting instead of leaving raw asterisks", () => {
+    const html = renderInlineMarkdown("**bold *italic* bold**");
+    expect(html).toContain("<strong>bold <em>italic</em> bold</strong>");
+  });
+
+  it("does not italicize underscores inside a snake_case identifier outside code spans", () => {
+    const html = renderInlineMarkdown("check some_snake_case_variable here");
+    expect(html).not.toContain("<em>");
+    expect(html).toContain("some_snake_case_variable");
+  });
+
+  it("still applies underscore-italic when not touching alphanumeric characters", () => {
+    expect(renderInlineMarkdown("_hello_ world")).toContain("<em>hello</em>");
+  });
+
+  it("does not render empty paragraphs for multiple consecutive blank lines", () => {
+    const html = renderInlineMarkdown("first\n\n\n\nsecond");
+    expect(html).not.toContain("<p></p>");
+  });
+
+  it("strips pre-existing NUL characters before placeholder substitution", () => {
+    const html = renderInlineMarkdown("weird\u0000input `code`");
+    expect(html).toContain("<code>code</code>");
+    expect(html).not.toContain("\u0000");
+  });
 });
