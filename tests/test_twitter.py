@@ -19,7 +19,10 @@ def test_extract_public_text_tweet(monkeypatch):
         "fetch_tweet_result",
         lambda status_id: {
             "text": "这是一个测试推文",
-            "user": {"name": "Kyrie", "screen_name": "KyrieCheungYep"},
+            "user": {
+                "name": "Kyrie", "screen_name": "KyrieCheungYep",
+                "profile_image_url_https": "http://pbs.twimg.com/profile_images/1/pic_normal.jpg",
+            },
             "mediaDetails": [
                 {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/test.jpg"}
             ],
@@ -34,6 +37,9 @@ def test_extract_public_text_tweet(monkeypatch):
     assert item.requires_asr is False
     assert item.transcript[0].text == "这是一个测试推文"
     assert item.images == ["https://pbs.twimg.com/media/test.jpg"]
+    # "_normal" (48x48) is upgraded to "_400x400", and http to https, like
+    # yt-dlp's own twitter thumbnail handling.
+    assert item.info.owner_pic == "https://pbs.twimg.com/profile_images/1/pic_400x400.jpg"
 
 
 def test_extract_public_video_tweet_uses_best_mp4(monkeypatch):
@@ -144,7 +150,10 @@ def test_empty_tweet_result_uses_fxtwitter_article(monkeypatch):
         lambda url: {
             "tweet": {
                 "url": "https://x.com/KyrieCheungYep/status/2055862069636080011",
-                "author": {"name": "Kyrie", "screen_name": "KyrieCheungYep"},
+                "author": {
+                    "name": "Kyrie", "screen_name": "KyrieCheungYep",
+                    "avatar_url": "https://pbs.twimg.com/profile_images/1/pic_200x200.jpg",
+                },
                 "article": {
                     "id": "2055301808881532928",
                     "title": "启动赚钱机器，25岁前赚到100万不是梦",
@@ -174,6 +183,7 @@ def test_empty_tweet_result_uses_fxtwitter_article(monkeypatch):
     assert "第一段正文" in item.transcript[0].text
     assert {"type": "heading", "text": "一、越早开始"} in item.blocks
     assert item.info.metadata["source"] == "fxtwitter"
+    assert item.info.owner_pic == "https://pbs.twimg.com/profile_images/1/pic_200x200.jpg"
 
 
 def test_syndication_failure_uses_fxtwitter_article(monkeypatch):
@@ -217,6 +227,16 @@ def test_fxtwitter_raw_text_non_dict_does_not_crash():
     )
 
     assert item.images == ["https://example.com/photo.jpg"]
+
+
+def test_avatar_url_from_syndication_user_upgrades_size_and_scheme():
+    assert twitter.avatar_url_from_syndication_user(
+        {"profile_image_url_https": "http://pbs.twimg.com/profile_images/1/pic_normal.jpg"}
+    ) == "https://pbs.twimg.com/profile_images/1/pic_400x400.jpg"
+
+
+def test_avatar_url_from_syndication_user_missing_field_returns_none():
+    assert twitter.avatar_url_from_syndication_user({}) is None
 
 
 def test_best_video_url_tolerates_non_numeric_bitrate():
