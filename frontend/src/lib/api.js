@@ -44,7 +44,6 @@ export function getProviders() {
 }
 
 export function getActiveProvider() {
-  migrateOldConfig();
   const providers = getProviders();
   const activeId = localStorage.getItem(ACTIVE_KEY);
   return providers.find((p) => p.id === activeId) || providers[0] || null;
@@ -78,7 +77,11 @@ export function deleteProvider(id) {
   const activeId = localStorage.getItem(ACTIVE_KEY);
   if (activeId === id) {
     const next = providers[0] || null;
-    localStorage.setItem(ACTIVE_KEY, next ? next.id : "");
+    if (next) {
+      localStorage.setItem(ACTIVE_KEY, next.id);
+    } else {
+      localStorage.removeItem(ACTIVE_KEY);
+    }
   }
 }
 

@@ -239,7 +239,7 @@ function seek(seconds) {
         <component
           v-else
           :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
-          :ref="el => { if (el) blockRefs[i] = el.$el || el; }"
+          :ref="el => { if (el) blockRefs[i] = el.$el || el; else delete blockRefs[i]; }"
           class="vs-searchable-block"
           :class="searchClass(item.text)"
           :style="item.type === 'heading'

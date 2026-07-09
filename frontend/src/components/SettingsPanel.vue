@@ -8,16 +8,10 @@ const props = defineProps({
   active: { type: Boolean, default: false },
 });
 
-const FIELD_DEFAULTS = {
-  api_base: "", api_key: "", model: "", temperature: "",
-  asr_model: "base", asr_language: "",
-  use_llm: true, custom_prompt: "", key_point_count: "0", show_emoji: false,
-  zhihu_cookies: "",
-  allow_asr: true, allow_archive: false,
-  notion_api_key: "", notion_parent_id: "", obsidian_vault_path: "",
-  feishu_app_id: "", feishu_app_secret: "", feishu_folder_token: "",
-  sync_on_complete: false,
-};
+const FIELD_DEFAULTS = Object.fromEntries(
+  CONFIG_FIELDS.map((f) => [f.key, f.type === "bool" ? f.default : ""])
+);
+FIELD_DEFAULTS.key_point_count = "0";
 const CHECKBOX_KEYS = CONFIG_FIELDS.filter((f) => f.type === "bool").map((f) => f.key);
 const DEFAULT_FALSE_CHECKBOXES = CONFIG_FIELDS.filter((f) => f.type === "bool" && f.default === false).map((f) => f.key);
 
@@ -93,10 +87,10 @@ function onAddProvider() {
   const provider = saveProvider({
     id: "",
     name: name.trim(),
-    api_base: FIELD_DEFAULTS.api_base || "https://api.deepseek.com/v1",
+    api_base: DEFAULT_CONFIG.api_base,
     api_key: "",
-    model: FIELD_DEFAULTS.model || "deepseek-chat",
-    temperature: parseFloat(FIELD_DEFAULTS.temperature) || 0.2,
+    model: DEFAULT_CONFIG.model,
+    temperature: DEFAULT_CONFIG.temperature,
   });
   loadProviders();
   activeProviderId.value = provider.id;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount } from "@vue/test-utils";
 import ReadingPanel from "../ReadingPanel.vue";
 import ImageCarousel from "../ImageCarousel.vue";
@@ -32,6 +32,10 @@ beforeEach(() => {
   // paragraph transition doesn't throw an unhandled rejection from inside the
   // component's own `nextTick(() => el?.scrollIntoView(...))` callback.
   Element.prototype.scrollIntoView = vi.fn();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("ReadingPanel transcript parsing", () => {
