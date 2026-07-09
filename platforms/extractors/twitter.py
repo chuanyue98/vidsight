@@ -59,6 +59,7 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
     author = user.get("name") or user.get("screen_name")
     screen_name = user.get("screen_name")
+    owner_pic = avatar_url_from_syndication_user(user)
     source_url = canonical_url(status_id, screen_name)
 
     media_details = data.get("mediaDetails") if isinstance(data.get("mediaDetails"), list) else []
@@ -76,6 +77,7 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
         external_id=status_id,
         author=author,
         owner=author,
+        owner_pic=owner_pic,
         description=text or None,
         pic=images[0] if images else None,
         embed_url=source_url,
@@ -118,6 +120,15 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
         transcript_source="text",
         requires_asr=False,
     )
+
+
+def avatar_url_from_syndication_user(user: dict[str, Any]) -> str | None:
+    # Syndication returns a 48x48 "_normal" thumbnail; upgrade to 400x400 like
+    # yt-dlp's twitter extractor does for its own thumbnail field.
+    url = user.get("profile_image_url_https")
+    if not isinstance(url, str) or not url:
+        return None
+    return url.replace("_normal", "_400x400").replace("http://", "https://", 1)
 
 
 def fetch_tweet_result(status_id: str) -> dict[str, Any]:
@@ -174,12 +185,17 @@ def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> Content
     author_data = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
     author = author_data.get("name") or author_data.get("screen_name")
     screen_name = author_data.get("screen_name")
+    owner_pic = author_data.get("avatar_url")
+    if isinstance(owner_pic, str) and owner_pic:
+        owner_pic = owner_pic.replace("http://", "https://", 1)
+    else:
+        owner_pic = None
     source_url = tweet.get("url") or canonical_url(status_id, screen_name)
     article = tweet.get("article") if isinstance(tweet.get("article"), dict) else {}
     media = tweet.get("media") if isinstance(tweet.get("media"), dict) else {}
 
     if article:
-        return article_item_from_fxtwitter_article(article, status_id, source_url, author, screen_name)
+        return article_item_from_fxtwitter_article(article, status_id, source_url, author, screen_name, owner_pic)
 
     raw_text = tweet.get("raw_text") if isinstance(tweet.get("raw_text"), dict) else {}
     text = clean_text(tweet.get("text") or raw_text.get("text") or "")
@@ -194,6 +210,7 @@ def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> Content
         external_id=status_id,
         author=author,
         owner=author,
+        owner_pic=owner_pic,
         description=text or None,
         pic=images[0] if images else None,
         embed_url=source_url,
@@ -223,6 +240,7 @@ def article_item_from_fxtwitter_article(
     source_url: str,
     author: str | None,
     screen_name: str | None,
+    owner_pic: str | None = None,
 ) -> ContentItem:
     article_id = str(article.get("id") or "")
     article_url = f"https://x.com/i/article/{article_id}" if article_id else None
@@ -248,6 +266,7 @@ def article_item_from_fxtwitter_article(
         external_id=status_id,
         author=author,
         owner=author,
+        owner_pic=owner_pic,
         description=(body_text or preview or None),
         pic=images[0] if images else None,
         embed_url=source_url,
