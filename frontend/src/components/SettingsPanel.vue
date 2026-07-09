@@ -1,7 +1,7 @@
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { notify } from "../lib/ui.js";
-import { listAvailableModels } from "../lib/api.js";
+import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, DEFAULT_CONFIG } from "../lib/api.js";
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -35,6 +35,8 @@ let observer = null;
 
 const availableModels = ref([]);
 const fetchingModels = ref(false);
+const providers = ref([]);
+const activeProviderId = ref("");
 
 async function onFetchModels() {
   fetchingModels.value = true;
@@ -49,8 +51,87 @@ async function onFetchModels() {
   }
 }
 
+function loadProviders() {
+  providers.value = getProviders();
+  if (providers.value.length === 0) {
+    const provider = saveProvider({
+      id: "",
+      name: "默认",
+      api_base: DEFAULT_CONFIG.api_base,
+      api_key: "",
+      model: DEFAULT_CONFIG.model,
+      temperature: DEFAULT_CONFIG.temperature,
+    });
+    setActiveProvider(provider.id);
+    providers.value = getProviders();
+  }
+  const active = getActiveProvider();
+  activeProviderId.value = active?.id || "";
+  if (active) {
+    form.api_base = active.api_base || "";
+    form.api_key = active.api_key || "";
+    form.model = active.model || "";
+    form.temperature = String(active.temperature ?? "");
+  }
+}
+
+function onSwitchProvider() {
+  const provider = providers.value.find((p) => p.id === activeProviderId.value);
+  if (provider) {
+    setActiveProvider(provider.id);
+    form.api_base = provider.api_base || "";
+    form.api_key = provider.api_key || "";
+    form.model = provider.model || "";
+    form.temperature = String(provider.temperature ?? "");
+  }
+}
+
+function onAddProvider() {
+  const name = prompt("请输入新 provider 名称：");
+  if (!name || !name.trim()) return;
+  const provider = saveProvider({
+    id: "",
+    name: name.trim(),
+    api_base: FIELD_DEFAULTS.api_base || "https://api.deepseek.com/v1",
+    api_key: "",
+    model: FIELD_DEFAULTS.model || "deepseek-chat",
+    temperature: parseFloat(FIELD_DEFAULTS.temperature) || 0.2,
+  });
+  loadProviders();
+  activeProviderId.value = provider.id;
+  onSwitchProvider();
+}
+
+function onSaveProvider() {
+  const provider = providers.value.find((p) => p.id === activeProviderId.value);
+  if (!provider) return;
+  const temp = parseFloat(form.temperature);
+  saveProvider({
+    ...provider,
+    api_base: form.api_base,
+    api_key: form.api_key,
+    model: form.model,
+    temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
+  });
+  notify(`Provider「${provider.name}」已保存`, "success");
+}
+
+function onDeleteProvider() {
+  const provider = providers.value.find((p) => p.id === activeProviderId.value);
+  if (!provider) return;
+  if (providers.value.length <= 1) {
+    notify("至少保留一个 provider", "error");
+    return;
+  }
+  deleteProvider(provider.id);
+  loadProviders();
+  notify(`Provider「${provider.name}」已删除`, "success");
+}
+
 function load() {
+  const skipKeys = ["api_base", "api_key", "model", "temperature"];
   for (const k of Object.keys(FIELD_DEFAULTS)) {
+    if (skipKeys.includes(k)) continue;
     if (CHECKBOX_KEYS.includes(k)) {
       form[k] = DEFAULT_FALSE_CHECKBOXES.includes(k)
         ? localStorage.getItem(k) === "true"
@@ -59,12 +140,15 @@ function load() {
       form[k] = localStorage.getItem(k) || FIELD_DEFAULTS[k];
     }
   }
+  loadProviders();
 }
 
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
 function onSave() {
+  const skipKeys = ["api_base", "api_key", "model", "temperature"];
   for (const k of Object.keys(FIELD_DEFAULTS)) {
+    if (skipKeys.includes(k)) continue;
     if (CHECKBOX_KEYS.includes(k)) {
       localStorage.setItem(k, String(form[k]));
     } else if (String(form[k]).trim() === "") {
@@ -122,6 +206,20 @@ onBeforeUnmount(() => observer?.disconnect());
 
       <div id="sec-llm" class="vs-card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
         <h3 style="font-size: 14px; font-weight: 600;">模型服务</h3>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <select
+            v-model="activeProviderId"
+            class="vs-url"
+            style="flex: 1; min-width: 120px; padding: 6px 10px; background: var(--ink-2); color: var(--fg);"
+            @change="onSwitchProvider"
+          >
+            <option value="" disabled>选择 provider</option>
+            <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+          <button type="button" class="vs-btn sm" @click="onAddProvider">新增</button>
+          <button type="button" class="vs-btn sm" @click="onSaveProvider">保存</button>
+          <button type="button" class="vs-btn sm" @click="onDeleteProvider" style="color: var(--danger, #e74c3c);">删除</button>
+        </div>
         <div>
           <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Base</label>
           <input id="api_base" v-model="form.api_base" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="https://api.deepseek.com/v1" />
