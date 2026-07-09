@@ -111,6 +111,14 @@ class ProofreadRequest(BaseModel):
         return resolve_api_key(self.api_key)
 
 
+class ModelListRequest(BaseModel):
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+
+    def effective_api_key(self) -> str:
+        return resolve_api_key(self.api_key)
+
+
 class DeleteRequest(BaseModel):
     ids: list[str]
 

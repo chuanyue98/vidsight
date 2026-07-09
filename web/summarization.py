@@ -130,6 +130,27 @@ def openai_chat_completion(
         raise VideoSummaryError("模型接口返回了无法解析的响应") from exc
 
 
+def list_openai_models(api_base: str, api_key: str, timeout: float = 15.0) -> list[str]:
+    url = f"{normalize_api_base(api_base)}/models"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            res = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise VideoSummaryError(f"获取模型列表失败: HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"获取模型列表失败: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise VideoSummaryError("获取模型列表超时") from exc
+
+    try:
+        ids = [item["id"] for item in res["data"] if item.get("id")]
+    except (KeyError, TypeError) as exc:
+        raise VideoSummaryError("模型列表接口返回了无法解析的响应") from exc
+    return sorted(ids)
+
+
 def chunk_text(text: str, chunk_chars: int) -> list[str]:
     sentences = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
     chunks: list[str] = []

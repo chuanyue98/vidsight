@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from core import transcript_lines_to_prompt_text
 from core.models import SubtitleLine
 from platforms.base import ContentInfo
@@ -121,3 +125,58 @@ def test_summary_knobs_wire_into_prompt(monkeypatch):
     prompt = captured["messages"][1]["content"]
     assert "6 个" in prompt
     assert "emoji" in prompt
+
+
+def test_list_openai_models_returns_sorted_ids(monkeypatch):
+    from web.summarization import list_openai_models
+
+    class FakeResponse:
+        def __init__(self, body):
+            self._body = body
+        def read(self):
+            return self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    body = json.dumps({"data": [{"id": "deepseek-reasoner"}, {"id": "deepseek-chat"}]}).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: FakeResponse(body))
+
+    result = list_openai_models("https://api.deepseek.com/v1", "test-key")
+    assert result == ["deepseek-chat", "deepseek-reasoner"]
+
+
+def test_list_openai_models_raises_on_malformed_response(monkeypatch):
+    from web.summarization import list_openai_models
+    from core import VideoSummaryError
+
+    class FakeResponse:
+        def __init__(self, body):
+            self._body = body
+        def read(self):
+            return self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    body = json.dumps({"unexpected": "shape"}).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: FakeResponse(body))
+
+    with pytest.raises(VideoSummaryError, match="无法解析"):
+        list_openai_models("https://api.deepseek.com/v1", "test-key")
+
+
+def test_list_openai_models_raises_on_http_error(monkeypatch):
+    from web.summarization import list_openai_models
+    from core import VideoSummaryError
+    import urllib.error
+
+    def raise_http_error(req, timeout=None):
+        raise urllib.error.HTTPError("url", 401, "Unauthorized", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", raise_http_error)
+
+    with pytest.raises(VideoSummaryError, match="HTTP 401"):
+        list_openai_models("https://api.deepseek.com/v1", "bad-key")
