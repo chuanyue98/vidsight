@@ -85,11 +85,16 @@ export function deleteProvider(id) {
   }
 }
 
+export function getConfigBool(key, defaultValue) {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return defaultValue;
+  return defaultValue ? raw !== "false" : raw === "true";
+}
+
 function readConfigField(field) {
   const raw = localStorage.getItem(field.key);
   if (field.type === "bool") {
-    if (raw === null) return field.default;
-    return field.default ? raw !== "false" : raw === "true";
+    return getConfigBool(field.key, field.default);
   }
   if (field.type === "int") {
     if (raw === null || raw.trim() === "") return field.default;
