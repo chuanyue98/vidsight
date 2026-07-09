@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, nextTick } from "vue";
-import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis } from "../lib/api.js";
+import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
 import { notify, copyToClipboard } from "../lib/ui.js";
 import { debugWarn } from "../lib/debug.js";
 import { formatDuration } from "../lib/content.js";
@@ -37,11 +37,29 @@ const hasLastAction = ref(false);
 
 let abortController = null;
 let runId = 0;
+let cancelledRunId = -1;
 let startTime = 0;
 let intervalHandle = null;
 let lastAction = null;
 let finalData = null;
 let finalDuration = "0.0";
+
+const ACTIVE_JOB_KEY = "vidsight_active_job";
+
+function persistActiveJob(jobId, url) {
+  localStorage.setItem(ACTIVE_JOB_KEY, JSON.stringify({ jobId, url }));
+}
+function clearActiveJob() {
+  localStorage.removeItem(ACTIVE_JOB_KEY);
+}
+function readActiveJob() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_JOB_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 const stepStates = computed(() =>
   STEPS.map((st, i) => {
@@ -210,15 +228,99 @@ async function runPipeline(commandLabel, requestFn, successNote) {
   }
 }
 
+async function runJobPipeline(url, resumeJobId = null) {
+  const req = beginRequest();
+  resetUi();
+  addLog("pl", resumeJobId ? `$ vidsight resume ${url}` : `$ vidsight parse ${url}`);
+  if (resumeJobId) addLog("ar", "→ 恢复之前未完成的解析任务...");
+
+  let lastSeenStep = -1;
+  let lastSeenMessage = "";
+  let videoSet = false;
+
+  try {
+    let jobId = resumeJobId;
+    if (!jobId) {
+      addLog("ar", "→ submitting analysis job...");
+      const submitted = await submitAgentAnalysis(createAnalyzePayload(url));
+      if (!isActiveRun(req.runId)) return;
+      jobId = submitted.job_id;
+    }
+    persistActiveJob(jobId, url);
+
+    while (true) {
+      if (cancelledRunId === req.runId) {
+        const err = new Error("解析已被用户取消");
+        err.name = "AbortError";
+        throw err;
+      }
+      if (!isActiveRun(req.runId)) return;
+      const status = await getAgentJobStatus(jobId);
+      if (!isActiveRun(req.runId)) return;
+
+      if (typeof status.step === "number" && status.step !== lastSeenStep) {
+        lastSeenStep = status.step;
+        activeStepIdx.value = status.step;
+        doneStepCount.value = status.step;
+        progressWidth.value = `${(status.step + 1) * 20}%`;
+        stepsDoneText.value = String(Math.min(status.step + 1, STEPS.length));
+        percentText.value = `${Math.min((status.step + 1) * 20, 95)}%`;
+        footerMsg.value = STEPS[status.step]?.detail || "正在处理解析结果。";
+        statusTitle.value = STEPS[status.step]?.label || "解析中";
+        statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
+      }
+      if (status.message && status.message !== lastSeenMessage) {
+        lastSeenMessage = status.message;
+        addLog("ar", `→ ${status.message}`);
+      }
+      if (status.video && !videoSet) {
+        titleText.value = status.video.title;
+        platformLabel.value = status.video.platform || "VIDEO";
+        sourceLabel.value = status.video.owner || status.video.source || status.video.id || "";
+        durationLabel.value = formatDuration(status.video.duration);
+        videoSet = true;
+      }
+
+      if (status.status === "done") {
+        const detail = await getAnalysisDetail(status.record_id);
+        if (!isActiveRun(req.runId)) return;
+        clearActiveJob();
+        finalDuration = String(status.elapsed_seconds ?? ((Date.now() - startTime) / 1000).toFixed(1));
+        finalData = detail;
+        clearInterval(intervalHandle);
+        addLog("ok", `✓ analysis complete in ${finalDuration}s`);
+        activeStepIdx.value = -1;
+        doneStepCount.value = STEPS.length;
+        progressWidth.value = "100%";
+        percentText.value = "100%";
+        finish("done", "解析完成，可以查看结果。");
+        return;
+      }
+      if (status.status === "error") {
+        clearActiveJob();
+        throw new Error(status.error || "解析失败");
+      }
+
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  } catch (e) {
+    if (!isActiveRun(req.runId)) return;
+    const aborted = e.name === "AbortError";
+    if (!aborted) clearActiveJob();
+    addLog("err", `Error: ${e.message}`);
+    notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
+    finish(
+      aborted ? "cancelled" : "error",
+      aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。",
+    );
+  }
+}
+
 function startParse(url) {
   if (!url) return notify("请输入 URL", "warning");
   lastAction = () => startParse(url);
   hasLastAction.value = true;
-  runPipeline(
-    `$ vidsight parse ${url}`,
-    (signal) => fetchAnalysisStream(createAnalyzePayload(url), signal),
-    "analysis",
-  );
+  runJobPipeline(url);
 }
 
 function handleFileUpload(file) {
@@ -233,9 +335,11 @@ function handleFileUpload(file) {
 }
 
 function onCancelClick() {
-  if (abortController) {
+  if (abortController || phase.value === "running") {
     addLog("ar", "→ cancelling analysis...");
-    abortController.abort();
+    cancelledRunId = runId;
+    clearActiveJob();
+    if (abortController) abortController.abort();
   } else {
     processingBridge.onExit?.();
   }
