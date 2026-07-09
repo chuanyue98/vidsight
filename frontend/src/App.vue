@@ -95,6 +95,11 @@ function onWorkbenchRefresh() {
   if (currentVideoId.value) viewDetail(currentVideoId.value);
 }
 
+function onWorkbenchDeleted() {
+  libraryBridge.onLibraryChanged?.();
+  showScreen("library");
+}
+
 function onRewriteSuccess() {
   rewriteOpen.value = false;
   if (currentVideoId.value) viewDetail(currentVideoId.value);
@@ -242,6 +247,7 @@ defineExpose({
               @open-chat="chatOpen = true"
               @open-rewrite="rewriteOpen = true"
               @refresh="onWorkbenchRefresh"
+              @deleted="onWorkbenchDeleted"
             />
         </section>
 

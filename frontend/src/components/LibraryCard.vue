@@ -15,7 +15,7 @@ const props = defineProps({
   batchMode: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
 });
-const emit = defineEmits(["open", "toggle-select"]);
+const emit = defineEmits(["open", "toggle-select", "filter-keyword", "delete"]);
 
 const imageUrl = computed(() => firstImage(props.item));
 const sourceLabel = computed(() => platformLabel(props.item));
@@ -61,12 +61,21 @@ function openExport(format) {
         <button class="lib-action-btn" title="导出文本" @click.stop="openExport('text')">
           <span class="material-symbols-outlined" style="font-size:16px;">article</span>
         </button>
+        <button class="lib-action-btn" title="删除" @click.stop="emit('delete', item.id)">
+          <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
+        </button>
       </div>
     </div>
     <div class="rt">{{ displayTitle(item) }}</div>
     <div v-if="overview" class="rp">{{ overview }}</div>
     <div v-if="tags.length" class="rk">
-      <span v-for="k in tags" :key="k" class="vs-tag-inline sm"><span class="hash">#</span>{{ k }}</span>
+      <span
+        v-for="k in tags"
+        :key="k"
+        class="vs-tag-inline sm"
+        :style="batchMode ? '' : 'cursor:pointer;'"
+        @click.stop="!batchMode && emit('filter-keyword', k)"
+      ><span class="hash">#</span>{{ k }}</span>
     </div>
     <div class="rm">{{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}</div>
   </div>

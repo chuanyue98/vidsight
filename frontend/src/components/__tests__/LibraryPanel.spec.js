@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { nextTick } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 import LibraryPanel from "../LibraryPanel.vue";
+import LibraryCard from "../LibraryCard.vue";
 import { libraryBridge } from "../../lib/libraryBridge.js";
 
 vi.mock("../../lib/api.js", () => ({
@@ -381,5 +382,30 @@ describe("LibraryPanel", () => {
     expect(checks[1].element.checked).toBe(true);
     expect(checks[2].element.checked).toBe(false);
     expect(checks[3].element.checked).toBe(false);
+  });
+
+  it("clicking a keyword tag on a card sets it as the search query", async () => {
+    const wrapper = await mountWithItems([{ ...item("v1"), keywords: ["AI知识库"] }]);
+    await wrapper.findComponent(LibraryCard).vm.$emit("filter-keyword", "AI知识库");
+    await nextTick();
+    expect(wrapper.find(".lib-search-wrapper input").element.value).toBe("AI知识库");
+  });
+
+  it("deleting a single card confirms, calls deleteAnalyses with one id, and reloads", async () => {
+    const wrapper = await mountWithItems([item("v1"), item("v2")]);
+    listAnalyses.mockResolvedValue({ items: [item("v2")], total: 1 });
+    await wrapper.findAllComponents(LibraryCard).at(0).vm.$emit("delete", "v1");
+    await flushPromises();
+    expect(confirmDialog).toHaveBeenCalled();
+    expect(deleteAnalyses).toHaveBeenCalledWith(["v1"]);
+    expect(libraryBridge.onLibraryChanged).toHaveBeenCalled();
+  });
+
+  it("does not delete when the confirm dialog is cancelled", async () => {
+    confirmDialog.mockResolvedValueOnce(false);
+    const wrapper = await mountWithItems([item("v1")]);
+    await wrapper.findComponent(LibraryCard).vm.$emit("delete", "v1");
+    await flushPromises();
+    expect(deleteAnalyses).not.toHaveBeenCalled();
   });
 });
