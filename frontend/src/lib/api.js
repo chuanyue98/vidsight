@@ -37,7 +37,7 @@ function migrateOldConfig() {
       api_base: oldBase,
       api_key: localStorage.getItem("api_key") || "",
       model: localStorage.getItem("model") || DEFAULT_CONFIG.model,
-      temperature: parseFloat(localStorage.getItem("temperature")) || DEFAULT_CONFIG.temperature,
+      temperature: Number.isFinite(parseFloat(localStorage.getItem("temperature"))) ? parseFloat(localStorage.getItem("temperature")) : DEFAULT_CONFIG.temperature,
     };
     localStorage.setItem(PROVIDERS_KEY, JSON.stringify([provider]));
     localStorage.setItem(ACTIVE_KEY, provider.id);
