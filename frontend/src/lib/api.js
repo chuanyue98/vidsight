@@ -21,6 +21,81 @@ const DEFAULT_CONFIG = {
   sync_on_complete: false,
 };
 
+const PROVIDERS_KEY = "vidsight_providers";
+const ACTIVE_KEY = "vidsight_active_provider";
+
+function generateId() {
+  return "prov_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function migrateOldConfig() {
+  const oldBase = localStorage.getItem("api_base");
+  if (oldBase && !localStorage.getItem(PROVIDERS_KEY)) {
+    const provider = {
+      id: generateId(),
+      name: "默认",
+      api_base: oldBase,
+      api_key: localStorage.getItem("api_key") || "",
+      model: localStorage.getItem("model") || DEFAULT_CONFIG.model,
+      temperature: parseFloat(localStorage.getItem("temperature")) || DEFAULT_CONFIG.temperature,
+    };
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify([provider]));
+    localStorage.setItem(ACTIVE_KEY, provider.id);
+    localStorage.removeItem("api_base");
+    localStorage.removeItem("api_key");
+    localStorage.removeItem("model");
+    localStorage.removeItem("temperature");
+  }
+}
+
+export function getProviders() {
+  migrateOldConfig();
+  try {
+    return JSON.parse(localStorage.getItem(PROVIDERS_KEY)) || [];
+  } catch {
+    return [];
+  }
+}
+
+export function getActiveProvider() {
+  migrateOldConfig();
+  const providers = getProviders();
+  const activeId = localStorage.getItem(ACTIVE_KEY);
+  return providers.find((p) => p.id === activeId) || providers[0] || null;
+}
+
+export function setActiveProvider(id) {
+  localStorage.setItem(ACTIVE_KEY, id);
+}
+
+export function saveProvider(provider) {
+  const providers = getProviders();
+  if (provider.id) {
+    const idx = providers.findIndex((p) => p.id === provider.id);
+    if (idx >= 0) {
+      providers[idx] = provider;
+    } else {
+      providers.push(provider);
+    }
+  } else {
+    provider.id = generateId();
+    providers.push(provider);
+  }
+  localStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
+  return provider;
+}
+
+export function deleteProvider(id) {
+  let providers = getProviders();
+  providers = providers.filter((p) => p.id !== id);
+  localStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
+  const activeId = localStorage.getItem(ACTIVE_KEY);
+  if (activeId === id) {
+    const next = providers[0] || null;
+    localStorage.setItem(ACTIVE_KEY, next ? next.id : "");
+  }
+}
+
 const stored = (key, fallback) => localStorage.getItem(key) ?? fallback;
 const storedNonEmpty = (key, fallback) => {
   const v = localStorage.getItem(key);
@@ -31,12 +106,14 @@ const storedFloat = (key, fallback) => {
   return Number.isFinite(v) ? v : fallback;
 };
 
-export const getAnalysisConfig = () => ({
-  api_base: storedNonEmpty("api_base", DEFAULT_CONFIG.api_base),
-  api_key: stored("api_key", DEFAULT_CONFIG.api_key),
-  model: storedNonEmpty("model", DEFAULT_CONFIG.model),
-  temperature: storedFloat("temperature", DEFAULT_CONFIG.temperature),
-  asr_model: storedNonEmpty("asr_model", DEFAULT_CONFIG.asr_model),
+export const getAnalysisConfig = () => {
+  const active = getActiveProvider();
+  return {
+    api_base: active ? (active.api_base || DEFAULT_CONFIG.api_base) : storedNonEmpty("api_base", DEFAULT_CONFIG.api_base),
+    api_key: active ? (active.api_key || DEFAULT_CONFIG.api_key) : stored("api_key", DEFAULT_CONFIG.api_key),
+    model: active ? (active.model || DEFAULT_CONFIG.model) : storedNonEmpty("model", DEFAULT_CONFIG.model),
+    temperature: active ? (Number.isFinite(active.temperature) ? active.temperature : DEFAULT_CONFIG.temperature) : storedFloat("temperature", DEFAULT_CONFIG.temperature),
+    asr_model: storedNonEmpty("asr_model", DEFAULT_CONFIG.asr_model),
   asr_language: storedNonEmpty("asr_language", DEFAULT_CONFIG.asr_language),
   zhihu_cookies: stored("zhihu_cookies", DEFAULT_CONFIG.zhihu_cookies),
   custom_prompt: stored("custom_prompt", DEFAULT_CONFIG.custom_prompt),
@@ -52,7 +129,8 @@ export const getAnalysisConfig = () => ({
   feishu_app_secret: stored("feishu_app_secret", DEFAULT_CONFIG.feishu_app_secret),
   feishu_folder_token: stored("feishu_folder_token", DEFAULT_CONFIG.feishu_folder_token),
   sync_on_complete: localStorage.getItem("sync_on_complete") === "true",
-});
+  };
+};
 
 export const createAnalyzePayload = (url) => ({
   url,
