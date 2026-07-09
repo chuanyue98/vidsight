@@ -131,13 +131,7 @@ watch(() => video.value, (v) => {
   syncBadge.value = v ? computeBadge(v.sync_status, v.sync_error, v.sync_platforms) : { visible: false };
 }, { immediate: true });
 
-const syncBadgeStyle = computed(() => {
-  const base = { fontSize: "11.5px", padding: "3px 8px", borderRadius: "4px", alignItems: "center", gap: "4px" };
-  if (syncBadge.value.cls === "syncing") return { ...base, background: "var(--accent-tint)", color: "var(--accent-hi)", border: "1px solid var(--accent-line)" };
-  if (syncBadge.value.cls === "success") return { ...base, background: "rgba(127, 184, 154, 0.12)", color: "var(--ok)", border: "1px solid rgba(127, 184, 154, 0.28)" };
-  if (syncBadge.value.cls === "failed") return { ...base, background: "rgba(219, 122, 106, 0.12)", color: "var(--err)", border: "1px solid rgba(219, 122, 106, 0.28)" };
-  return base;
-});
+
 
 const syncing = ref(false);
 async function onSync() {
@@ -278,7 +272,7 @@ defineExpose({
           <button class="vs-tab" :class="{ active: activeTab === 'thinking' }" data-tab="thinking" @click="switchTab('thinking')">思考</button>
       </div>
       <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
-          <span id="wb-sync-status-badge" v-show="syncBadge.visible" :title="syncBadge.title" :style="syncBadgeStyle" style="display:inline-flex;">
+          <span id="wb-sync-status-badge" v-show="syncBadge.visible" :title="syncBadge.title" class="vs-sync-badge" :class="syncBadge.cls" style="display:inline-flex;">
             <span v-if="syncBadge.spinning" class="vs-spin" style="border-top-color: currentColor; width: 10px; height: 10px;"></span>
             <span v-else-if="syncBadge.icon" class="material-symbols-outlined mi-sm">{{ syncBadge.icon }}</span>
             {{ syncBadge.text }}
