@@ -291,6 +291,30 @@ describe("ProcessingPanel", () => {
     expect(wrapper.text()).not.toContain("✓ analysis complete");
   });
 
+  it("handleFileUpload clears a stale URL-job resume pointer left by an in-flight/abandoned URL parse", async () => {
+    // Simulate: a URL parse is actively polling (its job id is persisted for
+    // resume), then the user switches to uploading a local file instead,
+    // abandoning the URL job's poll loop. The old resume pointer must not
+    // survive, or a later refresh would incorrectly try to resume it.
+    makeJobMock("job-url");
+    const wrapper = mountPanel();
+
+    wrapper.vm.startParse("https://a.example/url-job");
+    await flushPromises();
+    expect(localStorage.getItem("vidsight_active_job")).not.toBeNull();
+
+    const sse = makeSseStream();
+    mockStreamOnce(uploadLocalAnalysis, sse);
+    wrapper.vm.handleFileUpload(new File(["x"], "clip.mp4"));
+    await flushPromises();
+
+    expect(localStorage.getItem("vidsight_active_job")).toBeNull();
+
+    sse.push({ done: true, payload: { ok: true } });
+    sse.close();
+    await flushPromises();
+  });
+
   it("resumes polling a persisted job on mount (simulating a page refresh mid-parse)", async () => {
     vi.useFakeTimers();
     localStorage.setItem("vidsight_active_job", JSON.stringify({ jobId: "job-resumed", url: "https://a.example/resumed" }));
@@ -316,5 +340,36 @@ describe("ProcessingPanel", () => {
     localStorage.removeItem("vidsight_active_job");
     mountPanel();
     expect(processingBridge.onStart).not.toHaveBeenCalled();
+  });
+
+  it("resuming a job that no longer exists on the backend clears the pointer silently, without switching screens or showing an error", async () => {
+    localStorage.setItem("vidsight_active_job", JSON.stringify({ jobId: "job-gone", url: "https://a.example/gone" }));
+    getAgentJobStatus.mockRejectedValueOnce(new Error("Job not found"));
+
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    expect(processingBridge.onStart).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(localStorage.getItem("vidsight_active_job")).toBeNull();
+    // The screen should stay in its untouched initial state, not the running/error UI.
+    expect(wrapper.get("#proc-status-tag").text()).toBe("RUNNING");
+  });
+
+  it("a genuinely fresh startParse that hits a real error still shows the error UI as before", async () => {
+    // Reset first: earlier tests' makeJobMock() may leave an unconsumed
+    // queued resolved-value on this mock (e.g. resume tests never call
+    // submitAgentAnalysis at all), which would otherwise be dequeued ahead
+    // of the rejection set up below.
+    submitAgentAnalysis.mockReset();
+    submitAgentAnalysis.mockRejectedValueOnce(new Error("网络错误"));
+    const wrapper = mountPanel();
+
+    wrapper.vm.startParse("https://a.example/x");
+    await flushPromises();
+
+    expect(processingBridge.onStart).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith("解析失败: 网络错误", "error");
+    expect(wrapper.get("#proc-status-tag").text()).toBe("ERROR");
   });
 });

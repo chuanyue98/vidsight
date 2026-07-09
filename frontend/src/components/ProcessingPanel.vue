@@ -229,6 +229,22 @@ async function runPipeline(commandLabel, requestFn, successNote) {
 }
 
 async function runJobPipeline(url, resumeJobId = null) {
+  if (resumeJobId) {
+    // Resuming a job persisted from a previous page load: jobs are
+    // in-memory only on the backend and get purged an hour after
+    // completion, so the persisted id can easily be stale (backend
+    // restarted, or enough time has passed). Probe it *before* touching
+    // any UI state — if it's gone, fail quietly instead of yanking the
+    // user onto the processing screen with a false "解析失败" toast for
+    // something they didn't just trigger.
+    try {
+      await getAgentJobStatus(resumeJobId);
+    } catch {
+      clearActiveJob();
+      return;
+    }
+  }
+
   const req = beginRequest();
   resetUi();
   addLog("pl", resumeJobId ? `$ vidsight resume ${url}` : `$ vidsight parse ${url}`);
@@ -327,6 +343,7 @@ function handleFileUpload(file) {
   if (!file) return;
   lastAction = () => handleFileUpload(file);
   hasLastAction.value = true;
+  clearActiveJob(); // uploading a file supersedes any resumable URL-parse job
   runPipeline(
     `$ vidsight upload ${file.name}`,
     (signal) => uploadLocalAnalysis(file, signal),
