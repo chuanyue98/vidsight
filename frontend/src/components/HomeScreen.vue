@@ -1,10 +1,12 @@
 <script setup>
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
+import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
+  active: { type: Boolean, default: false },
 });
 const emit = defineEmits(["parse", "upload", "open"]);
 
@@ -12,6 +14,9 @@ const url = ref("");
 const urlFocused = ref(false);
 const dropHover = ref(false);
 const fileInputRef = ref(null);
+const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
+watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
+watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
 
 const SOURCE_CHIPS = [
   { label: "B站", url: "https://www.bilibili.com/video/" },
@@ -53,6 +58,14 @@ function onFileChange() {
               解析
               <span class="material-symbols-outlined mi-sm" style="margin-left: 4px;">arrow_forward</span>
           </button>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
+          <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+              <input type="checkbox" id="home-ai-toggle" v-model="useLlm" style="accent-color: var(--accent);" />
+              <span class="vs-mono">AI 总结：{{ useLlm ? '开' : '关' }}</span>
+          </label>
+          <span v-if="!useLlm" id="home-ai-toggle-hint">关闭后仅转写并保存，摘要由本地算法生成，不调用 AI</span>
       </div>
 
       <div class="vs-srcrow">

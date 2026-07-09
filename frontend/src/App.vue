@@ -197,6 +197,7 @@ defineExpose({
             <HomeScreen
               :items="store.libraryItems"
               :total="store.libraryTotal"
+              :active="store.activeScreen === 'home'"
               @parse="processingPanelRef?.startParse($event)"
               @upload="processingPanelRef?.handleFileUpload($event)"
               @open="viewDetail"

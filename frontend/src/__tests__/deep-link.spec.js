@@ -14,26 +14,30 @@ vi.mock("../lib/ui.js", () => ({
   confirmDialog: vi.fn(() => Promise.resolve(true)),
   copyToClipboard: vi.fn(),
 }));
-vi.mock("../lib/api.js", () => ({
-  proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
-  listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
-  deleteAnalyses: vi.fn(() => Promise.resolve({})),
-  clearAllAnalyses: vi.fn(() => Promise.resolve({})),
-  createAnalyzePayload: vi.fn((url) => ({ url })),
-  fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
-  uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
-  getAnalysisDetail: vi.fn(() => Promise.resolve(null)),
-  syncAnalysis: vi.fn(),
-  getAnalysisConfig: vi.fn(() => ({})),
-  rewriteSummary: vi.fn(),
-  askQuestion: vi.fn(),
-  getProviders: vi.fn(() => []),
-  getActiveProvider: vi.fn(() => null),
-  setActiveProvider: vi.fn(),
-  saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
-  deleteProvider: vi.fn(),
-  DEFAULT_CONFIG: { temperature: 0.2 },
-}));
+vi.mock("../lib/api.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
+    listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
+    deleteAnalyses: vi.fn(() => Promise.resolve({})),
+    clearAllAnalyses: vi.fn(() => Promise.resolve({})),
+    createAnalyzePayload: vi.fn((url) => ({ url })),
+    fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
+    uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
+    getAnalysisDetail: vi.fn(() => Promise.resolve(null)),
+    syncAnalysis: vi.fn(),
+    getAnalysisConfig: vi.fn(() => ({})),
+    rewriteSummary: vi.fn(),
+    askQuestion: vi.fn(),
+    getProviders: vi.fn(() => []),
+    getActiveProvider: vi.fn(() => null),
+    setActiveProvider: vi.fn(),
+    saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
+    deleteProvider: vi.fn(),
+    DEFAULT_CONFIG: { temperature: 0.2 },
+    getConfigBool: actual.getConfigBool,
+  };
+});
 
 async function mountAt(hash) {
   vi.resetModules();

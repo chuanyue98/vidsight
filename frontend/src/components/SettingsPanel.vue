@@ -2,7 +2,7 @@
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
-import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, DEFAULT_CONFIG } from "../lib/api.js";
+import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -13,7 +13,6 @@ const FIELD_DEFAULTS = Object.fromEntries(
 );
 FIELD_DEFAULTS.key_point_count = "0";
 const CHECKBOX_KEYS = CONFIG_FIELDS.filter((f) => f.type === "bool").map((f) => f.key);
-const DEFAULT_FALSE_CHECKBOXES = CONFIG_FIELDS.filter((f) => f.type === "bool" && f.default === false).map((f) => f.key);
 
 const SECTIONS = [
   { id: "sec-llm", label: "模型服务" },
@@ -128,9 +127,7 @@ function load() {
   for (const k of Object.keys(FIELD_DEFAULTS)) {
     if (skipKeys.includes(k)) continue;
     if (CHECKBOX_KEYS.includes(k)) {
-      form[k] = DEFAULT_FALSE_CHECKBOXES.includes(k)
-        ? localStorage.getItem(k) === "true"
-        : localStorage.getItem(k) !== "false";
+      form[k] = getConfigBool(k, FIELD_DEFAULTS[k]);
     } else {
       form[k] = localStorage.getItem(k) || FIELD_DEFAULTS[k];
     }

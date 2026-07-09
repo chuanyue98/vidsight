@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { getAnalysisConfig, createLocalAnalysisFormData } from "../api.js";
+import { getAnalysisConfig, createLocalAnalysisFormData, getConfigBool } from "../api.js";
 
 describe("getAnalysisConfig 总结参数", () => {
   beforeEach(() => localStorage.clear());
@@ -67,5 +67,28 @@ describe("createLocalAnalysisFormData field exclusions", () => {
     expect(fd.has("allow_asr")).toBe(false);
     expect(fd.has("allow_archive")).toBe(false);
     expect(fd.has("api_base")).toBe(true);
+  });
+});
+
+describe("getConfigBool", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("未设置时返回默认值", () => {
+    expect(getConfigBool("use_llm", true)).toBe(true);
+    expect(getConfigBool("allow_archive", false)).toBe(false);
+  });
+
+  it("默认 true 的字段：仅显式存 'false' 时才为 false", () => {
+    localStorage.setItem("use_llm", "false");
+    expect(getConfigBool("use_llm", true)).toBe(false);
+    localStorage.setItem("use_llm", "true");
+    expect(getConfigBool("use_llm", true)).toBe(true);
+  });
+
+  it("默认 false 的字段：仅显式存 'true' 时才为 true", () => {
+    localStorage.setItem("allow_archive", "true");
+    expect(getConfigBool("allow_archive", false)).toBe(true);
+    localStorage.setItem("allow_archive", "false");
+    expect(getConfigBool("allow_archive", false)).toBe(false);
   });
 });

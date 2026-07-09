@@ -6,15 +6,19 @@ import SettingsPanel from "../SettingsPanel.vue";
 vi.mock("../../lib/ui.js", () => ({ notify: vi.fn() }));
 import { notify } from "../../lib/ui.js";
 
-vi.mock("../../lib/api.js", () => ({
-  listAvailableModels: vi.fn(),
-  getProviders: vi.fn(() => []),
-  getActiveProvider: vi.fn(() => null),
-  setActiveProvider: vi.fn(),
-  saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
-  deleteProvider: vi.fn(),
-  DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2 },
-}));
+vi.mock("../../lib/api.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    listAvailableModels: vi.fn(),
+    getProviders: vi.fn(() => []),
+    getActiveProvider: vi.fn(() => null),
+    setActiveProvider: vi.fn(),
+    saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
+    deleteProvider: vi.fn(),
+    DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2 },
+    getConfigBool: actual.getConfigBool,
+  };
+});
 import {
   listAvailableModels,
   getProviders,
