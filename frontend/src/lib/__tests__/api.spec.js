@@ -57,3 +57,15 @@ describe("getAnalysisConfig 空值回落", () => {
     expect(getAnalysisConfig().temperature).toBe(0);
   });
 });
+
+describe("createLocalAnalysisFormData field exclusions", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("excludes zhihu_cookies/allow_asr/allow_archive (not applicable to local uploads)", () => {
+    const fd = createLocalAnalysisFormData(new File(["x"], "a.mp3"));
+    expect(fd.has("zhihu_cookies")).toBe(false);
+    expect(fd.has("allow_asr")).toBe(false);
+    expect(fd.has("allow_archive")).toBe(false);
+    expect(fd.has("api_base")).toBe(true);
+  });
+});

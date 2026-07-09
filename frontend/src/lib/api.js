@@ -1,25 +1,9 @@
-export const DEFAULT_CONFIG = {
-  api_base: "https://api.deepseek.com/v1",
-  api_key: "",
-  model: "deepseek-chat",
-  temperature: 0.2,
-  asr_model: "base",
-  asr_language: "Chinese",
-  zhihu_cookies: "",
-  custom_prompt: "",
-  key_point_count: 0,
-  show_emoji: false,
-  use_llm: true,
-  allow_asr: true,
-  allow_archive: false,
-  notion_api_key: "",
-  notion_parent_id: "",
-  obsidian_vault_path: "",
-  feishu_app_id: "",
-  feishu_app_secret: "",
-  feishu_folder_token: "",
-  sync_on_complete: false,
-};
+import { CONFIG_FIELDS } from "./analysisConfigSchema.js";
+
+export const DEFAULT_CONFIG = {};
+for (const f of CONFIG_FIELDS) {
+  DEFAULT_CONFIG[f.key] = f.default;
+}
 
 const PROVIDERS_KEY = "vidsight_providers";
 const ACTIVE_KEY = "vidsight_active_provider";
@@ -98,40 +82,43 @@ export function deleteProvider(id) {
   }
 }
 
-const stored = (key, fallback) => localStorage.getItem(key) ?? fallback;
-const storedNonEmpty = (key, fallback) => {
-  const v = localStorage.getItem(key);
-  return v === null || v.trim() === "" ? fallback : v;
-};
-const storedFloat = (key, fallback) => {
-  const v = parseFloat(storedNonEmpty(key, String(fallback)));
-  return Number.isFinite(v) ? v : fallback;
-};
+function readConfigField(field) {
+  const raw = localStorage.getItem(field.key);
+  if (field.type === "bool") {
+    if (raw === null) return field.default;
+    return field.default ? raw !== "false" : raw === "true";
+  }
+  if (field.type === "int") {
+    if (raw === null || raw.trim() === "") return field.default;
+    const v = parseInt(raw, 10);
+    return Number.isFinite(v) ? v : field.default;
+  }
+  if (field.type === "float") {
+    if (raw === null || raw.trim() === "") return field.default;
+    const v = parseFloat(raw);
+    return Number.isFinite(v) ? v : field.default;
+  }
+  // string
+  if (raw === null) return field.default;
+  if (field.nonEmpty && raw.trim() === "") return field.default;
+  return raw;
+}
+
+const PROVIDER_FIELDS = ["api_base", "api_key", "model", "temperature"];
 
 export const getAnalysisConfig = () => {
   const active = getActiveProvider();
-  return {
-    api_base: active ? (active.api_base || DEFAULT_CONFIG.api_base) : storedNonEmpty("api_base", DEFAULT_CONFIG.api_base),
-    api_key: active ? (active.api_key || DEFAULT_CONFIG.api_key) : stored("api_key", DEFAULT_CONFIG.api_key),
-    model: active ? (active.model || DEFAULT_CONFIG.model) : storedNonEmpty("model", DEFAULT_CONFIG.model),
-    temperature: active ? (Number.isFinite(active.temperature) ? active.temperature : DEFAULT_CONFIG.temperature) : storedFloat("temperature", DEFAULT_CONFIG.temperature),
-    asr_model: storedNonEmpty("asr_model", DEFAULT_CONFIG.asr_model),
-  asr_language: storedNonEmpty("asr_language", DEFAULT_CONFIG.asr_language),
-  zhihu_cookies: stored("zhihu_cookies", DEFAULT_CONFIG.zhihu_cookies),
-  custom_prompt: stored("custom_prompt", DEFAULT_CONFIG.custom_prompt),
-  key_point_count: parseInt(stored("key_point_count", String(DEFAULT_CONFIG.key_point_count)), 10) || 0,
-  show_emoji: localStorage.getItem("show_emoji") === "true",
-  use_llm: localStorage.getItem("use_llm") !== "false",
-  allow_asr: localStorage.getItem("allow_asr") !== "false",
-  allow_archive: localStorage.getItem("allow_archive") === "true",
-  notion_api_key: stored("notion_api_key", DEFAULT_CONFIG.notion_api_key),
-  notion_parent_id: stored("notion_parent_id", DEFAULT_CONFIG.notion_parent_id),
-  obsidian_vault_path: stored("obsidian_vault_path", DEFAULT_CONFIG.obsidian_vault_path),
-  feishu_app_id: stored("feishu_app_id", DEFAULT_CONFIG.feishu_app_id),
-  feishu_app_secret: stored("feishu_app_secret", DEFAULT_CONFIG.feishu_app_secret),
-  feishu_folder_token: stored("feishu_folder_token", DEFAULT_CONFIG.feishu_folder_token),
-  sync_on_complete: localStorage.getItem("sync_on_complete") === "true",
-  };
+  const config = {};
+  for (const field of CONFIG_FIELDS) {
+    if (active && PROVIDER_FIELDS.includes(field.key)) {
+      config[field.key] = field.key === "temperature"
+        ? (Number.isFinite(active.temperature) ? active.temperature : field.default)
+        : (active[field.key] || field.default);
+    } else {
+      config[field.key] = readConfigField(field);
+    }
+  }
+  return config;
 };
 
 export const createAnalyzePayload = (url) => ({
@@ -143,23 +130,10 @@ export const createLocalAnalysisFormData = (file) => {
   const config = getAnalysisConfig();
   const formData = new FormData();
   formData.append("file", file);
-  formData.append("api_base", config.api_base);
-  formData.append("api_key", config.api_key);
-  formData.append("model", config.model);
-  formData.append("temperature", String(config.temperature));
-  formData.append("asr_model", config.asr_model);
-  formData.append("asr_language", config.asr_language);
-  formData.append("use_llm", String(config.use_llm));
-  formData.append("custom_prompt", config.custom_prompt);
-  formData.append("key_point_count", String(config.key_point_count));
-  formData.append("show_emoji", String(config.show_emoji));
-  formData.append("notion_api_key", config.notion_api_key);
-  formData.append("notion_parent_id", config.notion_parent_id);
-  formData.append("obsidian_vault_path", config.obsidian_vault_path);
-  formData.append("feishu_app_id", config.feishu_app_id);
-  formData.append("feishu_app_secret", config.feishu_app_secret);
-  formData.append("feishu_folder_token", config.feishu_folder_token);
-  formData.append("sync_on_complete", String(config.sync_on_complete));
+  for (const field of CONFIG_FIELDS) {
+    if (field.formField === false) continue;
+    formData.append(field.key, String(config[field.key]));
+  }
   return formData;
 };
 

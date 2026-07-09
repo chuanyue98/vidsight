@@ -1,6 +1,7 @@
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { notify } from "../lib/ui.js";
+import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
 import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, DEFAULT_CONFIG } from "../lib/api.js";
 
 const props = defineProps({
@@ -17,8 +18,8 @@ const FIELD_DEFAULTS = {
   feishu_app_id: "", feishu_app_secret: "", feishu_folder_token: "",
   sync_on_complete: false,
 };
-const CHECKBOX_KEYS = ["use_llm", "allow_asr", "allow_archive", "show_emoji", "sync_on_complete"];
-const DEFAULT_FALSE_CHECKBOXES = ["allow_archive", "show_emoji", "sync_on_complete"];
+const CHECKBOX_KEYS = CONFIG_FIELDS.filter((f) => f.type === "bool").map((f) => f.key);
+const DEFAULT_FALSE_CHECKBOXES = CONFIG_FIELDS.filter((f) => f.type === "bool" && f.default === false).map((f) => f.key);
 
 const SECTIONS = [
   { id: "sec-llm", label: "模型服务" },
