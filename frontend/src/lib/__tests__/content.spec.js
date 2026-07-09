@@ -14,6 +14,18 @@ describe("renderInlineMarkdown", () => {
     expect(renderInlineMarkdown("run `npm test`")).toContain("<code>npm test</code>");
   });
 
+  it("does not let underscores inside code spans be reprocessed as italics", () => {
+    const html = renderInlineMarkdown("`chat_history_list`");
+    expect(html).toContain("<code>chat_history_list</code>");
+    expect(html).not.toContain("<em>");
+  });
+
+  it("does not let asterisks inside code spans be reprocessed as bold", () => {
+    const html = renderInlineMarkdown("`a**b**c`");
+    expect(html).toContain("<code>a**b**c</code>");
+    expect(html).not.toContain("<strong>");
+  });
+
   it("escapes raw HTML so it cannot execute", () => {
     const html = renderInlineMarkdown("<script>alert(1)</script>");
     expect(html).not.toContain("<script>alert(1)</script>");
