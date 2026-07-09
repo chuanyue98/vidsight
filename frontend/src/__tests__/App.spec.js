@@ -24,6 +24,12 @@ vi.mock("../lib/api.js", () => ({
   getAnalysisConfig: vi.fn(() => ({})),
   rewriteSummary: vi.fn(),
   askQuestion: vi.fn(),
+  getProviders: vi.fn(() => []),
+  getActiveProvider: vi.fn(() => null),
+  setActiveProvider: vi.fn(),
+  saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
+  deleteProvider: vi.fn(),
+  DEFAULT_CONFIG: { temperature: 0.2 },
 }));
 
 import LibraryPanel from "../components/LibraryPanel.vue";
