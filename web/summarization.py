@@ -180,12 +180,11 @@ def prompt_input_text(transcript_text: str, config: AnalyzeRequest) -> str:
     return "\n\n".join(chunks)[: config.max_input_chars]
 
 
-def summarize_with_llm(
+def _build_summary_prompt(
     info: ContentInfo,
-    transcript_text: str,
+    full_transcript: str,
     config: AnalyzeRequest,
-) -> dict[str, Any]:
-    full_transcript = prompt_input_text(transcript_text, config)
+) -> tuple[str, str]:
     additional_req = f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
     count_text = f"{config.key_point_count} 个" if config.key_point_count > 0 else "5-10 个"
     emoji_rule = "每条要点中加入一个贴切的 emoji。" if config.show_emoji else ""
@@ -264,6 +263,15 @@ def summarize_with_llm(
 6. `action_items` 基于视频内容给出 3-5 条实际操作建议或深入思考。
 7. 转写来自语音识别，可能包含错别字或断句错误，请在总结中自行纠正，无需说明。{additional_req}
 """
+    return merged_prompt, kind_label
+
+
+def _call_llm_and_parse(
+    merged_prompt: str,
+    kind_label: str,
+    config: AnalyzeRequest,
+    info: ContentInfo,
+) -> dict[str, Any]:
     content = openai_chat_completion(
         api_base=config.api_base,
         api_key=config.effective_api_key(),
@@ -297,6 +305,16 @@ def summarize_with_llm(
             "action_items": [],
             "raw": content,
         }
+
+
+def summarize_with_llm(
+    info: ContentInfo,
+    transcript_text: str,
+    config: AnalyzeRequest,
+) -> dict[str, Any]:
+    full_transcript = prompt_input_text(transcript_text, config)
+    merged_prompt, kind_label = _build_summary_prompt(info, full_transcript, config)
+    return _call_llm_and_parse(merged_prompt, kind_label, config, info)
 
 
 def answer_question(
