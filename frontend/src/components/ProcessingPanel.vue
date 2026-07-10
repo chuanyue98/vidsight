@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, nextTick, onMounted } from "vue";
 import { createAnalyzePayload, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
-import { notify, copyToClipboard } from "../lib/ui.js";
+import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
 import { formatDuration } from "../lib/content.js";
 import { abortableSleep, createRunTracker, readSSEStream } from "../lib/stream.js";
 import { useAppStore } from "../stores/app.js";
@@ -72,9 +72,15 @@ const stepStates = computed(() =>
   }),
 );
 
-const doneBtnText = computed(() =>
-  phase.value === "running" ? "解析中…" : phase.value === "done" ? "查看结果" : "返回首页",
-);
+const actionBtnLabel = computed(() => {
+  switch (phase.value) {
+    case "running": return "解析中…";
+    case "done": return "查看结果";
+    case "cancelled": return "返回首页";
+    case "error": return "返回首页";
+    default: return "";
+  }
+});
 const copyLogVisible = computed(() => phase.value === "cancelled" || phase.value === "error");
 const retryVisible = computed(() => (phase.value === "cancelled" || phase.value === "error") && hasLastAction.value);
 
@@ -356,7 +362,16 @@ function handleFileUpload(file) {
   );
 }
 
-function onCancelClick() {
+async function onCancelClick() {
+  if (phase.value === "running") {
+    const confirmed = await confirmDialog({
+      title: "取消解析",
+      message: "取消后当前进度将丢失，确定要取消吗？",
+      okText: "取消解析",
+      danger: true,
+    });
+    if (!confirmed) return;
+  }
   if (tracker.hasActive() || phase.value === "running") {
     addLog("ar", "→ cancelling analysis...");
     clearActiveJob();
@@ -366,10 +381,10 @@ function onCancelClick() {
   }
 }
 
-function onDoneClick() {
+function onActionBtnClick() {
   if (phase.value === "done") {
     store.onProcessingComplete(finalData, finalDuration);
-  } else if (phase.value === "cancelled" || phase.value === "error") {
+  } else if (["cancelled", "error"].includes(phase.value)) {
     store.onProcessingExit();
   }
 }
@@ -571,7 +586,7 @@ defineExpose({ startParse, handleFileUpload });
       class="vs-btn lg"
       :disabled="phase === 'running'"
       :style="{ marginLeft: 'auto', opacity: phase === 'running' ? '0.55' : '1' }"
-      @click="onDoneClick"
+      @click="onActionBtnClick"
     >
       <span
         v-if="phase === 'running'"
@@ -579,7 +594,7 @@ defineExpose({ startParse, handleFileUpload });
         class="vs-spin"
         style="border-top-color: currentColor;"
       />
-      <span id="proc-btn-text">{{ doneBtnText }}</span>
+      <span id="proc-btn-text">{{ actionBtnLabel }}</span>
     </button>
   </div>
 </template>

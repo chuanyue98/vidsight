@@ -15,10 +15,11 @@ vi.mock("../../lib/api.js", () => ({
 vi.mock("../../lib/ui.js", () => ({
   notify: vi.fn(),
   copyToClipboard: vi.fn(),
+  confirmDialog: vi.fn(),
 }));
 
 import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../../lib/api.js";
-import { notify, copyToClipboard } from "../../lib/ui.js";
+import { notify, copyToClipboard, confirmDialog } from "../../lib/ui.js";
 
 function makeSseStream() {
   let controllerRef;
@@ -175,6 +176,7 @@ describe("ProcessingPanel", () => {
     vi.useFakeTimers();
     makeJobMock();
     const wrapper = mountPanel();
+    confirmDialog.mockResolvedValue(true);
 
     wrapper.vm.startParse("https://a.example/x");
     await flushPromises();
