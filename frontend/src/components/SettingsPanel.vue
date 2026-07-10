@@ -4,6 +4,13 @@ import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
 import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
 
+const theme = ref(localStorage.getItem("vidsight_theme") || "dark");
+
+function onThemeChange() {
+  localStorage.setItem("vidsight_theme", theme.value);
+  document.body.classList.toggle("theme-light", theme.value === "light");
+}
+
 const props = defineProps({
   active: { type: Boolean, default: false },
 });
@@ -15,6 +22,7 @@ FIELD_DEFAULTS.key_point_count = "0";
 const CHECKBOX_KEYS = CONFIG_FIELDS.filter((f) => f.type === "bool").map((f) => f.key);
 
 const SECTIONS = [
+  { id: "sec-appearance", label: "界面外观" },
   { id: "sec-llm", label: "模型服务" },
   { id: "sec-asr", label: "转写 (ASR)" },
   { id: "sec-summary", label: "总结偏好" },
@@ -215,6 +223,36 @@ onBeforeUnmount(() => observer?.disconnect());
       ref="contentRef"
       style="flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 6px 0 0;"
     >
+      <div
+        id="sec-appearance"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          界面外观
+        </h3>
+        <div style="display: flex; align-items: center; gap: 16px;">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input
+              v-model="theme"
+              type="radio"
+              :value="'light'"
+              @change="onThemeChange"
+            >
+            <span style="font-size: 13px; color: var(--fg);">浅色</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input
+              v-model="theme"
+              type="radio"
+              :value="'dark'"
+              @change="onThemeChange"
+            >
+            <span style="font-size: 13px; color: var(--fg);">深色</span>
+          </label>
+        </div>
+      </div>
+
       <div
         id="sec-llm"
         class="vs-card"

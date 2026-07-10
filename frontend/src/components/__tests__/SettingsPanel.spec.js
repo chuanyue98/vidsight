@@ -88,10 +88,11 @@ describe("SettingsPanel", () => {
     expect(localStorage.getItem("custom_prompt")).toBeNull();
   });
 
-  it("渲染 5 个分组卡片和对应锚点", () => {
+  it("渲染 6 个分组卡片和对应锚点", () => {
     const wrapper = mount(SettingsPanel, { props: { active: true } });
     const anchors = wrapper.findAll(".vs-settings-anchor");
-    expect(anchors).toHaveLength(5);
+    expect(anchors).toHaveLength(6);
+    expect(wrapper.find("#sec-appearance").exists()).toBe(true);
     expect(wrapper.find("#sec-llm").exists()).toBe(true);
     expect(wrapper.find("#sec-asr").exists()).toBe(true);
     expect(wrapper.find("#sec-summary").exists()).toBe(true);
