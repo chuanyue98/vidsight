@@ -332,6 +332,19 @@ export const submitAgentAnalysis = (payload) =>
 export const getAgentJobStatus = (jobId, signal) =>
   fetchJson(`/api/agent/jobs/${jobId}`, { signal });
 
+export async function exportBatch(ids, format = "markdown") {
+  const response = await fetch("/api/analyses/export/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, format }),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(text || "批量导出失败");
+  }
+  return response.blob();
+}
+
 export async function resolvePlaylist(url) {
   const response = await fetchJson("/api/playlist/resolve", {
     method: "POST",

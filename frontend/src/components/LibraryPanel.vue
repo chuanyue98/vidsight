@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
-import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
+import { listAnalyses, deleteAnalyses, clearAllAnalyses, exportBatch } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { reportError } from "../lib/debug.js";
 import { useAppStore } from "../stores/app.js";
@@ -17,6 +17,7 @@ const dateRange = ref("");
 const sortOrder = ref("newest");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
+const exportFormat = ref("markdown");
 
 const total = ref(0);
 const offset = ref(0);
@@ -176,6 +177,22 @@ async function clearAll() {
   }
 }
 
+async function exportSelected() {
+  if (selectedIds.value.size === 0) return;
+  try {
+    const blob = await exportBatch(Array.from(selectedIds.value), exportFormat.value);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `vidsight_batch_export_${new Date().toISOString().slice(0,10)}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`已导出 ${selectedIds.value.size} 条记录`, "success");
+  } catch (e) {
+    notify("导出失败: " + e.message, "error");
+  }
+}
+
 function onSlashKey(e) {
   if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
     e.preventDefault();
@@ -210,6 +227,32 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
       >
         <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
         {{ allLoadedSelected ? "取消全选" : "全选" }}
+      </button>
+      <select
+        v-if="batchMode && selectedIds.size > 0"
+        v-model="exportFormat"
+        class="vs-select"
+      >
+        <option value="markdown">
+          Markdown
+        </option>
+        <option value="srt">
+          SRT 字幕
+        </option>
+        <option value="vtt">
+          VTT 字幕
+        </option>
+        <option value="text">
+          纯文本
+        </option>
+      </select>
+      <button
+        v-if="batchMode && selectedIds.size > 0"
+        class="vs-btn"
+        @click="exportSelected"
+      >
+        <span class="material-symbols-outlined mi-sm">download</span>
+        导出选中 ({{ selectedIds.size }})
       </button>
       <button
         v-if="selectedIds.size > 0"
