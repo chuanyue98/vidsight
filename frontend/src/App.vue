@@ -28,6 +28,7 @@ async function loadLibrary() {
   }
 }
 
+store.registerShowScreen(showScreen);
 store.registerViewDetail(viewDetail);
 store.registerOnLibraryChanged(loadLibrary);
 store.registerOnProcessingStart(() => showScreen("processing"));

@@ -4,6 +4,7 @@ import { listAnalyses } from "../lib/api.js";
 
 export const useAppStore = defineStore("app", () => {
   const activeScreen = ref(null);
+  const showScreen = ref(null);
   const currentVideoId = ref(null);
   const workbenchData = ref(null);
   const libraryItems = ref([]);
@@ -27,6 +28,7 @@ export const useAppStore = defineStore("app", () => {
   let _seekTo = null;
   let _updatePlayback = null;
 
+  function registerShowScreen(fn) { showScreen.value = fn; }
   function registerViewDetail(fn) { _viewDetail = fn; }
   function registerOnLibraryChanged(fn) { _onLibraryChanged = fn; }
   function registerOnProcessingStart(fn) { _onProcessingStart = fn; }
@@ -59,12 +61,12 @@ export const useAppStore = defineStore("app", () => {
   }
 
   return {
-    activeScreen, currentVideoId, workbenchData,
+    activeScreen, showScreen, currentVideoId, workbenchData,
     libraryItems, libraryTotal, chatOpen, rewriteOpen,
     currentlyLoadingId, libraryRefreshTick,
     transcript, readingVideoId,
     isProofreading, proofreadingTargetId,
-    registerViewDetail, registerOnLibraryChanged,
+    registerShowScreen, registerViewDetail, registerOnLibraryChanged,
     registerOnProcessingStart, registerOnProcessingComplete, registerOnProcessingExit,
     registerSeekTo, registerUpdatePlayback,
     viewDetail, onLibraryChanged,

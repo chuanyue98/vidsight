@@ -9,6 +9,4 @@ document.body.classList.add("theme-light");
 const app = createApp(App);
 app.use(router);
 app.use(createPinia());
-const mountedApp = app.mount("#app");
-
-window.__vidsightApp = mountedApp;
+app.mount("#app");
