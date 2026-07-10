@@ -2,7 +2,21 @@
 name = "vidsight"
 version = "0.1.0"
 description = "Local AI video summarizer for cross-platform links"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "vidsight contributors" },
+]
 requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "faster-whisper>=1.1.1",
@@ -10,6 +24,11 @@ dependencies = [
     "yt-dlp>=2025.5.22",
     "python-multipart>=0.0.9",
 ]
+
+[project.urls]
+Homepage = "https://github.com/chuanyue98/vidsight"
+Repository = "https://github.com/chuanyue98/vidsight"
+Issues = "https://github.com/chuanyue98/vidsight/issues"
 
 [tool.uv]
 package = false

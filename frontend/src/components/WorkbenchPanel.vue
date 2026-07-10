@@ -264,159 +264,514 @@ defineExpose({
 </script>
 
 <template>
-<div style="display:flex; flex-direction:column; height:100%;">
-  <div class="vs-top">
-      <div class="vs-tabs" id="workbench-tabs">
-          <button class="vs-tab" :class="{ active: activeTab === 'summary' }" data-tab="summary" @click="switchTab('summary')">全文总结</button>
-          <button class="vs-tab" :class="{ active: activeTab === 'reading' }" data-tab="reading" @click="switchTab('reading')">原文细读</button>
-          <button class="vs-tab" :class="{ active: activeTab === 'chapter' }" data-tab="chapter" @click="switchTab('chapter')">章节 <span class="count" id="wb-tab-chap-count">{{ chapterCount }}</span></button>
-          <button class="vs-tab" :class="{ active: activeTab === 'subs' }" data-tab="subs" @click="switchTab('subs')">字幕</button>
-          <button class="vs-tab" :class="{ active: activeTab === 'thinking' }" data-tab="thinking" @click="switchTab('thinking')">思考</button>
+  <div style="display:flex; flex-direction:column; height:100%;">
+    <div class="vs-top">
+      <div
+        id="workbench-tabs"
+        class="vs-tabs"
+      >
+        <button
+          class="vs-tab"
+          :class="{ active: activeTab === 'summary' }"
+          data-tab="summary"
+          @click="switchTab('summary')"
+        >
+          全文总结
+        </button>
+        <button
+          class="vs-tab"
+          :class="{ active: activeTab === 'reading' }"
+          data-tab="reading"
+          @click="switchTab('reading')"
+        >
+          原文细读
+        </button>
+        <button
+          class="vs-tab"
+          :class="{ active: activeTab === 'chapter' }"
+          data-tab="chapter"
+          @click="switchTab('chapter')"
+        >
+          章节 <span
+            id="wb-tab-chap-count"
+            class="count"
+          >{{ chapterCount }}</span>
+        </button>
+        <button
+          class="vs-tab"
+          :class="{ active: activeTab === 'subs' }"
+          data-tab="subs"
+          @click="switchTab('subs')"
+        >
+          字幕
+        </button>
+        <button
+          class="vs-tab"
+          :class="{ active: activeTab === 'thinking' }"
+          data-tab="thinking"
+          @click="switchTab('thinking')"
+        >
+          思考
+        </button>
       </div>
       <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
-          <span id="wb-sync-status-badge" v-show="syncBadge.visible" :title="syncBadge.title" class="vs-sync-badge" :class="syncBadge.cls">
-            <span v-if="syncBadge.spinning" class="vs-spin" style="border-top-color: currentColor; width: 10px; height: 10px;"></span>
-            <span v-else-if="syncBadge.icon" class="material-symbols-outlined mi-sm">{{ syncBadge.icon }}</span>
-            {{ syncBadge.text }}
-          </span>
-          <button class="vs-btn" id="btn-wb-sync" :disabled="syncing" @click="onSync">
-            <span v-if="syncing" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
-            <span v-else class="material-symbols-outlined mi-sm">sync</span>
-            {{ syncing ? '同步中...' : '同步笔记' }}
+        <span
+          v-show="syncBadge.visible"
+          id="wb-sync-status-badge"
+          :title="syncBadge.title"
+          class="vs-sync-badge"
+          :class="syncBadge.cls"
+        >
+          <span
+            v-if="syncBadge.spinning"
+            class="vs-spin"
+            style="border-top-color: currentColor; width: 10px; height: 10px;"
+          />
+          <span
+            v-else-if="syncBadge.icon"
+            class="material-symbols-outlined mi-sm"
+          >{{ syncBadge.icon }}</span>
+          {{ syncBadge.text }}
+        </span>
+        <button
+          id="btn-wb-sync"
+          class="vs-btn"
+          :disabled="syncing"
+          @click="onSync"
+        >
+          <span
+            v-if="syncing"
+            class="vs-spin"
+            style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+          />
+          <span
+            v-else
+            class="material-symbols-outlined mi-sm"
+          >sync</span>
+          {{ syncing ? '同步中...' : '同步笔记' }}
+        </button>
+        <button
+          id="btn-wb-copy"
+          class="vs-btn"
+          @click="onCopyOverview"
+        >
+          <span class="material-symbols-outlined mi-sm">content_copy</span>复制
+        </button>
+        <button
+          id="btn-wb-chat"
+          class="vs-btn primary"
+          @click="emit('open-chat')"
+        >
+          <span class="material-symbols-outlined mi-sm">bolt</span>问答
+        </button>
+        <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;" />
+        <div
+          id="wb-action-menu"
+          ref="actionMenuRef"
+          class="vs-action-menu"
+        >
+          <button
+            id="btn-wb-more"
+            class="vs-btn ghost icon"
+            type="button"
+            aria-label="更多操作"
+            :aria-expanded="String(moreMenuOpen)"
+            @click.stop="moreMenuOpen = !moreMenuOpen"
+          >
+            <span class="material-symbols-outlined">more_vert</span>
           </button>
-          <button class="vs-btn" id="btn-wb-copy" @click="onCopyOverview"><span class="material-symbols-outlined mi-sm">content_copy</span>复制</button>
-          <button class="vs-btn primary" id="btn-wb-chat" @click="emit('open-chat')"><span class="material-symbols-outlined mi-sm">bolt</span>问答</button>
-          <div style="width: 1px; height: 20px; background: var(--line); margin: 0 4px;"></div>
-          <div class="vs-action-menu" id="wb-action-menu" ref="actionMenuRef">
-              <button class="vs-btn ghost icon" id="btn-wb-more" type="button" aria-label="更多操作" :aria-expanded="String(moreMenuOpen)" @click.stop="moreMenuOpen = !moreMenuOpen"><span class="material-symbols-outlined">more_vert</span></button>
-              <div class="vs-menu-pop" :class="{ hidden: !moreMenuOpen }" id="wb-more-menu">
-                  <button type="button" id="btn-wb-export-md" @click="wbExport('markdown')"><span class="material-symbols-outlined mi-sm">description</span>导出 Markdown</button>
-                  <button type="button" id="btn-wb-export-srt" @click="wbExport('srt')"><span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕 (SRT)</button>
-                  <button type="button" id="btn-wb-export-vtt" @click="wbExport('vtt')"><span class="material-symbols-outlined mi-sm">closed_caption</span>导出字幕 (VTT)</button>
-                  <button type="button" id="btn-wb-export-txt" @click="wbExport('text')"><span class="material-symbols-outlined mi-sm">article</span>导出文本</button>
-                  <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
-                  <button type="button" id="btn-wb-rewrite-menu" @click="onOpenRewrite"><span class="material-symbols-outlined mi-sm">edit_note</span>AI 总结改写</button>
-                  <button type="button" id="btn-wb-proofread" @click="onProofread"><span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对</button>
-                  <div style="height: 1px; background: var(--line); margin: 4px 0;"></div>
-                  <button type="button" id="btn-wb-delete" @click="onDeleteRecord"><span class="material-symbols-outlined mi-sm">delete</span>删除记录</button>
-              </div>
+          <div
+            id="wb-more-menu"
+            class="vs-menu-pop"
+            :class="{ hidden: !moreMenuOpen }"
+          >
+            <button
+              id="btn-wb-export-md"
+              type="button"
+              @click="wbExport('markdown')"
+            >
+              <span class="material-symbols-outlined mi-sm">description</span>导出 Markdown
+            </button>
+            <button
+              id="btn-wb-export-srt"
+              type="button"
+              @click="wbExport('srt')"
+            >
+              <span class="material-symbols-outlined mi-sm">subtitles</span>导出字幕 (SRT)
+            </button>
+            <button
+              id="btn-wb-export-vtt"
+              type="button"
+              @click="wbExport('vtt')"
+            >
+              <span class="material-symbols-outlined mi-sm">closed_caption</span>导出字幕 (VTT)
+            </button>
+            <button
+              id="btn-wb-export-txt"
+              type="button"
+              @click="wbExport('text')"
+            >
+              <span class="material-symbols-outlined mi-sm">article</span>导出文本
+            </button>
+            <div style="height: 1px; background: var(--line); margin: 4px 0;" />
+            <button
+              id="btn-wb-rewrite-menu"
+              type="button"
+              @click="onOpenRewrite"
+            >
+              <span class="material-symbols-outlined mi-sm">edit_note</span>AI 总结改写
+            </button>
+            <button
+              id="btn-wb-proofread"
+              type="button"
+              @click="onProofread"
+            >
+              <span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对
+            </button>
+            <div style="height: 1px; background: var(--line); margin: 4px 0;" />
+            <button
+              id="btn-wb-delete"
+              type="button"
+              @click="onDeleteRecord"
+            >
+              <span class="material-symbols-outlined mi-sm">delete</span>删除记录
+            </button>
           </div>
+        </div>
       </div>
-  </div>
+    </div>
 
-  <div class="workbench-grid">
+    <div class="workbench-grid">
       <div class="col-scroll">
-          <div class="vs-player" id="wb-player-wrap" v-show="!docMode">
-            <iframe v-if="playerKind === 'iframe'" id="wb-player" ref="playerRef" style="position:absolute; inset:0; width:100%; height:100%; border:0;" :src="embedSrc" allowfullscreen></iframe>
-            <div v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video'" id="wb-local-player-container" style="width:100%; height:100%;">
-              <video id="local-video" ref="localVideoRef" controls :src="playerKind === 'archive-video' ? archiveVideoPath : video.media_url" style="width:100%; height:100%; border-radius:8px; background:#000;" @timeupdate="onLocalVideoTimeUpdate"></video>
-            </div>
-            <div v-else-if="playerKind === 'xhs-blocked'" id="wb-local-player-container" style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;">
-              <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
-              <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
-                  小红书视频链接已过期或不可直接播放。<br>
-                  <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-                      请在左侧设置中开启 <strong>“本地归档”</strong> 后重新解析，即可在 Vidsight 内永久观看。
-                  </span>
-              </div>
-            </div>
-            <div v-else-if="playerKind === 'douyin-blocked'" id="wb-local-player-container" style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line);">
-              <span class="material-symbols-outlined mi-lg" style="color: var(--fg-muted); margin-bottom: 12px;">videocam_off</span>
-              <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
-                  抖音已限制第三方网页直接播放。<br>
-                  <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-                      若需在 Vidsight 内直接观看此视频，请在左侧设置中开启 <strong>“本地归档”</strong>，然后重新解析。
-                  </span>
-              </div>
-            </div>
-            <iframe v-else id="wb-player" ref="playerRef" style="position:absolute; inset:0; width:100%; height:100%; border:0;" src="about:blank" allowfullscreen></iframe>
+        <div
+          v-show="!docMode"
+          id="wb-player-wrap"
+          class="vs-player"
+        >
+          <iframe
+            v-if="playerKind === 'iframe'"
+            id="wb-player"
+            ref="playerRef"
+            style="position:absolute; inset:0; width:100%; height:100%; border:0;"
+            :src="embedSrc"
+            allowfullscreen
+          />
+          <div
+            v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video'"
+            id="wb-local-player-container"
+            style="width:100%; height:100%;"
+          >
+            <video
+              id="local-video"
+              ref="localVideoRef"
+              controls
+              :src="playerKind === 'archive-video' ? archiveVideoPath : video.media_url"
+              style="width:100%; height:100%; border-radius:8px; background:#000;"
+              @timeupdate="onLocalVideoTimeUpdate"
+            />
           </div>
-          <div class="vs-card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;">
-              <div style="display: flex; align-items: center; gap: 10px;">
-                  <div id="wb-author-avatar" style="width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; overflow: hidden; background: var(--ink-3);"><img v-if="ownerPic" :src="ownerPic" alt="" style="width:100%; height:100%; object-fit:cover;" referrerpolicy="no-referrer" /></div>
-                  <div style="flex: 1; min-width: 0;">
-                      <div id="wb-author" style="font-size: 13px; font-weight: 600; color: var(--fg);">{{ video?.owner || '作者' }}</div>
-                      <div id="wb-author-handle" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">@{{ video?.source || 'unknown' }}</div>
-                  </div>
-              </div>
-              <h1 id="wb-title" style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;">{{ video?.title || '未命名视频' }}</h1>
-              <div style="display: flex; gap: 14px; flex-wrap: wrap;">
-                  <span class="vs-mono" id="wb-duration-wrap" v-show="!docMode" style="font-size: 11px; color: var(--fg-muted);">
-                      <span class="material-symbols-outlined mi-sm" style="vertical-align: -2px;">schedule</span>
-                      <span id="wb-duration">{{ formatDuration(video?.duration) }}</span>
-                  </span>
-                  <span style="margin-left: auto;" class="vs-tag dot ok">已总结</span>
-              </div>
+          <div
+            v-else-if="playerKind === 'xhs-blocked'"
+            id="wb-local-player-container"
+            style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;"
+          >
+            <span
+              class="material-symbols-outlined mi-lg"
+              style="color: var(--fg-muted); margin-bottom: 12px;"
+            >videocam_off</span>
+            <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
+              小红书视频链接已过期或不可直接播放。<br>
+              <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                请在左侧设置中开启 <strong>“本地归档”</strong> 后重新解析，即可在 Vidsight 内永久观看。
+              </span>
+            </div>
           </div>
-          <div class="vs-card" style="padding: 14px 14px 10px; margin-top: 14px;">
-              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
-                  <span class="material-symbols-outlined mi-sm" style="color: var(--fg-muted);">list</span>
-                  <span class="vs-eyebrow"><span id="wb-chap-label">{{ chapterLabel }}</span> · <span id="wb-chap-count">{{ chapterCount }}</span></span>
+          <div
+            v-else-if="playerKind === 'douyin-blocked'"
+            id="wb-local-player-container"
+            style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line);"
+          >
+            <span
+              class="material-symbols-outlined mi-lg"
+              style="color: var(--fg-muted); margin-bottom: 12px;"
+            >videocam_off</span>
+            <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
+              抖音已限制第三方网页直接播放。<br>
+              <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                若需在 Vidsight 内直接观看此视频，请在左侧设置中开启 <strong>“本地归档”</strong>，然后重新解析。
+              </span>
+            </div>
+          </div>
+          <iframe
+            v-else
+            id="wb-player"
+            ref="playerRef"
+            style="position:absolute; inset:0; width:100%; height:100%; border:0;"
+            src="about:blank"
+            allowfullscreen
+          />
+        </div>
+        <div
+          class="vs-card"
+          style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;"
+        >
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <div
+              id="wb-author-avatar"
+              style="width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; overflow: hidden; background: var(--ink-3);"
+            >
+              <img
+                v-if="ownerPic"
+                :src="ownerPic"
+                alt=""
+                style="width:100%; height:100%; object-fit:cover;"
+                referrerpolicy="no-referrer"
+              >
+            </div>
+            <div style="flex: 1; min-width: 0;">
+              <div
+                id="wb-author"
+                style="font-size: 13px; font-weight: 600; color: var(--fg);"
+              >
+                {{ video?.owner || '作者' }}
               </div>
-              <div id="wb-chapters-list" ref="chaptersListRef" style="display: flex; flex-direction: column; gap: 2px;">
-                <div v-if="chapters.length === 0" style="padding:10px; color:var(--fg-subtle); font-style:italic;">{{ docMode ? '无目录信息' : '无章节信息' }}</div>
-                <div v-for="(c, i) in chapters" :key="i" class="vs-chap" :style="{ cursor: c.seekSeconds === null ? 'default' : 'pointer' }" @click="c.seekSeconds !== null && seekTo(c.seekSeconds)">
-                    <span class="t">{{ c.anchor }}</span>
-                    <div>
-                        <div class="ti">{{ c.title }}</div>
-                        <div class="desc">{{ c.summary }}</div>
-                    </div>
-                    <span class="dur">{{ docMode ? '' : '+' }}</span>
+              <div
+                id="wb-author-handle"
+                class="vs-mono"
+                style="font-size: 10.5px; color: var(--fg-subtle);"
+              >
+                @{{ video?.source || 'unknown' }}
+              </div>
+            </div>
+          </div>
+          <h1
+            id="wb-title"
+            style="font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); line-height: 1.35; margin: 0;"
+          >
+            {{ video?.title || '未命名视频' }}
+          </h1>
+          <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+            <span
+              v-show="!docMode"
+              id="wb-duration-wrap"
+              class="vs-mono"
+              style="font-size: 11px; color: var(--fg-muted);"
+            >
+              <span
+                class="material-symbols-outlined mi-sm"
+                style="vertical-align: -2px;"
+              >schedule</span>
+              <span id="wb-duration">{{ formatDuration(video?.duration) }}</span>
+            </span>
+            <span
+              style="margin-left: auto;"
+              class="vs-tag dot ok"
+            >已总结</span>
+          </div>
+        </div>
+        <div
+          class="vs-card"
+          style="padding: 14px 14px 10px; margin-top: 14px;"
+        >
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+            <span
+              class="material-symbols-outlined mi-sm"
+              style="color: var(--fg-muted);"
+            >list</span>
+            <span class="vs-eyebrow"><span id="wb-chap-label">{{ chapterLabel }}</span> · <span id="wb-chap-count">{{ chapterCount }}</span></span>
+          </div>
+          <div
+            id="wb-chapters-list"
+            ref="chaptersListRef"
+            style="display: flex; flex-direction: column; gap: 2px;"
+          >
+            <div
+              v-if="chapters.length === 0"
+              style="padding:10px; color:var(--fg-subtle); font-style:italic;"
+            >
+              {{ docMode ? '无目录信息' : '无章节信息' }}
+            </div>
+            <div
+              v-for="(c, i) in chapters"
+              :key="i"
+              class="vs-chap"
+              :style="{ cursor: c.seekSeconds === null ? 'default' : 'pointer' }"
+              @click="c.seekSeconds !== null && seekTo(c.seekSeconds)"
+            >
+              <span class="t">{{ c.anchor }}</span>
+              <div>
+                <div class="ti">
+                  {{ c.title }}
+                </div>
+                <div class="desc">
+                  {{ c.summary }}
                 </div>
               </div>
+              <span class="dur">{{ docMode ? '' : '+' }}</span>
+            </div>
           </div>
+        </div>
       </div>
       <div class="col-scroll col-right">
-          <div id="wb-summary-col" v-show="showSummaryCol">
-              <div v-if="galleryImages.length > 0" id="wb-images-container" class="vs-archive-images" style="display:flex;">
-                <img v-for="(src, i) in galleryImages" :key="i" :src="src" class="vs-archive-img" />
-              </div>
-              <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
-                  <div class="vs-receipt">
-                      <span class="vs-tag ok dot">总结完成</span>
-                      <span class="seq">
-                          <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s
-                      </span>
-                  </div>
-                  <div class="vs-statstrip" style="margin-top: 26px;">
-                      <div class="vs-stat" id="wb-stat-duration-wrap" v-show="!docMode"><span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span class="val" id="wb-stat-duration">{{ formatDuration(video?.duration) }}</span></div>
-                      <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span class="val" id="wb-stat-chap">{{ chapterCount }}<span class="u">段</span></span></div>
-                      <div class="vs-stat"><span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span class="val" id="wb-stat-hl">{{ highlights.length }}<span class="u">条</span></span></div>
-                  </div>
-                  <section class="vs-block" style="margin-top: 26px;">
-                      <header class="h"><span class="ix">01</span><h2>摘要</h2><span class="rule"></span></header>
-                      <p id="wb-overview">{{ summary?.overview || '无摘要内容' }}</p>
-                  </section>
-                  <section class="vs-block" style="margin-top: 26px;">
-                      <header class="h"><span class="ix">02</span><h2>亮点</h2><span class="rule"></span><span class="meta"><span id="wb-hl-count">{{ highlights.length }}</span> 条</span></header>
-                      <div id="wb-highlights-list">
-                        <div v-if="highlights.length === 0" style="padding:10px; color:var(--fg-subtle); font-style:italic;">无亮点信息</div>
-                        <div v-for="(h, i) in highlights" :key="i" class="vs-hl" :style="{ cursor: h.seekSeconds !== null ? 'pointer' : '' }" @click="h.seekSeconds !== null && seekTo(h.seekSeconds)">
-                            <span class="idx">{{ h.idx }}</span>
-                            <div class="body">{{ h.content }}</div>
-                        </div>
-                      </div>
-                  </section>
-                  <div id="wb-tags-list" class="vs-tags-inline" style="margin-top: 26px;">
-                    <span v-for="(k, i) in keywords" :key="i" class="vs-tag-inline"><span class="hash">#</span>{{ k }}</span>
-                  </div>
-                  <section class="vs-block" style="margin-top: 26px;">
-                      <header class="h"><span class="ix">03</span><h2>思考</h2><span class="rule"></span></header>
-                      <div id="wb-thoughts-list" ref="thoughtsListRef" style="display: flex; flex-direction: column; gap: 10px;">
-                        <template v-for="(t, i) in thoughts" :key="i">
-                          <div v-if="typeof t === 'string'" class="vs-hl" style="background:var(--ink-2); border-color:var(--line);"><span class="n" style="background:var(--accent-lo); color:white;">●</span><span class="txt">{{ t }}</span></div>
-                          <div v-else class="vs-qa"><div class="q">{{ t?.q || '' }}</div><div class="a">{{ t?.a || '' }}</div></div>
-                        </template>
-                      </div>
-                  </section>
-              </div>
+        <div
+          v-show="showSummaryCol"
+          id="wb-summary-col"
+        >
+          <div
+            v-if="galleryImages.length > 0"
+            id="wb-images-container"
+            class="vs-archive-images"
+            style="display:flex;"
+          >
+            <img
+              v-for="(src, i) in galleryImages"
+              :key="i"
+              :src="src"
+              class="vs-archive-img"
+            >
           </div>
+          <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
+            <div class="vs-receipt">
+              <span class="vs-tag ok dot">总结完成</span>
+              <span class="seq">
+                <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s
+              </span>
+            </div>
+            <div
+              class="vs-statstrip"
+              style="margin-top: 26px;"
+            >
+              <div
+                v-show="!docMode"
+                id="wb-stat-duration-wrap"
+                class="vs-stat"
+              >
+                <span class="lbl"><span class="material-symbols-outlined mi-sm">schedule</span>时长</span><span
+                  id="wb-stat-duration"
+                  class="val"
+                >{{ formatDuration(video?.duration) }}</span>
+              </div>
+              <div class="vs-stat">
+                <span class="lbl"><span class="material-symbols-outlined mi-sm">list</span>章节</span><span
+                  id="wb-stat-chap"
+                  class="val"
+                >{{ chapterCount }}<span class="u">段</span></span>
+              </div>
+              <div class="vs-stat">
+                <span class="lbl"><span class="material-symbols-outlined mi-sm">bolt</span>高亮</span><span
+                  id="wb-stat-hl"
+                  class="val"
+                >{{ highlights.length }}<span class="u">条</span></span>
+              </div>
+            </div>
+            <section
+              class="vs-block"
+              style="margin-top: 26px;"
+            >
+              <header class="h">
+                <span class="ix">01</span><h2>摘要</h2><span class="rule" />
+              </header>
+              <p id="wb-overview">
+                {{ summary?.overview || '无摘要内容' }}
+              </p>
+            </section>
+            <section
+              class="vs-block"
+              style="margin-top: 26px;"
+            >
+              <header class="h">
+                <span class="ix">02</span><h2>亮点</h2><span class="rule" /><span class="meta"><span id="wb-hl-count">{{ highlights.length }}</span> 条</span>
+              </header>
+              <div id="wb-highlights-list">
+                <div
+                  v-if="highlights.length === 0"
+                  style="padding:10px; color:var(--fg-subtle); font-style:italic;"
+                >
+                  无亮点信息
+                </div>
+                <div
+                  v-for="(h, i) in highlights"
+                  :key="i"
+                  class="vs-hl"
+                  :style="{ cursor: h.seekSeconds !== null ? 'pointer' : '' }"
+                  @click="h.seekSeconds !== null && seekTo(h.seekSeconds)"
+                >
+                  <span class="idx">{{ h.idx }}</span>
+                  <div class="body">
+                    {{ h.content }}
+                  </div>
+                </div>
+              </div>
+            </section>
+            <div
+              id="wb-tags-list"
+              class="vs-tags-inline"
+              style="margin-top: 26px;"
+            >
+              <span
+                v-for="(k, i) in keywords"
+                :key="i"
+                class="vs-tag-inline"
+              ><span class="hash">#</span>{{ k }}</span>
+            </div>
+            <section
+              class="vs-block"
+              style="margin-top: 26px;"
+            >
+              <header class="h">
+                <span class="ix">03</span><h2>思考</h2><span class="rule" />
+              </header>
+              <div
+                id="wb-thoughts-list"
+                ref="thoughtsListRef"
+                style="display: flex; flex-direction: column; gap: 10px;"
+              >
+                <template
+                  v-for="(t, i) in thoughts"
+                  :key="i"
+                >
+                  <div
+                    v-if="typeof t === 'string'"
+                    class="vs-hl"
+                    style="background:var(--ink-2); border-color:var(--line);"
+                  >
+                    <span
+                      class="n"
+                      style="background:var(--accent-lo); color:white;"
+                    >●</span><span class="txt">{{ t }}</span>
+                  </div>
+                  <div
+                    v-else
+                    class="vs-qa"
+                  >
+                    <div class="q">
+                      {{ t?.q || '' }}
+                    </div><div class="a">
+                      {{ t?.a || '' }}
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </section>
+          </div>
+        </div>
 
-          <div id="wb-reading-col" class="vs-reading" v-show="showReadingCol">
-              <span class="vs-eyebrow" style="display: block; margin-bottom: 12px;">全文字幕转写</span>
-              <ReadingPanel ref="readingPanelRef" :transcript="transcript" :active-tab="activeTab" />
-          </div>
+        <div
+          v-show="showReadingCol"
+          id="wb-reading-col"
+          class="vs-reading"
+        >
+          <span
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 12px;"
+          >全文字幕转写</span>
+          <ReadingPanel
+            ref="readingPanelRef"
+            :transcript="transcript"
+            :active-tab="activeTab"
+          />
+        </div>
       </div>
+    </div>
   </div>
-</div>
 </template>

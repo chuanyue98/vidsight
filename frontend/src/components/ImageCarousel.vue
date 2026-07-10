@@ -48,7 +48,11 @@ watch(() => props.srcs, () => {
     @keydown.right.prevent="next"
   >
     <!-- Upper Right Corner Page Badge -->
-    <div v-if="hasMultiple" class="vs-carousel-badge" aria-live="polite">
+    <div
+      v-if="hasMultiple"
+      class="vs-carousel-badge"
+      aria-live="polite"
+    >
       {{ activeIndex + 1 }} / {{ srcs.length }}
     </div>
 
@@ -59,15 +63,15 @@ watch(() => props.srcs, () => {
       referrerpolicy="no-referrer"
       class="vs-carousel-img"
       :alt="`Carousel image ${activeIndex + 1} of ${srcs.length}`"
-    />
+    >
 
     <!-- Navigation Arrows -->
     <button
       v-if="hasMultiple && activeIndex > 0"
       type="button"
       class="vs-carousel-btn left"
-      @click="prev"
       aria-label="Previous image"
+      @click="prev"
     >
       <span class="material-symbols-outlined">chevron_left</span>
     </button>
@@ -76,14 +80,19 @@ watch(() => props.srcs, () => {
       v-if="hasMultiple && activeIndex < srcs.length - 1"
       type="button"
       class="vs-carousel-btn right"
-      @click="next"
       aria-label="Next image"
+      @click="next"
     >
       <span class="material-symbols-outlined">chevron_right</span>
     </button>
 
     <!-- Bottom Pagination Dots -->
-    <div v-if="hasMultiple" class="vs-carousel-dots" role="tablist" aria-label="Slides">
+    <div
+      v-if="hasMultiple"
+      class="vs-carousel-dots"
+      role="tablist"
+      aria-label="Slides"
+    >
       <button
         v-for="(src, idx) in srcs"
         :key="idx"
@@ -95,7 +104,7 @@ watch(() => props.srcs, () => {
         :aria-label="`Go to slide ${idx + 1}`"
         tabindex="-1"
         @click="setIndex(idx)"
-      ></button>
+      />
     </div>
   </div>
 </template>

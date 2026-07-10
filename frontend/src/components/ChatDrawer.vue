@@ -99,30 +99,85 @@ watch(() => props.open, (v) => {
 </script>
 
 <template>
-  <aside id="chat-drawer" class="vs-chat" style="width: 356px;" :style="{ display: open ? 'flex' : 'none' }">
+  <aside
+    id="chat-drawer"
+    class="vs-chat"
+    style="width: 356px;"
+    :style="{ display: open ? 'flex' : 'none' }"
+  >
     <div class="hd">
-      <span class="material-symbols-outlined mi-md" style="color: var(--accent);">bolt</span>
+      <span
+        class="material-symbols-outlined mi-md"
+        style="color: var(--accent);"
+      >bolt</span>
       <div style="flex: 1;">
-        <div class="ti">智能问答</div>
-        <div class="sub">AI CHAT ASSISTANT</div>
+        <div class="ti">
+          智能问答
+        </div>
+        <div class="sub">
+          AI CHAT ASSISTANT
+        </div>
       </div>
-      <button class="vs-btn ghost icon" id="btn-chat-close" @click="emit('close')"><span class="material-symbols-outlined mi-sm">close</span></button>
+      <button
+        id="btn-chat-close"
+        class="vs-btn ghost icon"
+        @click="emit('close')"
+      >
+        <span class="material-symbols-outlined mi-sm">close</span>
+      </button>
     </div>
-    <div class="body" id="chat-messages" ref="messagesBoxRef">
-      <div v-for="(m, i) in messages" :key="i" class="msg" :class="{ user: m.role === 'user' }">
-        <div v-if="m.role !== 'user'" class="av"><span class="material-symbols-outlined" style="font-size: 14px;">bolt</span></div>
+    <div
+      id="chat-messages"
+      ref="messagesBoxRef"
+      class="body"
+    >
+      <div
+        v-for="(m, i) in messages"
+        :key="i"
+        class="msg"
+        :class="{ user: m.role === 'user' }"
+      >
+        <div
+          v-if="m.role !== 'user'"
+          class="av"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size: 14px;"
+          >bolt</span>
+        </div>
         <div class="bubble">
-          <div class="who">{{ m.role === 'user' ? '你' : m.who }}</div>
-          <div class="txt" v-html="m.html"></div>
+          <div class="who">
+            {{ m.role === 'user' ? '你' : m.who }}
+          </div>
+          <div
+            class="txt"
+            v-html="m.html"
+          />
         </div>
       </div>
     </div>
     <div class="compose">
       <div class="row">
-        <textarea id="chat-input" ref="inputRef" v-model="question" @keydown="onKeydown" placeholder="输入问题，按回车发送..."></textarea>
+        <textarea
+          id="chat-input"
+          ref="inputRef"
+          v-model="question"
+          placeholder="输入问题，按回车发送..."
+          @keydown="onKeydown"
+        />
         <div class="bar">
           <span class="toggle"><span class="material-symbols-outlined mi-sm">video_library</span> 关联视频</span>
-          <div class="right"><button class="vs-btn sm primary" id="btn-chat-send" :disabled="chatBusy" @click="sendChatMessage">{{ chatBusy ? '发送中…' : '发送' }}</button></div>
+          <div class="right">
+            <button
+              id="btn-chat-send"
+              class="vs-btn sm primary"
+              :disabled="chatBusy"
+              @click="sendChatMessage"
+            >
+              {{ chatBusy ? '发送中…' : '发送' }}
+            </button>
+          </div>
         </div>
       </div>
     </div>

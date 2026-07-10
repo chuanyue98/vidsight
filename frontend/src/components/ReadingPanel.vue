@@ -220,41 +220,87 @@ function seek(seconds) {
 <template>
   <div>
     <div style="margin-bottom: 12px; position: relative;">
-      <span class="material-symbols-outlined" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--fg-subtle);">search</span>
+      <span
+        class="material-symbols-outlined"
+        style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--fg-subtle);"
+      >search</span>
       <input
         v-model="searchQuery"
-        @input="onSearchInput"
         type="text"
         class="vs-url vs-reading-search-input"
         style="width: 100%; padding: 6px 10px 6px 32px; font-size: 12.5px;"
         placeholder="在字幕中搜索..."
-      />
-      <div v-if="debouncedQuery" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); display:flex; align-items:center; gap:4px;">
-        <span class="vs-mono vs-search-nav-count" style="font-size:11px; color:var(--fg-muted); min-width:36px; text-align:right;">{{ matchCountLabel || "0 / 0" }}</span>
-        <button type="button" class="vs-btn ghost icon vs-search-nav-prev" style="width:22px; height:22px; padding:0;" :disabled="matchPositions.length === 0" @click="gotoMatch(-1)"><span class="material-symbols-outlined" style="font-size:16px;">expand_less</span></button>
-        <button type="button" class="vs-btn ghost icon vs-search-nav-next" style="width:22px; height:22px; padding:0;" :disabled="matchPositions.length === 0" @click="gotoMatch(1)"><span class="material-symbols-outlined" style="font-size:16px;">expand_more</span></button>
+        @input="onSearchInput"
+      >
+      <div
+        v-if="debouncedQuery"
+        style="position:absolute; right:8px; top:50%; transform:translateY(-50%); display:flex; align-items:center; gap:4px;"
+      >
+        <span
+          class="vs-mono vs-search-nav-count"
+          style="font-size:11px; color:var(--fg-muted); min-width:36px; text-align:right;"
+        >{{ matchCountLabel || "0 / 0" }}</span>
+        <button
+          type="button"
+          class="vs-btn ghost icon vs-search-nav-prev"
+          style="width:22px; height:22px; padding:0;"
+          :disabled="matchPositions.length === 0"
+          @click="gotoMatch(-1)"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >expand_less</span>
+        </button>
+        <button
+          type="button"
+          class="vs-btn ghost icon vs-search-nav-next"
+          style="width:22px; height:22px; padding:0;"
+          :disabled="matchPositions.length === 0"
+          @click="gotoMatch(1)"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >expand_more</span>
+        </button>
       </div>
     </div>
     <template v-if="hasBlocks">
-      <template v-for="(item, i) in renderableBlocks" :key="i">
-        <ImageCarousel v-if="item.kind === 'carousel'" :srcs="item.srcs" />
+      <template
+        v-for="(item, i) in renderableBlocks"
+        :key="i"
+      >
+        <ImageCarousel
+          v-if="item.kind === 'carousel'"
+          :srcs="item.srcs"
+        />
         <component
-          v-else
           :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+          v-else
           :ref="el => { if (el) blockRefs[i] = el.$el || el; else delete blockRefs[i]; }"
           class="vs-searchable-block"
           :class="searchClass(item.text)"
           :style="item.type === 'heading'
             ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
             : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"
-        >{{ item.text }}</component>
+        >
+          {{ item.text }}
+        </component>
       </template>
     </template>
 
     <div v-else-if="hasLines">
       <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; margin-bottom: 12px;">
-        <input type="checkbox" v-model="autoScrollEnabled" style="accent-color: var(--accent);" />
-        <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">自动跟进播放进度</span>
+        <input
+          v-model="autoScrollEnabled"
+          type="checkbox"
+          style="accent-color: var(--accent);"
+        >
+        <span
+          class="vs-mono"
+          style="font-size: 11px; color: var(--fg-muted);"
+        >自动跟进播放进度</span>
       </label>
       <div
         v-for="(para, pi) in paragraphs"
@@ -263,8 +309,15 @@ function seek(seconds) {
         class="vs-paragraph"
         :class="{ ...searchClass(para.map(l => l.text).join(' ')), active: pi === activeParaIndex }"
       >
-        <div class="time-anchor" :data-time="para[0].start" @click="seek(para[0].start)">
-          <span class="material-symbols-outlined" style="font-size:14px;">play_circle</span>
+        <div
+          class="time-anchor"
+          :data-time="para[0].start"
+          @click="seek(para[0].start)"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:14px;"
+          >play_circle</span>
           {{ formatDuration(Math.floor(para[0].start)) }}
         </div>
         <div class="content">
@@ -281,7 +334,12 @@ function seek(seconds) {
       </div>
     </div>
 
-    <div v-else style="padding:40px; text-align:center; color:var(--fg-muted);">无转写数据</div>
+    <div
+      v-else
+      style="padding:40px; text-align:center; color:var(--fg-muted);"
+    >
+      无转写数据
+    </div>
 
     <Teleport to="body">
       <div
@@ -289,7 +347,10 @@ function seek(seconds) {
         class="vs-proofread-badge"
         style="position:fixed; bottom:20px; right:20px; display:flex; align-items:center; gap:10px; background:var(--ink-2); border:1px solid var(--line); border-radius:8px; padding:10px 14px; box-shadow:var(--sh-3); z-index:9999;"
       >
-        <span class="vs-spin" style="width: 16px; height: 16px; border-width: 2px;"></span>
+        <span
+          class="vs-spin"
+          style="width: 16px; height: 16px; border-width: 2px;"
+        />
         <span style="font-size: 12.5px; color: var(--fg);">AI 正在智能校对字幕...</span>
       </div>
     </Teleport>

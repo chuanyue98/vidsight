@@ -27,6 +27,13 @@ web/static/archives/
 
 # Local git worktrees for isolated branch work
 .worktrees/
-=== gitignore ===
+
+# IDE / editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# === gitignore ===
 .coverage
 frontend/coverage/

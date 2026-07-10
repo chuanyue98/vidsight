@@ -73,12 +73,15 @@ export const renderInlineMarkdown = (text) => {
     .map((para) => {
       // Strip any pre-existing NUL chars so untrusted input can't collide
       // with the code-span placeholder tokens below.
+      // eslint-disable-next-line no-control-regex
       let html = escapeHtml(para).replace(/\u0000/g, "");
       // Extract code spans first so later bold/italic regexes never reprocess
       // their contents (e.g. `chat_history_list` or `a**b**c`).
       const codeSpans = [];
+       
       html = html.replace(/`([^`]+)`/g, (_, code) => {
         codeSpans.push(code);
+         
         return `\u0000${codeSpans.length - 1}\u0000`;
       });
       // Non-greedy so nested formatting (**bold *italic* bold**) resolves
@@ -88,6 +91,7 @@ export const renderInlineMarkdown = (text) => {
       // Alphanumeric lookbehind/lookahead (not just `_`) so snake_case
       // identifiers outside code spans aren't mangled mid-word.
       html = html.replace(/(?<![a-zA-Z0-9])_([\s\S]+?)_(?![a-zA-Z0-9])/g, "<em>$1</em>");
+      // eslint-disable-next-line no-control-regex
       html = html.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codeSpans[Number(i)]}</code>`);
       html = html.replace(/\n/g, "<br>");
       return `<p>${html}</p>`;

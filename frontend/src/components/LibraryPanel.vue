@@ -176,57 +176,118 @@ async function clearAll() {
   <div class="lib-header">
     <div>
       <span class="vs-eyebrow">内容库</span>
-      <h1 style="font-size: 24px; font-weight: 600; margin-top: 4px;">管理你的视频知识。</h1>
+      <h1 style="font-size: 24px; font-weight: 600; margin-top: 4px;">
+        管理你的视频知识。
+      </h1>
     </div>
     <div style="display: flex; gap: 8px;">
-      <button class="vs-btn" :class="{ primary: batchMode }" @click="toggleBatchMode">
+      <button
+        class="vs-btn"
+        :class="{ primary: batchMode }"
+        @click="toggleBatchMode"
+      >
         <span class="material-symbols-outlined mi-sm">{{ batchMode ? "close" : "checklist" }}</span>
         {{ batchMode ? "取消选择" : "批量管理" }}
       </button>
-      <button v-if="batchMode" class="vs-btn" @click="toggleSelectAll">
+      <button
+        v-if="batchMode"
+        class="vs-btn"
+        @click="toggleSelectAll"
+      >
         <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
         {{ allLoadedSelected ? "取消全选" : "全选" }}
       </button>
-      <button v-if="selectedIds.size > 0" class="vs-btn danger" @click="deleteSelected">
+      <button
+        v-if="selectedIds.size > 0"
+        class="vs-btn danger"
+        @click="deleteSelected"
+      >
         <span class="material-symbols-outlined mi-sm">delete</span>
         删除选中 ({{ selectedIds.size }})
       </button>
-      <button class="vs-btn danger ghost" @click="clearAll">清空记录</button>
+      <button
+        class="vs-btn danger ghost"
+        @click="clearAll"
+      >
+        清空记录
+      </button>
     </div>
   </div>
 
   <div class="lib-filters">
     <div class="lib-search-wrapper">
-      <span v-if="loading" class="vs-spin lib-search-icon" style="width: 14px; height: 14px; border-width: 2px;"></span>
-      <span v-else class="material-symbols-outlined lib-search-icon">search</span>
+      <span
+        v-if="loading"
+        class="vs-spin lib-search-icon"
+        style="width: 14px; height: 14px; border-width: 2px;"
+      />
+      <span
+        v-else
+        class="material-symbols-outlined lib-search-icon"
+      >search</span>
       <input
         v-model="query"
         type="text"
         class="vs-url"
         style="width: 100%; padding: 10px 12px 10px 40px;"
         placeholder="搜索标题、作者、描述或摘要关键词..."
-      />
+      >
     </div>
-    <select v-model="platform" class="vs-url lib-select">
-      <option value="">所有平台</option>
-      <option value="bilibili">B站</option>
-      <option value="douyin">抖音</option>
-      <option value="xiaohongshu">小红书</option>
-      <option value="twitter">X / Twitter</option>
-      <option value="zhihu">知乎</option>
-      <option value="weixin">微信</option>
-      <option value="asr">本地转写</option>
+    <select
+      v-model="platform"
+      class="vs-url lib-select"
+    >
+      <option value="">
+        所有平台
+      </option>
+      <option value="bilibili">
+        B站
+      </option>
+      <option value="douyin">
+        抖音
+      </option>
+      <option value="xiaohongshu">
+        小红书
+      </option>
+      <option value="twitter">
+        X / Twitter
+      </option>
+      <option value="zhihu">
+        知乎
+      </option>
+      <option value="weixin">
+        微信
+      </option>
+      <option value="asr">
+        本地转写
+      </option>
     </select>
-    <select v-model="dateRange" class="vs-url lib-select">
-      <option value="">所有时间</option>
-      <option value="today">今天</option>
-      <option value="3days">最近 3 天</option>
-      <option value="7days">最近一周</option>
-      <option value="30days">最近一月</option>
+    <select
+      v-model="dateRange"
+      class="vs-url lib-select"
+    >
+      <option value="">
+        所有时间
+      </option>
+      <option value="today">
+        今天
+      </option>
+      <option value="3days">
+        最近 3 天
+      </option>
+      <option value="7days">
+        最近一周
+      </option>
+      <option value="30days">
+        最近一月
+      </option>
     </select>
   </div>
 
-  <div v-if="items.length > 0" style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;">
+  <div
+    v-if="items.length > 0"
+    style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;"
+  >
     <div class="vs-recent-grid">
       <LibraryCard
         v-for="it in items"
@@ -240,18 +301,42 @@ async function clearAll() {
         @delete="deleteOne(it.id)"
       />
     </div>
-    <button v-if="items.length < total" class="vs-btn" style="align-self: center;" :disabled="loadingMore" @click="loadMore">
-      <span v-if="loadingMore" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
+    <button
+      v-if="items.length < total"
+      class="vs-btn"
+      style="align-self: center;"
+      :disabled="loadingMore"
+      @click="loadMore"
+    >
+      <span
+        v-if="loadingMore"
+        class="vs-spin"
+        style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+      />
       {{ loadingMore ? '加载中...' : `加载更多（已显示 ${items.length} / ${total}）` }}
     </button>
   </div>
-  <div v-else-if="!loading && hasActiveFilter" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
-    <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">inventory_2</span>
+  <div
+    v-else-if="!loading && hasActiveFilter"
+    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
+  >
+    <span
+      class="material-symbols-outlined"
+      style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;"
+    >inventory_2</span>
     <p>没有找到匹配的记录</p>
   </div>
-  <div v-else-if="!loading" style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);">
-    <span class="material-symbols-outlined" style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;">video_library</span>
+  <div
+    v-else-if="!loading"
+    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
+  >
+    <span
+      class="material-symbols-outlined"
+      style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;"
+    >video_library</span>
     <p>还没有任何记录</p>
-    <p style="font-size: 12px; margin-top: 4px;">回到首页粘贴一个链接，开始你的第一条解析</p>
+    <p style="font-size: 12px; margin-top: 4px;">
+      回到首页粘贴一个链接，开始你的第一条解析
+    </p>
   </div>
 </template>

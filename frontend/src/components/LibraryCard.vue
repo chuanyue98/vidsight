@@ -37,38 +37,99 @@ function openExport(format) {
 </script>
 
 <template>
-  <div class="vs-recent-card lib-card" style="cursor: pointer; position: relative;" @click="onCardClick">
+  <div
+    class="vs-recent-card lib-card"
+    style="cursor: pointer; position: relative;"
+    @click="onCardClick"
+  >
     <div class="thumb">
-      <img v-if="imageUrl" class="lib-thumb-img" :src="imageUrl" alt="" loading="lazy" referrerpolicy="no-referrer" />
-      <div v-else class="lib-thumb-placeholder">{{ sourceLabel }}</div>
+      <img
+        v-if="imageUrl"
+        class="lib-thumb-img"
+        :src="imageUrl"
+        alt=""
+        loading="lazy"
+        referrerpolicy="no-referrer"
+      >
+      <div
+        v-else
+        class="lib-thumb-placeholder"
+      >
+        {{ sourceLabel }}
+      </div>
       <span class="pill">{{ pillLabel }}</span>
-      <div v-if="batchMode" class="lib-checkbox-wrapper" style="position:absolute; top:8px; left:8px; z-index:10;">
+      <div
+        v-if="batchMode"
+        class="lib-checkbox-wrapper"
+        style="position:absolute; top:8px; left:8px; z-index:10;"
+      >
         <input
           type="checkbox"
           class="lib-item-check"
           :checked="selected"
           style="width:18px; height:18px; cursor:pointer;"
           @click.stop="emit('toggle-select')"
-        />
+        >
       </div>
-      <div v-else class="lib-card-actions">
-        <button class="lib-action-btn" title="导出 Markdown" @click.stop="openExport('markdown')">
-          <span class="material-symbols-outlined" style="font-size:16px;">description</span>
+      <div
+        v-else
+        class="lib-card-actions"
+      >
+        <button
+          class="lib-action-btn"
+          title="导出 Markdown"
+          @click.stop="openExport('markdown')"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >description</span>
         </button>
-        <button class="lib-action-btn" title="导出字幕" @click.stop="openExport('srt')">
-          <span class="material-symbols-outlined" style="font-size:16px;">subtitles</span>
+        <button
+          class="lib-action-btn"
+          title="导出字幕"
+          @click.stop="openExport('srt')"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >subtitles</span>
         </button>
-        <button class="lib-action-btn" title="导出文本" @click.stop="openExport('text')">
-          <span class="material-symbols-outlined" style="font-size:16px;">article</span>
+        <button
+          class="lib-action-btn"
+          title="导出文本"
+          @click.stop="openExport('text')"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >article</span>
         </button>
-        <button class="lib-action-btn" title="删除" @click.stop="emit('delete', item.id)">
-          <span class="material-symbols-outlined" style="font-size:16px;">delete</span>
+        <button
+          class="lib-action-btn"
+          title="删除"
+          @click.stop="emit('delete', item.id)"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >delete</span>
         </button>
       </div>
     </div>
-    <div class="rt">{{ displayTitle(item) }}</div>
-    <div v-if="overview" class="rp">{{ overview }}</div>
-    <div v-if="tags.length" class="rk">
+    <div class="rt">
+      {{ displayTitle(item) }}
+    </div>
+    <div
+      v-if="overview"
+      class="rp"
+    >
+      {{ overview }}
+    </div>
+    <div
+      v-if="tags.length"
+      class="rk"
+    >
       <span
         v-for="k in tags"
         :key="k"
@@ -77,6 +138,8 @@ function openExport(format) {
         @click.stop="!batchMode && emit('filter-keyword', k)"
       ><span class="hash">#</span>{{ k }}</span>
     </div>
-    <div class="rm">{{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}</div>
+    <div class="rm">
+      {{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}
+    </div>
   </div>
 </template>

@@ -47,55 +47,147 @@ function onFileChange() {
 
 <template>
   <div class="inner">
-      <span class="vs-eyebrow">新建解析</span>
-      <h1>把任意视频，<br />变成可检索的知识。</h1>
-      <p class="lead">粘贴 B站 / YouTube / 抖音 / 小红书 链接，或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。</p>
+    <span class="vs-eyebrow">新建解析</span>
+    <h1>把任意视频，<br>变成可检索的知识。</h1>
+    <p class="lead">
+      粘贴 B站 / YouTube / 抖音 / 小红书 链接，或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。
+    </p>
 
-      <div class="vs-url-lg" id="home-url-box" :class="{ focus: urlFocused }">
-          <span class="pfx" id="home-url-pfx">▸</span>
-          <input id="home-url-input" v-model="url" type="text" placeholder="https://www.bilibili.com/video/…" spellcheck="false" @focus="urlFocused = true" @blur="urlFocused = false" @keydown="onUrlKeydown" />
-          <button class="vs-btn primary lg" id="btn-home-parse" @click="onParseClick">
-              解析
-              <span class="material-symbols-outlined mi-sm" style="margin-left: 4px;">arrow_forward</span>
-          </button>
+    <div
+      id="home-url-box"
+      class="vs-url-lg"
+      :class="{ focus: urlFocused }"
+    >
+      <span
+        id="home-url-pfx"
+        class="pfx"
+      >▸</span>
+      <input
+        id="home-url-input"
+        v-model="url"
+        type="text"
+        placeholder="https://www.bilibili.com/video/…"
+        spellcheck="false"
+        @focus="urlFocused = true"
+        @blur="urlFocused = false"
+        @keydown="onUrlKeydown"
+      >
+      <button
+        id="btn-home-parse"
+        class="vs-btn primary lg"
+        @click="onParseClick"
+      >
+        解析
+        <span
+          class="material-symbols-outlined mi-sm"
+          style="margin-left: 4px;"
+        >arrow_forward</span>
+      </button>
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
+      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+        <input
+          id="home-ai-toggle"
+          v-model="useLlm"
+          type="checkbox"
+          style="accent-color: var(--accent);"
+        >
+        <span class="vs-mono">AI 总结：{{ useLlm ? '开' : '关' }}</span>
+      </label>
+      <span
+        v-if="!useLlm"
+        id="home-ai-toggle-hint"
+      >关闭后仅转写并保存，摘要由本地算法生成，不调用 AI</span>
+    </div>
+
+    <div class="vs-srcrow">
+      <span
+        class="vs-eyebrow"
+        style="font-size: 9.5px;"
+      >来源</span>
+      <button
+        v-for="chip in SOURCE_CHIPS"
+        :key="chip.label"
+        class="vs-srcchip"
+        @click="url = chip.url"
+      >
+        {{ chip.label }}
+      </button>
+    </div>
+
+    <div
+      id="home-drop-zone"
+      class="vs-drop"
+      :class="{ hover: dropHover }"
+      @click="fileInputRef?.click()"
+      @dragover.prevent="dropHover = true"
+      @dragleave="dropHover = false"
+      @drop.prevent="onDrop"
+    >
+      <span
+        class="material-symbols-outlined mi-md"
+        style="color: var(--fg-muted);"
+      >upload</span>
+      <span id="drop-text">拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3</span>
+      <input
+        id="local-file-input"
+        ref="fileInputRef"
+        type="file"
+        class="hidden"
+        accept="video/*,audio/*"
+        @change="onFileChange"
+      >
+    </div>
+
+    <div class="vs-recent">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="vs-eyebrow">最近解析</span>
+        <span
+          id="recent-count-label"
+          class="vs-mono"
+          style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;"
+        >共 {{ total }} 条</span>
       </div>
-
-      <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
-          <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-              <input type="checkbox" id="home-ai-toggle" v-model="useLlm" style="accent-color: var(--accent);" />
-              <span class="vs-mono">AI 总结：{{ useLlm ? '开' : '关' }}</span>
-          </label>
-          <span v-if="!useLlm" id="home-ai-toggle-hint">关闭后仅转写并保存，摘要由本地算法生成，不调用 AI</span>
-      </div>
-
-      <div class="vs-srcrow">
-          <span class="vs-eyebrow" style="font-size: 9.5px;">来源</span>
-          <button v-for="chip in SOURCE_CHIPS" :key="chip.label" class="vs-srcchip" @click="url = chip.url">{{ chip.label }}</button>
-      </div>
-
-      <div class="vs-drop" id="home-drop-zone" :class="{ hover: dropHover }" @click="fileInputRef?.click()" @dragover.prevent="dropHover = true" @dragleave="dropHover = false" @drop.prevent="onDrop">
-          <span class="material-symbols-outlined mi-md" style="color: var(--fg-muted);">upload</span>
-          <span id="drop-text">拖拽本地视频 / 音频文件到此，或点击选择 · 支持 mp4 / mov / mp3</span>
-          <input type="file" id="local-file-input" class="hidden" accept="video/*,audio/*" ref="fileInputRef" @change="onFileChange" />
-      </div>
-
-      <div class="vs-recent">
-          <div style="display: flex; align-items: center; gap: 8px;">
-              <span class="vs-eyebrow">最近解析</span>
-              <span class="vs-mono" id="recent-count-label" style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;">共 {{ total }} 条</span>
+      <div
+        id="recent-grid"
+        class="grid"
+      >
+        <div
+          v-if="items.length === 0"
+          style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;"
+        >
+          暂无历史记录
+        </div>
+        <button
+          v-for="item in recentItems"
+          :key="item.id"
+          class="vs-recent-card"
+          @click="emit('open', item.id)"
+        >
+          <div class="thumb">
+            <img
+              v-if="firstImage(item)"
+              :src="firstImage(item)"
+              referrerpolicy="no-referrer"
+              style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
+            >
+            <div
+              v-else
+              style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;"
+            >
+              {{ platformLabel(item) }}
+            </div>
+            <span class="pill">{{ isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration) }}</span>
           </div>
-          <div class="grid" id="recent-grid">
-              <div v-if="items.length === 0" style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;">暂无历史记录</div>
-              <button v-for="item in recentItems" :key="item.id" class="vs-recent-card" @click="emit('open', item.id)">
-                  <div class="thumb">
-                      <img v-if="firstImage(item)" :src="firstImage(item)" referrerpolicy="no-referrer" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
-                      <div v-else style="font-family:var(--font-mono); color:var(--fg-disabled); font-size:12px;">{{ platformLabel(item) }}</div>
-                      <span class="pill">{{ isDocumentItem(item) ? contentTypeLabel(item) : formatDuration(item.duration) }}</span>
-                  </div>
-                  <div class="rt">{{ displayTitle(item) }}</div>
-                  <div class="rm">{{ formatDate(item.created_at) }} · {{ platformLabel(item) }}</div>
-              </button>
+          <div class="rt">
+            {{ displayTitle(item) }}
           </div>
+          <div class="rm">
+            {{ formatDate(item.created_at) }} · {{ platformLabel(item) }}
+          </div>
+        </button>
       </div>
+    </div>
   </div>
 </template>

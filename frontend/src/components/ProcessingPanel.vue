@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, nextTick, onMounted } from "vue";
-import { createAnalyzePayload, fetchAnalysisStream, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
+import { createAnalyzePayload, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
 import { notify, copyToClipboard } from "../lib/ui.js";
 import { debugWarn } from "../lib/debug.js";
 import { formatDuration } from "../lib/content.js";
@@ -177,7 +177,7 @@ async function readStream(res, activeRunId) {
         let data;
         try {
           data = JSON.parse(trimmed.slice(6));
-        } catch (e) {
+        } catch (_) {
           debugWarn("[Stream] Failed to parse JSON line:", trimmed);
           continue;
         }
@@ -430,74 +430,180 @@ defineExpose({ startParse, handleFileUpload });
 
 <template>
   <div class="vs-procbar">
-    <span class="vs-eyebrow" id="proc-status-title">{{ statusTitle }}</span>
-    <span class="vs-tag accent" id="proc-status-tag">{{ statusTag }}</span>
-    <span class="vs-mono" style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);">
+    <span
+      id="proc-status-title"
+      class="vs-eyebrow"
+    >{{ statusTitle }}</span>
+    <span
+      id="proc-status-tag"
+      class="vs-tag accent"
+    >{{ statusTag }}</span>
+    <span
+      class="vs-mono"
+      style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);"
+    >
       <span id="proc-elapsed">{{ elapsedStr }}</span>s · <span id="proc-tokens">—</span>
     </span>
-    <button class="vs-btn sm ghost" id="btn-proc-cancel" style="margin-left: 8px;" @click="onCancelClick">
+    <button
+      id="btn-proc-cancel"
+      class="vs-btn sm ghost"
+      style="margin-left: 8px;"
+      @click="onCancelClick"
+    >
       <span class="material-symbols-outlined mi-sm">chevron_left</span>取消
     </button>
   </div>
 
   <div style="display: flex; gap: 14px; align-items: center; background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 14px;">
-    <div id="proc-thumb" style="width: 112px; height: 63px; border-radius: 7px; flex-shrink: 0; background: #000; border: 1px solid var(--line); overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center;">
-      <div class="vs-mark-triangle" style="border-left-width: 13px; border-top-width: 9px; border-bottom-width: 9px; margin-left: 3px;"></div>
-      <span id="proc-duration-label" style="position: absolute; bottom: 4px; right: 5px; font-family: var(--font-mono); font-size: 8.5px; color: #F4F1EA; background: rgba(0,0,0,0.6); padding: 0 4px; border-radius: 3px;">{{ durationLabel }}</span>
+    <div
+      id="proc-thumb"
+      style="width: 112px; height: 63px; border-radius: 7px; flex-shrink: 0; background: #000; border: 1px solid var(--line); overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center;"
+    >
+      <div
+        class="vs-mark-triangle"
+        style="border-left-width: 13px; border-top-width: 9px; border-bottom-width: 9px; margin-left: 3px;"
+      />
+      <span
+        id="proc-duration-label"
+        style="position: absolute; bottom: 4px; right: 5px; font-family: var(--font-mono); font-size: 8.5px; color: #F4F1EA; background: rgba(0,0,0,0.6); padding: 0 4px; border-radius: 3px;"
+      >{{ durationLabel }}</span>
     </div>
     <div style="flex: 1; min-width: 0;">
       <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 5px;">
-        <span class="vs-tag sm" id="proc-platform-label">{{ platformLabel }}</span>
-        <span id="proc-source-label" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle); letter-spacing: 0.04em;">{{ sourceLabel }}</span>
+        <span
+          id="proc-platform-label"
+          class="vs-tag sm"
+        >{{ platformLabel }}</span>
+        <span
+          id="proc-source-label"
+          class="vs-mono"
+          style="font-size: 10.5px; color: var(--fg-subtle); letter-spacing: 0.04em;"
+        >{{ sourceLabel }}</span>
       </div>
-      <div id="proc-title" style="font-size: 14.5px; font-weight: 600; color: var(--fg); line-height: 1.35; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ titleText }}</div>
+      <div
+        id="proc-title"
+        style="font-size: 14.5px; font-weight: 600; color: var(--fg); line-height: 1.35; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+      >
+        {{ titleText }}
+      </div>
     </div>
   </div>
 
   <div>
-    <div class="vs-progress"><div id="proc-progress-bar" class="bar" :style="{ width: progressWidth }"></div></div>
+    <div class="vs-progress">
+      <div
+        id="proc-progress-bar"
+        class="bar"
+        :style="{ width: progressWidth }"
+      />
+    </div>
     <div style="display: flex; justify-content: space-between; margin-top: 8px;">
-      <span class="vs-mono" style="font-size: 11px; color: var(--fg-muted);">
+      <span
+        class="vs-mono"
+        style="font-size: 11px; color: var(--fg-muted);"
+      >
         <span id="proc-steps-done">{{ stepsDoneText }}</span> / 5 步完成
       </span>
-      <span id="proc-percent" class="vs-mono" style="font-size: 11px; color: var(--accent); font-weight: 600;">{{ percentText }}</span>
+      <span
+        id="proc-percent"
+        class="vs-mono"
+        style="font-size: 11px; color: var(--accent); font-weight: 600;"
+      >{{ percentText }}</span>
     </div>
   </div>
 
   <div style="flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-    <div id="proc-stepper" style="background: var(--ink-2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 16px; overflow-y: auto;">
-      <div v-for="(st, i) in stepStates" :key="i" class="vs-step" :class="st.state">
+    <div
+      id="proc-stepper"
+      style="background: var(--ink-2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 16px; overflow-y: auto;"
+    >
+      <div
+        v-for="(st, i) in stepStates"
+        :key="i"
+        class="vs-step"
+        :class="st.state"
+      >
         <span :class="st.state === 'active' ? 'vs-spin' : 'chk'">
-          <svg v-if="st.state === 'done'" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
+          <svg
+            v-if="st.state === 'done'"
+            width="11"
+            height="11"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          ><path d="M20 6 9 17l-5-5" /></svg>
         </span>
         <div>
-          <div class="lbl">{{ st.label }}</div>
-          <div class="dt">{{ st.detailText }}</div>
+          <div class="lbl">
+            {{ st.label }}
+          </div>
+          <div class="dt">
+            {{ st.detailText }}
+          </div>
         </div>
         <span class="tm">{{ st.state === 'done' ? '✓' : '' }}</span>
       </div>
     </div>
     <div class="vs-term">
       <div class="bar">
-        <span class="dotr"><i style="background: #E0625C"></i><i style="background: #E0A340"></i><i style="background: #7FB89A"></i></span>
+        <span class="dotr"><i style="background: #E0625C" /><i style="background: #E0A340" /><i style="background: #7FB89A" /></span>
         <span class="ttl">parse.log</span>
       </div>
-      <div id="proc-log" class="out" ref="logBoxRef">
-        <div v-for="(line, i) in logLines" :key="i"><span :class="line.cls">{{ line.text }}</span></div>
+      <div
+        id="proc-log"
+        ref="logBoxRef"
+        class="out"
+      >
+        <div
+          v-for="(line, i) in logLines"
+          :key="i"
+        >
+          <span :class="line.cls">{{ line.text }}</span>
+        </div>
       </div>
     </div>
   </div>
 
   <div style="display: flex; align-items: center; gap: 12px;">
-    <span id="proc-footer-msg" class="vs-mono" style="font-size: 10.5px; color: var(--fg-subtle);">{{ footerMsg }}</span>
-    <button v-show="copyLogVisible" id="proc-copy-log-btn" class="vs-btn sm" type="button" @click="onCopyLog">
+    <span
+      id="proc-footer-msg"
+      class="vs-mono"
+      style="font-size: 10.5px; color: var(--fg-subtle);"
+    >{{ footerMsg }}</span>
+    <button
+      v-show="copyLogVisible"
+      id="proc-copy-log-btn"
+      class="vs-btn sm"
+      type="button"
+      @click="onCopyLog"
+    >
       <span class="material-symbols-outlined mi-sm">content_copy</span>复制日志
     </button>
-    <button v-show="retryVisible" id="proc-retry-btn" class="vs-btn sm" type="button" @click="onRetry">
+    <button
+      v-show="retryVisible"
+      id="proc-retry-btn"
+      class="vs-btn sm"
+      type="button"
+      @click="onRetry"
+    >
       <span class="material-symbols-outlined mi-sm">refresh</span>重试
     </button>
-    <button id="proc-done-btn" class="vs-btn lg" :disabled="phase === 'running'" :style="{ marginLeft: 'auto', opacity: phase === 'running' ? '0.55' : '1' }" @click="onDoneClick">
-      <span v-if="phase === 'running'" class="vs-spin" id="proc-btn-spinner" style="border-top-color: currentColor;"></span>
+    <button
+      id="proc-done-btn"
+      class="vs-btn lg"
+      :disabled="phase === 'running'"
+      :style="{ marginLeft: 'auto', opacity: phase === 'running' ? '0.55' : '1' }"
+      @click="onDoneClick"
+    >
+      <span
+        v-if="phase === 'running'"
+        id="proc-btn-spinner"
+        class="vs-spin"
+        style="border-top-color: currentColor;"
+      />
       <span id="proc-btn-text">{{ doneBtnText }}</span>
     </button>
   </div>

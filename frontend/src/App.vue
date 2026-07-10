@@ -109,7 +109,7 @@ function onMessage(event) {
     } else if (data.type === "timeupdate" && typeof data.data === "number") {
       workbenchPanelRef.value?.updatePlaybackTime?.(data.data);
     }
-  } catch (e) {}
+  } catch (_) { /* ignore cross-origin message errors */ }
 }
 
 onMounted(async () => {
@@ -146,113 +146,251 @@ defineExpose({
 </script>
 
 <template>
-<div class="app-root">
+  <div class="app-root">
+    <aside
+      id="sidebar"
+      class="vs-side"
+      style="width: 244px; flex-shrink: 0;"
+    >
+      <div class="brand-row">
+        <div
+          id="btn-brand-home"
+          class="vs-mark"
+          @click="showScreen('home')"
+        >
+          <img
+            :src="appIconUrl"
+            alt=""
+            class="vs-app-icon"
+          >
+        </div>
+        <div
+          id="btn-wordmark-home"
+          class="vs-wordmark"
+          @click="showScreen('home')"
+        >
+          vidsight<span class="dot">.</span><span class="frag">lib</span>
+        </div>
+      </div>
 
-    <aside id="sidebar" class="vs-side" style="width: 244px; flex-shrink: 0;">
-        <div class="brand-row">
-            <div class="vs-mark" id="btn-brand-home" @click="showScreen('home')">
-                <img :src="appIconUrl" alt="" class="vs-app-icon" />
+      <div style="padding: 12px 12px 0;">
+        <button
+          id="btn-sidebar-new"
+          class="vs-btn primary"
+          style="width: 100%; justify-content: center;"
+          @click="showScreen('home')"
+        >
+          <span class="material-symbols-outlined mi-sm">add</span>
+          新建解析
+        </button>
+      </div>
+
+      <div class="scroll">
+        <div class="group-label">
+          <span>浏览历史</span>
+          <span
+            id="history-count"
+            class="ct"
+          >{{ store.libraryTotal }}</span>
+        </div>
+        <div id="history-list">
+          <div
+            v-for="item in store.libraryItems.slice(0, 15)"
+            :key="item.id"
+            class="vs-history-item"
+            @click="viewDetail(item.id)"
+          >
+            <div class="thumb">
+              <img
+                v-if="firstImage(item)"
+                :src="firstImage(item)"
+                referrerpolicy="no-referrer"
+                style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
+              >
+              <div
+                v-else
+                style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);"
+              >
+                {{ platformLabel(item).slice(0, 2) }}
+              </div>
+              <span
+                v-if="!isDocumentItem(item) && item.duration"
+                class="pill"
+              >{{ formatDuration(item.duration) }}</span>
             </div>
-            <div class="vs-wordmark" id="btn-wordmark-home" @click="showScreen('home')">vidsight<span class="dot">.</span><span class="frag">lib</span></div>
-        </div>
-
-        <div style="padding: 12px 12px 0;">
-            <button class="vs-btn primary" id="btn-sidebar-new" style="width: 100%; justify-content: center;" @click="showScreen('home')">
-                <span class="material-symbols-outlined mi-sm">add</span>
-                新建解析
-            </button>
-        </div>
-
-        <div class="scroll">
-            <div class="group-label">
-                <span>浏览历史</span>
-                <span class="ct" id="history-count">{{ store.libraryTotal }}</span>
+            <div style="flex:1; min-width:0;">
+              <div class="ti">
+                {{ displayTitle(item) }}
+              </div>
+              <div class="meta">
+                {{ new Date(item.created_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) }}
+              </div>
             </div>
-            <div id="history-list">
-                <div v-for="item in store.libraryItems.slice(0, 15)" :key="item.id" class="vs-history-item" @click="viewDetail(item.id)">
-                    <div class="thumb">
-                        <img v-if="firstImage(item)" :src="firstImage(item)" referrerpolicy="no-referrer" style="width:100%; height:100%; object-fit:cover; opacity:0.8;" />
-                        <div v-else style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-family:var(--font-mono); font-size:10px; color:var(--fg-disabled);">{{ platformLabel(item).slice(0, 2) }}</div>
-                        <span v-if="!isDocumentItem(item) && item.duration" class="pill">{{ formatDuration(item.duration) }}</span>
-                    </div>
-                    <div style="flex:1; min-width:0;">
-                        <div class="ti">{{ displayTitle(item) }}</div>
-                        <div class="meta">{{ new Date(item.created_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) }}</div>
-                    </div>
-                </div>
-            </div>
+          </div>
         </div>
+      </div>
 
-        <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-lib" :class="{ active: store.activeScreen === 'library' }" type="button" aria-label="内容库" data-tip="内容库" @click="showScreen('library')"><span class="material-symbols-outlined mi-md">video_library</span></button>
-            <button class="vs-btn ghost icon vs-side-tool" id="btn-sidebar-settings" :class="{ active: store.activeScreen === 'settings' }" type="button" aria-label="设置" data-tip="设置" @click="showScreen('settings')"><span class="material-symbols-outlined mi-md">settings</span></button>
-            <div style="flex: 1;"></div>
-            <div class="vs-mono" style="font-size: 10px; color: var(--fg-disabled);">V2.4.2</div>
+      <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
+        <button
+          id="btn-sidebar-lib"
+          class="vs-btn ghost icon vs-side-tool"
+          :class="{ active: store.activeScreen === 'library' }"
+          type="button"
+          aria-label="内容库"
+          data-tip="内容库"
+          @click="showScreen('library')"
+        >
+          <span class="material-symbols-outlined mi-md">video_library</span>
+        </button>
+        <button
+          id="btn-sidebar-settings"
+          class="vs-btn ghost icon vs-side-tool"
+          :class="{ active: store.activeScreen === 'settings' }"
+          type="button"
+          aria-label="设置"
+          data-tip="设置"
+          @click="showScreen('settings')"
+        >
+          <span class="material-symbols-outlined mi-md">settings</span>
+        </button>
+        <div style="flex: 1;" />
+        <div
+          class="vs-mono"
+          style="font-size: 10px; color: var(--fg-disabled);"
+        >
+          V2.4.2
         </div>
+      </div>
     </aside>
 
-    <div id="screens" style="flex: 1; min-width: 0; display: flex; flex-direction: column;">
+    <div
+      id="screens"
+      style="flex: 1; min-width: 0; display: flex; flex-direction: column;"
+    >
+      <section
+        v-show="store.activeScreen === 'home'"
+        id="screen-home"
+        class="vs-home vs-screen"
+      >
+        <HomeScreen
+          :items="store.libraryItems"
+          :total="store.libraryTotal"
+          :active="store.activeScreen === 'home'"
+          @parse="processingPanelRef?.startParse($event)"
+          @upload="processingPanelRef?.handleFileUpload($event)"
+          @open="viewDetail"
+        />
+      </section>
 
-        <section id="screen-home" class="vs-home vs-screen" v-show="store.activeScreen === 'home'">
-            <HomeScreen
-              :items="store.libraryItems"
-              :total="store.libraryTotal"
-              :active="store.activeScreen === 'home'"
-              @parse="processingPanelRef?.startParse($event)"
-              @upload="processingPanelRef?.handleFileUpload($event)"
-              @open="viewDetail"
-            />
-        </section>
+      <section
+        v-show="store.activeScreen === 'library'"
+        id="screen-library"
+        class="vs-screen"
+        style="flex-direction: column; padding: 24px 32px;"
+      >
+        <LibraryPanel />
+      </section>
 
-        <section id="screen-library" class="vs-screen" v-show="store.activeScreen === 'library'" style="flex-direction: column; padding: 24px 32px;">
-            <LibraryPanel />
-        </section>
+      <section
+        v-show="store.activeScreen === 'processing'"
+        id="screen-processing"
+        class="vs-proc vs-screen"
+      >
+        <ProcessingPanel ref="processingPanelRef" />
+      </section>
 
-        <section id="screen-processing" class="vs-proc vs-screen" v-show="store.activeScreen === 'processing'">
-            <ProcessingPanel ref="processingPanelRef" />
-        </section>
+      <section
+        v-show="store.activeScreen === 'workbench'"
+        id="screen-workbench"
+        class="vs-screen"
+        style="flex-direction: column;"
+      >
+        <WorkbenchPanel
+          ref="workbenchPanelRef"
+          :video-id="store.currentVideoId"
+          :data="store.workbenchData"
+          @open-chat="store.chatOpen = true"
+          @open-rewrite="store.rewriteOpen = true"
+          @refresh="onWorkbenchRefresh"
+          @deleted="onWorkbenchDeleted"
+        />
+      </section>
 
-        <section id="screen-workbench" class="vs-screen" v-show="store.activeScreen === 'workbench'" style="flex-direction: column;">
-            <WorkbenchPanel
-              ref="workbenchPanelRef"
-              :video-id="store.currentVideoId"
-              :data="store.workbenchData"
-              @open-chat="store.chatOpen = true"
-              @open-rewrite="store.rewriteOpen = true"
-              @refresh="onWorkbenchRefresh"
-              @deleted="onWorkbenchDeleted"
-            />
-        </section>
-
-        <section id="screen-settings" class="vs-screen" v-show="store.activeScreen === 'settings'" style="flex-direction: column; padding: 24px 32px; overflow: hidden;">
-            <div style="margin-bottom: 16px; display: flex; align-items: center; gap: 12px; width: 100%; max-width: 960px; margin-left: auto; margin-right: auto;">
-                <span class="material-symbols-outlined" style="color: var(--accent);">settings</span>
-                <h2 style="font-size: 18px; font-weight: 600;">系统设置</h2>
-            </div>
-            <SettingsPanel :active="store.activeScreen === 'settings'" />
-        </section>
-    </div>
-
-    <ChatDrawer :video-id="store.currentVideoId" :open="store.chatOpen" @close="store.chatOpen = false" />
-
-    <RewriteModal :video-id="store.currentVideoId" :open="store.rewriteOpen" @close="store.rewriteOpen = false" @success="onRewriteSuccess" />
-
-    <div id="toast-root" class="vs-toast-root" aria-live="polite" aria-atomic="true"></div>
-
-    <div id="confirm-modal" class="vs-confirm hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div class="vs-confirm-card">
-            <div class="vs-confirm-icon">
-                <span class="material-symbols-outlined">warning</span>
-            </div>
-            <div class="vs-confirm-body">
-                <h2 id="confirm-title">确认操作</h2>
-                <p id="confirm-message">此操作不可撤销。</p>
-                <div class="vs-confirm-actions">
-                    <button class="vs-btn" id="confirm-cancel" type="button">取消</button>
-                    <button class="vs-btn danger" id="confirm-ok" type="button">确认</button>
-                </div>
-            </div>
+      <section
+        v-show="store.activeScreen === 'settings'"
+        id="screen-settings"
+        class="vs-screen"
+        style="flex-direction: column; padding: 24px 32px; overflow: hidden;"
+      >
+        <div style="margin-bottom: 16px; display: flex; align-items: center; gap: 12px; width: 100%; max-width: 960px; margin-left: auto; margin-right: auto;">
+          <span
+            class="material-symbols-outlined"
+            style="color: var(--accent);"
+          >settings</span>
+          <h2 style="font-size: 18px; font-weight: 600;">
+            系统设置
+          </h2>
         </div>
+        <SettingsPanel :active="store.activeScreen === 'settings'" />
+      </section>
     </div>
-</div>
+
+    <ChatDrawer
+      :video-id="store.currentVideoId"
+      :open="store.chatOpen"
+      @close="store.chatOpen = false"
+    />
+
+    <RewriteModal
+      :video-id="store.currentVideoId"
+      :open="store.rewriteOpen"
+      @close="store.rewriteOpen = false"
+      @success="onRewriteSuccess"
+    />
+
+    <div
+      id="toast-root"
+      class="vs-toast-root"
+      aria-live="polite"
+      aria-atomic="true"
+    />
+
+    <div
+      id="confirm-modal"
+      class="vs-confirm hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-title"
+    >
+      <div class="vs-confirm-card">
+        <div class="vs-confirm-icon">
+          <span class="material-symbols-outlined">warning</span>
+        </div>
+        <div class="vs-confirm-body">
+          <h2 id="confirm-title">
+            确认操作
+          </h2>
+          <p id="confirm-message">
+            此操作不可撤销。
+          </p>
+          <div class="vs-confirm-actions">
+            <button
+              id="confirm-cancel"
+              class="vs-btn"
+              type="button"
+            >
+              取消
+            </button>
+            <button
+              id="confirm-ok"
+              class="vs-btn danger"
+              type="button"
+            >
+              确认
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 </template>

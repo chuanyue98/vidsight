@@ -189,15 +189,25 @@ onBeforeUnmount(() => observer?.disconnect());
           :class="{ active: activeSection === s.id }"
           style="justify-content: flex-start; font-size: 13px;"
           @click="goTo(s.id)"
-        >{{ s.label }}</button>
+        >
+          {{ s.label }}
+        </button>
       </div>
     </nav>
 
     <!-- 右侧内容区 -->
-    <div ref="contentRef" style="flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 6px 0 0;">
-
-      <div id="sec-llm" class="vs-card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
-        <h3 style="font-size: 14px; font-weight: 600;">模型服务</h3>
+    <div
+      ref="contentRef"
+      style="flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 6px 0 0;"
+    >
+      <div
+        id="sec-llm"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          模型服务
+        </h3>
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
           <select
             v-model="activeProviderId"
@@ -205,132 +215,391 @@ onBeforeUnmount(() => observer?.disconnect());
             style="flex: 1; min-width: 120px; padding: 6px 10px; background: var(--ink-2); color: var(--fg);"
             @change="onSwitchProvider"
           >
-            <option value="" disabled>选择 provider</option>
-            <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }}</option>
+            <option
+              value=""
+              disabled
+            >
+              选择 provider
+            </option>
+            <option
+              v-for="p in providers"
+              :key="p.id"
+              :value="p.id"
+            >
+              {{ p.name }}
+            </option>
           </select>
-          <button type="button" class="vs-btn sm" @click="onAddProvider">新增</button>
-          <button type="button" class="vs-btn sm" @click="onSaveProvider">保存</button>
-          <button type="button" class="vs-btn sm" @click="onDeleteProvider" style="color: var(--danger, #e74c3c);">删除</button>
+          <button
+            type="button"
+            class="vs-btn sm"
+            @click="onAddProvider"
+          >
+            新增
+          </button>
+          <button
+            type="button"
+            class="vs-btn sm"
+            @click="onSaveProvider"
+          >
+            保存
+          </button>
+          <button
+            type="button"
+            class="vs-btn sm"
+            style="color: var(--danger, #e74c3c);"
+            @click="onDeleteProvider"
+          >
+            删除
+          </button>
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Base</label>
-          <input id="api_base" v-model="form.api_base" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="https://api.deepseek.com/v1" />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >LLM API Base</label>
+          <input
+            id="api_base"
+            v-model="form.api_base"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 8px 12px;"
+            placeholder="https://api.deepseek.com/v1"
+          >
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">LLM API Key</label>
-          <input id="api_key" v-model="form.api_key" type="password" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="保存在浏览器本地" />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >LLM API Key</label>
+          <input
+            id="api_key"
+            v-model="form.api_key"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 8px 12px;"
+            placeholder="保存在浏览器本地"
+          >
         </div>
-        <button type="button" id="btn-fetch-models" class="vs-btn sm" :disabled="fetchingModels" @click="onFetchModels" style="align-self: flex-start;">
-          <span v-if="fetchingModels" class="vs-spin" style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"></span>
+        <button
+          id="btn-fetch-models"
+          type="button"
+          class="vs-btn sm"
+          :disabled="fetchingModels"
+          style="align-self: flex-start;"
+          @click="onFetchModels"
+        >
+          <span
+            v-if="fetchingModels"
+            class="vs-spin"
+            style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+          />
           {{ fetchingModels ? '获取中...' : '获取模型列表' }}
         </button>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
-            <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">模型名称</label>
-            <input id="model" v-model="form.model" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="deepseek-chat" list="model-suggestions" />
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >模型名称</label>
+            <input
+              id="model"
+              v-model="form.model"
+              type="text"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="deepseek-chat"
+              list="model-suggestions"
+            >
             <datalist id="model-suggestions">
-              <option v-for="m in availableModels" :key="m" :value="m" />
+              <option
+                v-for="m in availableModels"
+                :key="m"
+                :value="m"
+              />
             </datalist>
           </div>
           <div>
-            <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">温度 (Temp)</label>
-            <input id="temperature" v-model="form.temperature" type="number" step="0.1" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="0.2" />
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >温度 (Temp)</label>
+            <input
+              id="temperature"
+              v-model="form.temperature"
+              type="number"
+              step="0.1"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="0.2"
+            >
           </div>
         </div>
       </div>
 
-      <div id="sec-asr" class="vs-card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
-        <h3 style="font-size: 14px; font-weight: 600;">转写 (ASR)</h3>
+      <div
+        id="sec-asr"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          转写 (ASR)
+        </h3>
         <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-          <input type="checkbox" id="allow_asr" v-model="form.allow_asr" style="accent-color: var(--accent);" />
+          <input
+            id="allow_asr"
+            v-model="form.allow_asr"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
           <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
         </label>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
-            <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">ASR 模型 (Whisper)</label>
-            <select id="asr_model" v-model="form.asr_model" class="vs-url" style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);">
-              <option value="tiny">tiny</option>
-              <option value="base">base</option>
-              <option value="small">small</option>
-              <option value="medium">medium</option>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >ASR 模型 (Whisper)</label>
+            <select
+              id="asr_model"
+              v-model="form.asr_model"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
+            >
+              <option value="tiny">
+                tiny
+              </option>
+              <option value="base">
+                base
+              </option>
+              <option value="small">
+                small
+              </option>
+              <option value="medium">
+                medium
+              </option>
             </select>
           </div>
           <div>
-            <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">ASR 语言</label>
-            <input id="asr_language" v-model="form.asr_language" type="text" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="Chinese" />
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >ASR 语言</label>
+            <input
+              id="asr_language"
+              v-model="form.asr_language"
+              type="text"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="Chinese"
+            >
           </div>
         </div>
       </div>
 
-      <div id="sec-summary" class="vs-card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
-        <h3 style="font-size: 14px; font-weight: 600;">总结偏好</h3>
+      <div
+        id="sec-summary"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          总结偏好
+        </h3>
         <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-          <input type="checkbox" id="use_llm" v-model="form.use_llm" style="accent-color: var(--accent);" />
+          <input
+            id="use_llm"
+            v-model="form.use_llm"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
           <span style="font-size: 13px; color: var(--fg);">启用 LLM 智能总结</span>
         </label>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end;">
           <div>
-            <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">要点条数（0 = 自动 5-10 条）</label>
-            <input id="key_point_count" v-model="form.key_point_count" type="number" min="0" step="1" class="vs-url" style="width: 100%; padding: 8px 12px;" placeholder="0" />
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >要点条数（0 = 自动 5-10 条）</label>
+            <input
+              id="key_point_count"
+              v-model="form.key_point_count"
+              type="number"
+              min="0"
+              step="1"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="0"
+            >
           </div>
           <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding-bottom: 8px;">
-            <input type="checkbox" id="show_emoji" v-model="form.show_emoji" style="accent-color: var(--accent);" />
+            <input
+              id="show_emoji"
+              v-model="form.show_emoji"
+              type="checkbox"
+              style="accent-color: var(--accent);"
+            >
             <span style="font-size: 13px; color: var(--fg);">要点中加入 emoji</span>
           </label>
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">自定义总结要求 (可选)</label>
-          <textarea id="custom_prompt" v-model="form.custom_prompt" class="vs-url" rows="3" style="width: 100%; padding: 8px 12px; resize: vertical; font-size: 12px;" placeholder="例如: 突出技术架构细节，使用 Markdown 表格..."></textarea>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >自定义总结要求 (可选)</label>
+          <textarea
+            id="custom_prompt"
+            v-model="form.custom_prompt"
+            class="vs-url"
+            rows="3"
+            style="width: 100%; padding: 8px 12px; resize: vertical; font-size: 12px;"
+            placeholder="例如: 突出技术架构细节，使用 Markdown 表格..."
+          />
         </div>
       </div>
 
-      <div id="sec-cookies" class="vs-card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
-        <h3 style="font-size: 14px; font-weight: 600;">平台 Cookie</h3>
+      <div
+        id="sec-cookies"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          平台 Cookie
+        </h3>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 6px;">Zhihu Cookies (可选)</label>
-          <textarea id="zhihu_cookies" v-model="form.zhihu_cookies" class="vs-url" rows="4" style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;" placeholder="粘贴浏览器导出的 Cookie：支持 Netscape 文件格式，或 name=value; name2=value2 字符串"></textarea>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >Zhihu Cookies (可选)</label>
+          <textarea
+            id="zhihu_cookies"
+            v-model="form.zhihu_cookies"
+            class="vs-url"
+            rows="4"
+            style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;"
+            placeholder="粘贴浏览器导出的 Cookie：支持 Netscape 文件格式，或 name=value; name2=value2 字符串"
+          />
         </div>
       </div>
 
-      <div id="sec-sync" class="vs-card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
-        <h3 style="font-size: 14px; font-weight: 600;">归档与同步</h3>
+      <div
+        id="sec-sync"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          归档与同步
+        </h3>
         <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-          <input type="checkbox" id="allow_archive" v-model="form.allow_archive" style="accent-color: var(--accent);" />
+          <input
+            id="allow_archive"
+            v-model="form.allow_archive"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
           <span style="font-size: 13px; font-weight: 600; color: var(--accent);">开启原始数据归档 (视频/图片/弹幕)</span>
         </label>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Notion API Key</label>
-          <input id="notion_api_key" v-model="form.notion_api_key" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="secret_..." />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >Notion API Key</label>
+          <input
+            id="notion_api_key"
+            v-model="form.notion_api_key"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="secret_..."
+          >
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Notion Database/Page ID</label>
-          <input id="notion_parent_id" v-model="form.notion_parent_id" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="输入 32 位 Notion ID" />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >Notion Database/Page ID</label>
+          <input
+            id="notion_parent_id"
+            v-model="form.notion_parent_id"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="输入 32 位 Notion ID"
+          >
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">Obsidian Vault 路径</label>
-          <input id="obsidian_vault_path" v-model="form.obsidian_vault_path" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="例如: /Users/username/Obsidian/Vault" />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >Obsidian Vault 路径</label>
+          <input
+            id="obsidian_vault_path"
+            v-model="form.obsidian_vault_path"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="例如: /Users/username/Obsidian/Vault"
+          >
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 App ID</label>
-          <input id="feishu_app_id" v-model="form.feishu_app_id" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="cli_..." />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >飞书 App ID</label>
+          <input
+            id="feishu_app_id"
+            v-model="form.feishu_app_id"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="cli_..."
+          >
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 App Secret</label>
-          <input id="feishu_app_secret" v-model="form.feishu_app_secret" type="password" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="App 密钥" />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >飞书 App Secret</label>
+          <input
+            id="feishu_app_secret"
+            v-model="form.feishu_app_secret"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="App 密钥"
+          >
         </div>
         <div>
-          <label class="vs-eyebrow" style="display: block; margin-bottom: 4px;">飞书 文件夹 Token (可选)</label>
-          <input id="feishu_folder_token" v-model="form.feishu_folder_token" type="text" class="vs-url" style="width: 100%; padding: 6px 10px;" placeholder="新建文档所在的文件夹 Token" />
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >飞书 文件夹 Token (可选)</label>
+          <input
+            id="feishu_folder_token"
+            v-model="form.feishu_folder_token"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="新建文档所在的文件夹 Token"
+          >
         </div>
         <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
-          <input type="checkbox" id="sync_on_complete" v-model="form.sync_on_complete" style="accent-color: var(--accent);" />
+          <input
+            id="sync_on_complete"
+            v-model="form.sync_on_complete"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
           <span style="font-size: 13px; color: var(--accent); font-weight: 600;">解析完成后自动同步笔记</span>
         </label>
       </div>
 
       <!-- 底部固定保存栏 -->
       <div style="position: sticky; bottom: 0; padding: 12px 0; background: var(--ink-1); border-top: 1px solid var(--line);">
-        <button class="vs-btn primary" style="width: 100%; justify-content: center;" id="btn-settings-save" @click="onSave">
+        <button
+          id="btn-settings-save"
+          class="vs-btn primary"
+          style="width: 100%; justify-content: center;"
+          @click="onSave"
+        >
           保存配置
         </button>
       </div>
