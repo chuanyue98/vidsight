@@ -60,3 +60,46 @@ def extract(url: str) -> ContentItem:
         embed_url=info.embed_url,
         requires_asr=True,
     )
+
+
+def extract_playlist(url: str) -> list[dict[str, Any]]:
+    """Return a flat list of playlist entries via yt-dlp --flat-playlist."""
+    user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    command = [
+        "yt-dlp",
+        "--flat-playlist",
+        "--dump-json",
+        "--no-warnings",
+        "--user-agent", user_agent,
+        url,
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise VideoSummaryError(f"yt-dlp 无法解析播放列表: {detail or url}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise VideoSummaryError("yt-dlp 解析播放列表超时。") from exc
+
+    items: list[dict[str, Any]] = []
+    for line in result.stdout.strip().splitlines():
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        items.append({
+            "title": data.get("title") or data.get("url") or "未命名",
+            "url": data.get("url") or data.get("webpage_url") or "",
+            "duration": data.get("duration"),
+            "thumbnail": data.get("thumbnail"),
+            "platform": data.get("extractor_key") or data.get("extractor") or "yt-dlp",
+        })
+    return items

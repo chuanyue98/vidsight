@@ -25,6 +25,7 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile, F
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
 
 from platforms.base import ContentInfo
 from core import (
@@ -523,6 +524,34 @@ async def export_text(id: str):
         raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u8bb0\u5f55")
     content = to_text(data)
     return _export_response(content, data["video"].get("title"), "txt", "text/plain")
+
+
+@app.post("/api/playlist/resolve")
+async def resolve_playlist(request: Request):
+    body = await request.json()
+    url = (body or {}).get("url", "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="请提供播放列表链接")
+
+    from platforms.resolver import resolve_content
+    from platforms.extractors.ytdlp import extract_playlist
+
+    try:
+        items = extract_playlist(url)
+        if items:
+            return {"items": items, "platform": items[0].get("platform")}
+    except VideoSummaryError:
+        pass
+
+    content = resolve_content(url)
+    item = {
+        "title": content.info.title,
+        "url": content.source_url,
+        "duration": content.info.duration,
+        "thumbnail": content.info.pic,
+        "platform": content.platform,
+    }
+    return {"items": [item], "platform": content.platform}
 
 
 app.include_router(agent_router)
