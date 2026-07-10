@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, nextTick } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
 
@@ -11,9 +11,11 @@ const props = defineProps({
 const emit = defineEmits(["parse", "upload", "open"]);
 
 const url = ref("");
+const urlError = ref("");
 const urlFocused = ref(false);
 const dropHover = ref(false);
 const fileInputRef = ref(null);
+const urlInputRef = ref(null);
 const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
 watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
@@ -27,12 +29,38 @@ const SOURCE_CHIPS = [
 
 const recentItems = computed(() => props.items.slice(0, 3));
 
+function validateUrl(val) {
+  if (!val || !val.trim()) return "请输入链接";
+  try {
+    const parsed = new URL(val.trim());
+    if (!["http:", "https:"].includes(parsed.protocol)) return "仅支持 http/https 链接";
+    return null;
+  } catch {
+    return "链接格式不正确";
+  }
+}
+
 function onParseClick() {
+  const error = validateUrl(url.value);
+  if (error) {
+    urlError.value = error;
+    return;
+  }
+  urlError.value = "";
   emit("parse", url.value.trim());
 }
 
 function onUrlKeydown(e) {
-  if (e.key === "Enter") emit("parse", url.value.trim());
+  if (e.key === "Enter") {
+    urlError.value = "";
+    emit("parse", url.value.trim());
+  }
+}
+
+function onChipClick(chipUrl) {
+  url.value = chipUrl;
+  urlError.value = "";
+  nextTick(() => urlInputRef.value?.focus());
 }
 
 function onDrop(e) {
@@ -64,6 +92,7 @@ function onFileChange() {
       >▸</span>
       <input
         id="home-url-input"
+        ref="urlInputRef"
         v-model="url"
         type="text"
         placeholder="https://www.bilibili.com/video/…"
@@ -83,6 +112,13 @@ function onFileChange() {
           style="margin-left: 4px;"
         >arrow_forward</span>
       </button>
+    </div>
+
+    <div
+      v-if="urlError"
+      style="color: var(--err); font-size: 11px; margin-top: 4px;"
+    >
+      {{ urlError }}
     </div>
 
     <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
@@ -110,7 +146,7 @@ function onFileChange() {
         v-for="chip in SOURCE_CHIPS"
         :key="chip.label"
         class="vs-srcchip"
-        @click="url = chip.url"
+        @click="onChipClick(chip.url)"
       >
         {{ chip.label }}
       </button>
