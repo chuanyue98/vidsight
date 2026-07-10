@@ -343,6 +343,32 @@ async function runJobPipeline(url, resumeJobId = null) {
   }
 }
 
+const parseQueue = ref([]);
+const currentQueueItem = ref(null);
+const batchRunning = ref(false);
+
+async function runBatchParse() {
+  batchRunning.value = true;
+  while (parseQueue.value.length > 0) {
+    const url = parseQueue.value.shift();
+    currentQueueItem.value = url;
+    await runJobPipeline(url);
+    if (!tracker.isActive(tracker.currentRunId)) break;
+  }
+  currentQueueItem.value = null;
+  batchRunning.value = false;
+}
+
+function startBatchParse(urls) {
+  if (!urls || !urls.length) return;
+  lastAction = () => startBatchParse(urls);
+  hasLastAction.value = true;
+  parseQueue.value.push(...urls);
+  if (!batchRunning.value) {
+    runBatchParse();
+  }
+}
+
 function startParse(url) {
   if (!url) return notify("请输入 URL", "warning");
   lastAction = () => startParse(url);
@@ -410,7 +436,7 @@ onMounted(() => {
   }
 });
 
-defineExpose({ startParse, handleFileUpload });
+defineExpose({ startParse, handleFileUpload, startBatchParse });
 </script>
 
 <template>

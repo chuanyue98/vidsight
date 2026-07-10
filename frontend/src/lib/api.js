@@ -331,3 +331,12 @@ export const submitAgentAnalysis = (payload) =>
 
 export const getAgentJobStatus = (jobId, signal) =>
   fetchJson(`/api/agent/jobs/${jobId}`, { signal });
+
+export async function resolvePlaylist(url) {
+  const response = await fetchJson("/api/playlist/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return response;
+}

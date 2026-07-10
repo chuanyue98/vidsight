@@ -1,14 +1,14 @@
 <script setup>
-import { ref, computed, watch, nextTick } from "vue";
+import { ref, computed, watch } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
-import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
+import { getConfigBool, DEFAULT_CONFIG, resolvePlaylist } from "../lib/api.js";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
   active: { type: Boolean, default: false },
 });
-const emit = defineEmits(["parse", "upload", "open"]);
+const emit = defineEmits(["parse", "upload", "open", "parse-batch"]);
 
 const url = ref("");
 const urlError = ref("");
@@ -19,6 +19,12 @@ const urlInputRef = ref(null);
 const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
 watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
+
+const playlistMode = ref(false);
+const playlistItems = ref([]);
+const selectedPlaylistItems = ref(new Set());
+const playlistLoading = ref(false);
+const urlInputRefPl = ref(null);
 
 const SOURCE_CHIPS = [
   { label: "B站", url: "https://www.bilibili.com/video/" },
@@ -60,7 +66,6 @@ function onUrlKeydown(e) {
 function onChipClick(chipUrl) {
   url.value = chipUrl;
   urlError.value = "";
-  nextTick(() => urlInputRef.value?.focus());
 }
 
 function onDrop(e) {
@@ -70,6 +75,40 @@ function onDrop(e) {
 
 function onFileChange() {
   if (fileInputRef.value.files.length) emit("upload", fileInputRef.value.files[0]);
+}
+
+function togglePlaylistItem(itemUrl) {
+  const set = selectedPlaylistItems.value;
+  if (set.has(itemUrl)) set.delete(itemUrl);
+  else set.add(itemUrl);
+}
+
+async function onResolvePlaylist() {
+  const error = validateUrl(url.value);
+  if (error) {
+    urlError.value = error;
+    return;
+  }
+  urlError.value = "";
+  playlistLoading.value = true;
+  playlistItems.value = [];
+  selectedPlaylistItems.value = new Set();
+  try {
+    const data = await resolvePlaylist(url.value.trim());
+    playlistItems.value = data.items || [];
+  } catch (e) {
+    urlError.value = e.message || "解析播放列表失败";
+  } finally {
+    playlistLoading.value = false;
+  }
+}
+
+function parseSelectedPlaylist() {
+  const urls = Array.from(selectedPlaylistItems.value);
+  if (!urls.length) return;
+  emit("parse-batch", urls);
+  playlistItems.value = [];
+  selectedPlaylistItems.value = new Set();
 }
 </script>
 
@@ -82,6 +121,7 @@ function onFileChange() {
     </p>
 
     <div
+      v-show="!playlistMode"
       id="home-url-box"
       class="vs-url-lg"
       :class="{ focus: urlFocused }"
@@ -121,6 +161,83 @@ function onFileChange() {
       {{ urlError }}
     </div>
 
+    <div
+      v-if="playlistMode"
+      style="margin-top: 8px;"
+    >
+      <div
+        class="vs-url-lg"
+        :class="{ focus: urlFocused }"
+      >
+        <span class="pfx">▸</span>
+        <input
+          id="home-url-input-pl"
+          ref="urlInputRefPl"
+          v-model="url"
+          type="text"
+          placeholder="粘贴播放列表链接，如 https://www.bilibili.com/playlist/…"
+          spellcheck="false"
+          :disabled="playlistLoading"
+          @focus="urlFocused = true"
+          @blur="urlFocused = false"
+          @keydown.enter="onResolvePlaylist"
+        >
+        <button
+          id="btn-home-parse-playlist"
+          class="vs-btn primary lg"
+          :disabled="playlistLoading"
+          @click="onResolvePlaylist"
+        >
+          <span
+            v-if="playlistLoading"
+            class="vs-spin"
+            style="border-top-color: currentColor;"
+          />
+          <span>{{ playlistLoading ? '解析列表中…' : '解析列表' }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="playlistMode && playlistItems.length > 0"
+      class="vs-playlist"
+    >
+      <div class="vs-playlist-header">
+        <span class="vs-eyebrow">选择要解析的视频</span>
+        <button
+          class="vs-btn sm"
+          @click="selectedPlaylistItems.clear()"
+        >
+          取消全选
+        </button>
+      </div>
+      <div class="vs-playlist-items">
+        <div
+          v-for="item in playlistItems"
+          :key="item.url"
+          class="vs-playlist-item"
+          :class="{ selected: selectedPlaylistItems.has(item.url) }"
+          @click="togglePlaylistItem(item.url)"
+        >
+          <input
+            type="checkbox"
+            :checked="selectedPlaylistItems.has(item.url)"
+            @click.stop
+          >
+          <span class="vs-playlist-title">{{ item.title }}</span>
+          <span class="vs-playlist-duration">{{ formatDuration(item.duration) }}</span>
+        </div>
+      </div>
+      <button
+        id="btn-batch-parse"
+        class="vs-btn primary"
+        :disabled="selectedPlaylistItems.size === 0"
+        @click="parseSelectedPlaylist"
+      >
+        批量解析 ({{ selectedPlaylistItems.size }})
+      </button>
+    </div>
+
     <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
       <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
         <input
@@ -135,6 +252,21 @@ function onFileChange() {
         v-if="!useLlm"
         id="home-ai-toggle-hint"
       >关闭后仅转写并保存，摘要由本地算法生成，不调用 AI</span>
+      <span style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
+        <span style="font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--fg-subtle);">模式</span>
+        <button
+          id="mode-single-btn"
+          class="vs-mode-btn"
+          :class="{ on: !playlistMode }"
+          @click="playlistMode = false"
+        >单条</button>
+        <button
+          id="mode-playlist-btn"
+          class="vs-mode-btn"
+          :class="{ on: playlistMode }"
+          @click="playlistMode = true"
+        >播放列表</button>
+      </span>
     </div>
 
     <div class="vs-srcrow">
