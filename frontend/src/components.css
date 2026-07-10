@@ -521,7 +521,6 @@
     border-radius: 6px;
     border: 1px solid var(--line);
     cursor: default;
-    overflow: hidden;
     transition: transform 0.2s;
 }
 .vs-archive-img:hover {

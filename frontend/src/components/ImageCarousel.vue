@@ -9,6 +9,7 @@ const props = defineProps({
 });
 
 const activeIndex = ref(0);
+const imageError = ref(false);
 
 const hasMultiple = computed(() => props.srcs.length > 1);
 const currentSrc = computed(() => props.srcs[activeIndex.value] || "");
@@ -16,28 +17,31 @@ const currentSrc = computed(() => props.srcs[activeIndex.value] || "");
 function prev() {
   if (activeIndex.value > 0) {
     activeIndex.value--;
+    imageError.value = false;
   }
 }
 
 function next() {
   if (activeIndex.value < props.srcs.length - 1) {
     activeIndex.value++;
+    imageError.value = false;
   }
 }
 
 function setIndex(idx) {
   if (idx >= 0 && idx < props.srcs.length) {
     activeIndex.value = idx;
+    imageError.value = false;
   }
 }
 
 watch(() => props.srcs, () => {
   activeIndex.value = 0;
+  imageError.value = false;
 });
 
-function onImageError(e) {
-  e.target.style.display = 'none';
-  e.target.parentElement.innerHTML = '<div style="padding:20px;color:var(--fg-muted);font-size:12px;text-align:center;">图片加载失败</div>';
+function onImageError() {
+  imageError.value = true;
 }
 </script>
 
@@ -67,6 +71,7 @@ function onImageError(e) {
       mode="out-in"
     >
       <img
+        v-if="!imageError"
         :key="activeIndex"
         :src="currentSrc"
         loading="lazy"
@@ -75,6 +80,14 @@ function onImageError(e) {
         :alt="`Carousel image ${activeIndex + 1} of ${srcs.length}`"
         @error="onImageError"
       >
+      <div
+        v-else
+        :key="'error-' + activeIndex"
+        role="alert"
+        class="vs-carousel-error"
+      >
+        图片加载失败
+      </div>
     </Transition>
 
     <!-- Navigation Arrows -->
