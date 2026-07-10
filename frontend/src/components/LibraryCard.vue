@@ -40,7 +40,11 @@ function openExport(format) {
   <div
     class="vs-recent-card lib-card"
     style="cursor: pointer; position: relative;"
+    role="button"
+    :tabindex="0"
     @click="onCardClick"
+    @keydown.enter="onCardClick"
+    @keydown.space.prevent="onCardClick"
   >
     <div class="thumb">
       <img

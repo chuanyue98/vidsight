@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
@@ -8,6 +8,7 @@ import { useAppStore } from "../stores/app.js";
 import { debounce } from "../lib/debounce.js";
 
 const store = useAppStore();
+const searchInputRef = ref(null);
 
 const items = ref([]);
 const query = ref("");
@@ -124,6 +125,7 @@ async function deleteSelected() {
   if (!confirmed) return;
 
   try {
+
     await deleteAnalyses(Array.from(selectedIds.value));
     notify("删除成功", "success");
     selectedIds.value = new Set();
@@ -170,6 +172,15 @@ async function clearAll() {
     notify("操作失败: " + e.message, "error");
   }
 }
+
+function onSlashKey(e) {
+  if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+    e.preventDefault();
+    searchInputRef.value?.focus();
+  }
+}
+onMounted(() => document.addEventListener('keydown', onSlashKey));
+onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
 </script>
 
 <template>
@@ -226,10 +237,12 @@ async function clearAll() {
         class="material-symbols-outlined lib-search-icon"
       >search</span>
       <input
+        ref="searchInputRef"
         v-model="query"
         type="text"
         class="vs-url"
         style="width: 100%; padding: 10px 12px 10px 40px;"
+        :aria-label="'搜索内容库'"
         placeholder="搜索标题、作者、描述或摘要关键词..."
       >
     </div>

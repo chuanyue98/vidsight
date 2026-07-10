@@ -384,6 +384,8 @@ defineExpose({
             id="wb-more-menu"
             class="vs-menu-pop"
             :class="{ hidden: !moreMenuOpen }"
+            tabindex="-1"
+            @keydown.escape="moreMenuOpen = false"
           >
             <button
               id="btn-wb-export-md"
@@ -596,7 +598,11 @@ defineExpose({
               :key="i"
               class="vs-chap"
               :style="{ cursor: c.seekSeconds === null ? 'default' : 'pointer' }"
+              role="button"
+              :tabindex="0"
               @click="c.seekSeconds !== null && seekTo(c.seekSeconds)"
+              @keydown.enter="c.seekSeconds !== null && seekTo(c.seekSeconds)"
+              @keydown.space.prevent="c.seekSeconds !== null && seekTo(c.seekSeconds)"
             >
               <span class="t">{{ c.anchor }}</span>
               <div>

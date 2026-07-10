@@ -464,6 +464,11 @@ defineExpose({ startParse, handleFileUpload });
       <div
         id="proc-progress-bar"
         class="bar"
+        role="progressbar"
+        :aria-valuenow="parseInt(percentText)"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-label="`处理进度 ${percentText}`"
         :style="{ width: progressWidth }"
       />
     </div>
