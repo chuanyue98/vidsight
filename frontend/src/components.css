@@ -476,7 +476,7 @@
     background: var(--accent-tint);
 }
 .vs-paragraph.vs-search-dim:not(.active), .vs-searchable-block.vs-search-dim {
-    opacity: 0.2;
+    opacity: 0.35;
 }
 .vs-paragraph .time-anchor {
     font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
