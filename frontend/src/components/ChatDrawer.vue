@@ -216,12 +216,18 @@ onUnmounted(() => window.removeEventListener("keydown", onEscape));
             <span class="material-symbols-outlined mi-sm">video_library</span>
             关联视频
           </button>
+          <div
+            v-if="showVideoContext && store.currentVideoId"
+            style="font-size: 11px; color: var(--fg-subtle); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+          >
+            当前: {{ store.workbenchData?.video?.title || store.currentVideoId }}
+          </div>
           <div class="right">
             <button
               v-if="chatBusy"
               id="btn-chat-stop"
               class="vs-btn sm"
-              @click="chatAbortController?.abort()"
+              @click="chatAbortController.value?.abort()"
             >
               停止
             </button>

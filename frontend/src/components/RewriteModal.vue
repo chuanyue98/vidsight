@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from "vue";
+import { ref, onMounted, onBeforeUnmount } from "vue";
 import { rewriteSummary } from "../lib/api.js";
 import { notify } from "../lib/ui.js";
 
@@ -18,7 +18,15 @@ const overlayRef = ref(null);
 
 onMounted(() => {
   overlayRef.value?.focus();
+  window.addEventListener("keydown", onEscape);
 });
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onEscape);
+});
+
+function onEscape(e) {
+  if (e.key === "Escape") emit("close");
+}
 
 function onApprove() {
   showPreview.value = false;
@@ -58,7 +66,6 @@ async function onSubmit() {
     tabindex="-1"
     class="vs-screen"
     style="position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 101; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);"
-    @keydown.escape="emit('close')"
   >
     <div
       class="vs-card"

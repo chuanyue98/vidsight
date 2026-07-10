@@ -186,6 +186,12 @@ function onDocClick(e) {
 onMounted(() => document.addEventListener("click", onDocClick));
 onUnmounted(() => document.removeEventListener("click", onDocClick));
 
+function onMoreMenuEscape(e) {
+  if (e.key === "Escape") moreMenuOpen.value = false;
+}
+onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
+onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
+
 function wbExport(format) {
   moreMenuOpen.value = false;
   if (props.videoId) window.open(`/api/analyses/${props.videoId}/export/${format}`, "_blank");
@@ -385,7 +391,6 @@ defineExpose({
             class="vs-menu-pop"
             :class="{ hidden: !moreMenuOpen }"
             tabindex="-1"
-            @keydown.escape="moreMenuOpen = false"
           >
             <button
               id="btn-wb-export-md"

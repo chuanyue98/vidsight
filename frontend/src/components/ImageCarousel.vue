@@ -72,7 +72,7 @@ function onImageError() {
     >
       <img
         v-if="!imageError"
-        :key="activeIndex"
+        :key="'img-' + activeIndex"
         :src="currentSrc"
         loading="lazy"
         referrerpolicy="no-referrer"

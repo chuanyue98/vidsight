@@ -1,5 +1,6 @@
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
+import { onBeforeRouteLeave } from "vue-router";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
 import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
@@ -49,6 +50,12 @@ function onBeforeUnload(e) {
 }
 onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
 onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
+
+onBeforeRouteLeave((to) => {
+  if (dirty.value) {
+    return confirm("有未保存的配置更改，确定要离开吗？");
+  }
+});
 
 const availableModels = ref([]);
 const fetchingModels = ref(false);
@@ -237,7 +244,7 @@ onBeforeUnmount(() => observer?.disconnect());
               v-model="theme"
               type="radio"
               :value="'light'"
-              @change="onThemeChange"
+              @change="() => onThemeChange()"
             >
             <span style="font-size: 13px; color: var(--fg);">浅色</span>
           </label>
@@ -246,7 +253,7 @@ onBeforeUnmount(() => observer?.disconnect());
               v-model="theme"
               type="radio"
               :value="'dark'"
-              @change="onThemeChange"
+              @change="() => onThemeChange()"
             >
             <span style="font-size: 13px; color: var(--fg);">深色</span>
           </label>
