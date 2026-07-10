@@ -9,6 +9,7 @@ const props = defineProps({
 });
 
 const activeIndex = ref(0);
+const imageError = ref(false);
 
 const hasMultiple = computed(() => props.srcs.length > 1);
 const currentSrc = computed(() => props.srcs[activeIndex.value] || "");
@@ -16,24 +17,32 @@ const currentSrc = computed(() => props.srcs[activeIndex.value] || "");
 function prev() {
   if (activeIndex.value > 0) {
     activeIndex.value--;
+    imageError.value = false;
   }
 }
 
 function next() {
   if (activeIndex.value < props.srcs.length - 1) {
     activeIndex.value++;
+    imageError.value = false;
   }
 }
 
 function setIndex(idx) {
   if (idx >= 0 && idx < props.srcs.length) {
     activeIndex.value = idx;
+    imageError.value = false;
   }
 }
 
 watch(() => props.srcs, () => {
   activeIndex.value = 0;
+  imageError.value = false;
 });
+
+function onImageError() {
+  imageError.value = true;
+}
 </script>
 
 <template>
@@ -57,13 +66,29 @@ watch(() => props.srcs, () => {
     </div>
 
     <!-- Main Image Display -->
-    <img
-      :src="currentSrc"
-      loading="lazy"
-      referrerpolicy="no-referrer"
-      class="vs-carousel-img"
-      :alt="`Carousel image ${activeIndex + 1} of ${srcs.length}`"
+    <Transition
+      name="carousel-fade"
+      mode="out-in"
     >
+      <img
+        v-if="!imageError"
+        :key="'img-' + activeIndex"
+        :src="currentSrc"
+        loading="lazy"
+        referrerpolicy="no-referrer"
+        class="vs-carousel-img"
+        :alt="`Carousel image ${activeIndex + 1} of ${srcs.length}`"
+        @error="onImageError"
+      >
+      <div
+        v-else
+        :key="'error-' + activeIndex"
+        role="alert"
+        class="vs-carousel-error"
+      >
+        图片加载失败
+      </div>
+    </Transition>
 
     <!-- Navigation Arrows -->
     <button

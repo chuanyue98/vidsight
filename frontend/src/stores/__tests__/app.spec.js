@@ -106,7 +106,8 @@ describe("useAppStore", () => {
   it("loadLibrary handles API errors silently", async () => {
     vi.spyOn(api, "listAnalyses").mockRejectedValue(new Error("network error"));
     const store = useAppStore();
-    await expect(store.loadLibrary()).resolves.toBeUndefined();
+    const result = await store.loadLibrary();
+    expect(result).toEqual({ ok: false, error: "network error" });
     expect(store.libraryItems).toEqual([]);
     expect(store.libraryTotal).toBe(0);
   });

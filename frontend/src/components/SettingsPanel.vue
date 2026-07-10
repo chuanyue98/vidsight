@@ -1,8 +1,18 @@
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
+import { useAppStore } from "../stores/app.js";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
-import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+
+const store = useAppStore();
+
+const theme = ref(localStorage.getItem("vidsight_theme") || "dark");
+
+function onThemeChange() {
+  localStorage.setItem("vidsight_theme", theme.value);
+  document.body.classList.toggle("theme-light", theme.value === "light");
+}
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -15,6 +25,7 @@ FIELD_DEFAULTS.key_point_count = "0";
 const CHECKBOX_KEYS = CONFIG_FIELDS.filter((f) => f.type === "bool").map((f) => f.key);
 
 const SECTIONS = [
+  { id: "sec-appearance", label: "界面外观" },
   { id: "sec-llm", label: "模型服务" },
   { id: "sec-asr", label: "转写 (ASR)" },
   { id: "sec-summary", label: "总结偏好" },
@@ -23,9 +34,23 @@ const SECTIONS = [
 ];
 
 const form = reactive({ ...FIELD_DEFAULTS });
+const suppressDirty = ref(false);
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
+
+watch(form, () => {
+  if (!suppressDirty.value) store.settingsDirty = true;
+}, { deep: true });
+
+function onBeforeUnload(e) {
+  if (store.settingsDirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+}
+onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
 
 const availableModels = ref([]);
 const fetchingModels = ref(false);
@@ -96,20 +121,6 @@ function onAddProvider() {
   onSwitchProvider();
 }
 
-function onSaveProvider() {
-  const provider = providers.value.find((p) => p.id === activeProviderId.value);
-  if (!provider) return;
-  const temp = parseFloat(form.temperature);
-  saveProvider({
-    ...provider,
-    api_base: form.api_base,
-    api_key: form.api_key,
-    model: form.model,
-    temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
-  });
-  notify(`Provider「${provider.name}」已保存`, "success");
-}
-
 function onDeleteProvider() {
   const provider = providers.value.find((p) => p.id === activeProviderId.value);
   if (!provider) return;
@@ -123,6 +134,7 @@ function onDeleteProvider() {
 }
 
 function load() {
+  suppressDirty.value = true;
   const skipKeys = ["api_base", "api_key", "model", "temperature"];
   for (const k of Object.keys(FIELD_DEFAULTS)) {
     if (skipKeys.includes(k)) continue;
@@ -133,14 +145,26 @@ function load() {
     }
   }
   loadProviders();
+  suppressDirty.value = false;
+  store.settingsDirty = false;
 }
 
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
-function onSave() {
-  const skipKeys = ["api_base", "api_key", "model", "temperature"];
+function onSaveAll() {
+  const active = getActiveProvider();
+  if (active) {
+    const temp = parseFloat(form.temperature);
+    saveProvider({
+      ...active,
+      api_base: form.api_base,
+      api_key: form.api_key,
+      model: form.model,
+      temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
+    });
+  }
   for (const k of Object.keys(FIELD_DEFAULTS)) {
-    if (skipKeys.includes(k)) continue;
+    if (PROVIDER_FIELDS.includes(k)) continue;
     if (CHECKBOX_KEYS.includes(k)) {
       localStorage.setItem(k, String(form[k]));
     } else if (String(form[k]).trim() === "") {
@@ -149,6 +173,7 @@ function onSave() {
       localStorage.setItem(k, form[k]);
     }
   }
+  store.settingsDirty = false;
   notify("配置已保存", "success");
 }
 
@@ -201,6 +226,36 @@ onBeforeUnmount(() => observer?.disconnect());
       style="flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 6px 0 0;"
     >
       <div
+        id="sec-appearance"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          界面外观
+        </h3>
+        <div style="display: flex; align-items: center; gap: 16px;">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input
+              v-model="theme"
+              type="radio"
+              :value="'light'"
+              @change="() => onThemeChange()"
+            >
+            <span style="font-size: 13px; color: var(--fg);">浅色</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input
+              v-model="theme"
+              type="radio"
+              :value="'dark'"
+              @change="() => onThemeChange()"
+            >
+            <span style="font-size: 13px; color: var(--fg);">深色</span>
+          </label>
+        </div>
+      </div>
+
+      <div
         id="sec-llm"
         class="vs-card"
         style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
@@ -236,13 +291,7 @@ onBeforeUnmount(() => observer?.disconnect());
           >
             新增
           </button>
-          <button
-            type="button"
-            class="vs-btn sm"
-            @click="onSaveProvider"
-          >
-            保存
-          </button>
+
           <button
             type="button"
             class="vs-btn sm"
@@ -598,7 +647,7 @@ onBeforeUnmount(() => observer?.disconnect());
           id="btn-settings-save"
           class="vs-btn primary"
           style="width: 100%; justify-content: center;"
-          @click="onSave"
+          @click="onSaveAll"
         >
           保存配置
         </button>

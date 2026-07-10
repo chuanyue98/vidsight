@@ -476,7 +476,7 @@
     background: var(--accent-tint);
 }
 .vs-paragraph.vs-search-dim:not(.active), .vs-searchable-block.vs-search-dim {
-    opacity: 0.2;
+    opacity: 0.35;
 }
 .vs-paragraph .time-anchor {
     font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
@@ -520,7 +520,7 @@
     object-fit: cover;
     border-radius: 6px;
     border: 1px solid var(--line);
-    cursor: zoom-in;
+    cursor: default;
     transition: transform 0.2s;
 }
 .vs-archive-img:hover {
@@ -628,5 +628,15 @@
   color: var(--fg-3);
   line-height: 1.6;
   padding-left: 26px;
+}
+
+/* ── Carousel fade transition ──────────────────────────────────────── */
+.carousel-fade-enter-active,
+.carousel-fade-leave-active {
+  transition: opacity 0.2s var(--ease-out);
+}
+.carousel-fade-enter-from,
+.carousel-fade-leave-to {
+  opacity: 0;
 }
 

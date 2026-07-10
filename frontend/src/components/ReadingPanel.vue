@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, nextTick, watch, Teleport } from "vue";
+import { computed, ref, nextTick, watch, Teleport, onMounted, onUnmounted } from "vue";
 import { formatDuration } from "../lib/content.js";
 import { useAppStore } from "../stores/app.js";
 
@@ -20,6 +20,7 @@ const props = defineProps({
   },
 });
 
+const searchInputRef = ref(null);
 const searchQuery = ref("");
 const debouncedQuery = ref("");
 
@@ -215,6 +216,15 @@ function gotoMatch(delta) {
 function seek(seconds) {
   store.seekTo(seconds);
 }
+
+function onSlashKey(e) {
+  if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+    e.preventDefault();
+    searchInputRef.value?.focus();
+  }
+}
+onMounted(() => document.addEventListener('keydown', onSlashKey));
+onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
 </script>
 
 <template>
@@ -225,10 +235,12 @@ function seek(seconds) {
         style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); font-size: 16px; color: var(--fg-subtle);"
       >search</span>
       <input
+        ref="searchInputRef"
         v-model="searchQuery"
         type="text"
         class="vs-url vs-reading-search-input"
         style="width: 100%; padding: 6px 10px 6px 32px; font-size: 12.5px;"
+        :aria-label="'搜索原文'"
         placeholder="在字幕中搜索..."
         @input="onSearchInput"
       >

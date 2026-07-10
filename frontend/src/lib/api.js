@@ -112,7 +112,7 @@ function readConfigField(field) {
   return raw;
 }
 
-const PROVIDER_FIELDS = ["api_base", "api_key", "model", "temperature"];
+export const PROVIDER_FIELDS = ["api_base", "api_key", "model", "temperature"];
 
 export const getAnalysisConfig = () => {
   const active = getActiveProvider();
@@ -155,16 +155,40 @@ async function errorMessage(response, fallback) {
   }
 }
 
-export async function checkedFetch(url, options = {}, fallback = "API Error") {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    throw new Error(await errorMessage(response, fallback));
+export async function checkedFetch(url, options = {}, fallback = "API Error", timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  const signal = options.signal;
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener("abort", () => controller.abort());
+    }
   }
-  return response;
+
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(await errorMessage(response, fallback));
+    }
+    return response;
+  } catch (err) {
+    if (err.name === "AbortError") {
+      if (options.signal?.aborted) {
+        throw err;
+      }
+      throw new Error("请求超时，请检查网络或后端服务", { cause: err });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
-export const fetchJson = async (url, options = {}, fallback = "API Error") => {
-  const response = await checkedFetch(url, options, fallback);
+export const fetchJson = async (url, options = {}, fallback = "API Error", timeoutMs) => {
+  const response = await checkedFetch(url, options, fallback, timeoutMs);
   return response.json();
 };
 

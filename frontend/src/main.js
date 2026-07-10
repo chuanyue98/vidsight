@@ -4,11 +4,10 @@ import App from "./App.vue";
 import { router } from "./router.js";
 import "./style.css";
 
-document.body.classList.add("theme-light");
+const saved = localStorage.getItem("vidsight_theme");
+document.body.classList.toggle("theme-light", saved === "light");
 
 const app = createApp(App);
 app.use(router);
 app.use(createPinia());
-const mountedApp = app.mount("#app");
-
-window.__vidsightApp = mountedApp;
+app.mount("#app");

@@ -292,12 +292,11 @@ describe("API endpoint functions", () => {
     const payload = { url: "https://example.com" };
     const signal = new AbortController().signal;
     const result = await fetchAnalysisStream(payload, signal);
-    expect(fetch).toHaveBeenCalledWith("/api/analyze", {
+    expect(fetch).toHaveBeenCalledWith("/api/analyze", expect.objectContaining({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal,
-    });
+    }));
     expect(result).toBe(resp);
   });
 
@@ -305,7 +304,7 @@ describe("API endpoint functions", () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue({ items: [] }) };
     fetch.mockResolvedValue(resp);
     const result = await listAnalyses();
-    expect(fetch).toHaveBeenCalledWith("/api/analyses", {});
+    expect(fetch).toHaveBeenCalledWith("/api/analyses", expect.any(Object));
     expect(result).toEqual({ items: [] });
   });
 
@@ -313,14 +312,14 @@ describe("API endpoint functions", () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue([]) };
     fetch.mockResolvedValue(resp);
     await listAnalyses({ limit: "10" });
-    expect(fetch).toHaveBeenCalledWith("/api/analyses?limit=10", {});
+    expect(fetch).toHaveBeenCalledWith("/api/analyses?limit=10", expect.any(Object));
   });
 
   it("getAnalysisDetail calls /api/analyses/:id", async () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue({ id: "123" }) };
     fetch.mockResolvedValue(resp);
     const result = await getAnalysisDetail("123");
-    expect(fetch).toHaveBeenCalledWith("/api/analyses/123", {});
+    expect(fetch).toHaveBeenCalledWith("/api/analyses/123", expect.any(Object));
     expect(result).toEqual({ id: "123" });
   });
 
@@ -330,7 +329,7 @@ describe("API endpoint functions", () => {
     const result = await askQuestion("123", "what?");
     expect(fetch).toHaveBeenCalledWith(
       "/api/analyses/123/ask",
-      {
+      expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -341,7 +340,7 @@ describe("API endpoint functions", () => {
           model: "deepseek-chat",
           temperature: 0.2,
         }),
-      },
+      }),
     );
     expect(result).toEqual({ answer: "yes" });
   });
@@ -352,11 +351,11 @@ describe("API endpoint functions", () => {
     await deleteAnalyses(["1", "2"]);
     expect(fetch).toHaveBeenCalledWith(
       "/api/analyses",
-      {
+      expect.objectContaining({
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: ["1", "2"] }),
-      },
+      }),
     );
   });
 
@@ -366,7 +365,7 @@ describe("API endpoint functions", () => {
     await clearAllAnalyses();
     expect(fetch).toHaveBeenCalledWith(
       "/api/analyses/all/clear",
-      { method: "DELETE" },
+      expect.objectContaining({ method: "DELETE" }),
     );
   });
 
@@ -376,11 +375,11 @@ describe("API endpoint functions", () => {
     await syncAnalysis("123", { key: "val" });
     expect(fetch).toHaveBeenCalledWith(
       "/api/analyses/123/sync",
-      {
+      expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ key: "val" }),
-      },
+      }),
     );
   });
 
@@ -390,11 +389,11 @@ describe("API endpoint functions", () => {
     const result = await listAvailableModels("https://api.openai.com", "sk-key");
     expect(fetch).toHaveBeenCalledWith(
       "/api/models/list",
-      {
+      expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ api_base: "https://api.openai.com", api_key: "sk-key" }),
-      },
+      }),
     );
     expect(result).toEqual(["gpt-4"]);
   });
@@ -405,11 +404,11 @@ describe("API endpoint functions", () => {
     const result = await submitAgentAnalysis({ url: "https://x.com" });
     expect(fetch).toHaveBeenCalledWith(
       "/api/agent/analyze",
-      {
+      expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: "https://x.com" }),
-      },
+      }),
     );
     expect(result).toEqual({ job_id: "job1" });
   });
@@ -419,7 +418,7 @@ describe("API endpoint functions", () => {
     fetch.mockResolvedValue(resp);
     const signal = new AbortController().signal;
     const result = await getAgentJobStatus("job1", signal);
-    expect(fetch).toHaveBeenCalledWith("/api/agent/jobs/job1", { signal });
+    expect(fetch).toHaveBeenCalledWith("/api/agent/jobs/job1", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(result).toEqual({ status: "running" });
   });
 });

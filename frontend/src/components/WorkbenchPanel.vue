@@ -186,6 +186,12 @@ function onDocClick(e) {
 onMounted(() => document.addEventListener("click", onDocClick));
 onUnmounted(() => document.removeEventListener("click", onDocClick));
 
+function onMoreMenuEscape(e) {
+  if (e.key === "Escape") moreMenuOpen.value = false;
+}
+onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
+onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
+
 function wbExport(format) {
   moreMenuOpen.value = false;
   if (props.videoId) window.open(`/api/analyses/${props.videoId}/export/${format}`, "_blank");
@@ -384,6 +390,7 @@ defineExpose({
             id="wb-more-menu"
             class="vs-menu-pop"
             :class="{ hidden: !moreMenuOpen }"
+            tabindex="-1"
           >
             <button
               id="btn-wb-export-md"
@@ -596,7 +603,11 @@ defineExpose({
               :key="i"
               class="vs-chap"
               :style="{ cursor: c.seekSeconds === null ? 'default' : 'pointer' }"
+              role="button"
+              :tabindex="0"
               @click="c.seekSeconds !== null && seekTo(c.seekSeconds)"
+              @keydown.enter="c.seekSeconds !== null && seekTo(c.seekSeconds)"
+              @keydown.space.prevent="c.seekSeconds !== null && seekTo(c.seekSeconds)"
             >
               <span class="t">{{ c.anchor }}</span>
               <div>

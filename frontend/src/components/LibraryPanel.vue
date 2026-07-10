@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
@@ -8,11 +8,13 @@ import { useAppStore } from "../stores/app.js";
 import { debounce } from "../lib/debounce.js";
 
 const store = useAppStore();
+const searchInputRef = ref(null);
 
 const items = ref([]);
 const query = ref("");
 const platform = ref("");
 const dateRange = ref("");
+const sortOrder = ref("newest");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
 
@@ -35,6 +37,7 @@ async function load() {
       q: query.value,
       source: platform.value,
       date_range: dateRange.value,
+      sort_order: sortOrder.value,
       limit: PAGE_SIZE,
       offset: 0,
     });
@@ -61,6 +64,7 @@ async function loadMore() {
       q: query.value,
       source: platform.value,
       date_range: dateRange.value,
+      sort_order: sortOrder.value,
       limit: PAGE_SIZE,
       offset: offset.value,
     });
@@ -124,6 +128,7 @@ async function deleteSelected() {
   if (!confirmed) return;
 
   try {
+
     await deleteAnalyses(Array.from(selectedIds.value));
     notify("删除成功", "success");
     selectedIds.value = new Set();
@@ -170,6 +175,15 @@ async function clearAll() {
     notify("操作失败: " + e.message, "error");
   }
 }
+
+function onSlashKey(e) {
+  if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+    e.preventDefault();
+    searchInputRef.value?.focus();
+  }
+}
+onMounted(() => document.addEventListener('keydown', onSlashKey));
+onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
 </script>
 
 <template>
@@ -226,10 +240,12 @@ async function clearAll() {
         class="material-symbols-outlined lib-search-icon"
       >search</span>
       <input
+        ref="searchInputRef"
         v-model="query"
         type="text"
         class="vs-url"
         style="width: 100%; padding: 10px 12px 10px 40px;"
+        :aria-label="'搜索内容库'"
         placeholder="搜索标题、作者、描述或摘要关键词..."
       >
     </div>
@@ -282,10 +298,43 @@ async function clearAll() {
         最近一月
       </option>
     </select>
+    <select
+      v-model="sortOrder"
+      class="vs-select"
+      aria-label="排序方式"
+      @change="load"
+    >
+      <option value="newest">
+        最新优先
+      </option>
+      <option value="oldest">
+        最早优先
+      </option>
+    </select>
   </div>
 
   <div
-    v-if="items.length > 0"
+    v-if="loading"
+    class="vs-recent-grid"
+  >
+    <div
+      v-for="n in 6"
+      :key="n"
+      class="vs-card skeleton-card"
+    >
+      <div class="skeleton-thumb" />
+      <div
+        class="skeleton-line"
+        style="width: 70%;"
+      />
+      <div
+        class="skeleton-line"
+        style="width: 40%;"
+      />
+    </div>
+  </div>
+  <div
+    v-else-if="items.length > 0"
     style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;"
   >
     <div class="vs-recent-grid">
@@ -317,7 +366,7 @@ async function clearAll() {
     </button>
   </div>
   <div
-    v-else-if="!loading && hasActiveFilter"
+    v-else-if="hasActiveFilter"
     style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
   >
     <span
@@ -327,7 +376,7 @@ async function clearAll() {
     <p>没有找到匹配的记录</p>
   </div>
   <div
-    v-else-if="!loading"
+    v-else
     style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
   >
     <span

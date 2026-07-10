@@ -4,6 +4,7 @@ import { listAnalyses } from "../lib/api.js";
 
 export const useAppStore = defineStore("app", () => {
   const activeScreen = ref(null);
+  const showScreen = ref(null);
   const currentVideoId = ref(null);
   const workbenchData = ref(null);
   const libraryItems = ref([]);
@@ -18,6 +19,7 @@ export const useAppStore = defineStore("app", () => {
 
   const isProofreading = ref(false);
   const proofreadingTargetId = ref(null);
+  const settingsDirty = ref(false);
 
   let _viewDetail = null;
   let _onLibraryChanged = null;
@@ -27,6 +29,7 @@ export const useAppStore = defineStore("app", () => {
   let _seekTo = null;
   let _updatePlayback = null;
 
+  function registerShowScreen(fn) { showScreen.value = fn; }
   function registerViewDetail(fn) { _viewDetail = fn; }
   function registerOnLibraryChanged(fn) { _onLibraryChanged = fn; }
   function registerOnProcessingStart(fn) { _onProcessingStart = fn; }
@@ -50,18 +53,21 @@ export const useAppStore = defineStore("app", () => {
       const data = await listAnalyses({ limit: 20 });
       libraryItems.value = data.items || [];
       libraryTotal.value = data.total || 0;
+      return { ok: true };
     } catch (e) {
-      // silent
+      libraryItems.value = [];
+      libraryTotal.value = 0;
+      return { ok: false, error: e.message };
     }
   }
 
   return {
-    activeScreen, currentVideoId, workbenchData,
+    activeScreen, showScreen, currentVideoId, workbenchData,
     libraryItems, libraryTotal, chatOpen, rewriteOpen,
     currentlyLoadingId, libraryRefreshTick,
     transcript, readingVideoId,
-    isProofreading, proofreadingTargetId,
-    registerViewDetail, registerOnLibraryChanged,
+    isProofreading, proofreadingTargetId, settingsDirty,
+    registerShowScreen, registerViewDetail, registerOnLibraryChanged,
     registerOnProcessingStart, registerOnProcessingComplete, registerOnProcessingExit,
     registerSeekTo, registerUpdatePlayback,
     viewDetail, onLibraryChanged,
