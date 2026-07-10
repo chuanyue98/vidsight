@@ -125,8 +125,7 @@ async def test_resummarize_llm(client):
     mock_summary = {"title": "New Summary", "overview": "Overview", "key_points": []}
     with patch("web.app.summarize_with_llm", return_value=mock_summary) as mock_llm:
         resp = await client.post(
-            "/api/analyses/BVresummarize-llm/resummarize",
-            json={"api_key": "test-key", "model": "deepseek-chat"},
+            "/api/analyses/BVresummarize-llm/resummarize?api_key=test-key&model=deepseek-chat",
         )
     assert resp.status_code == 200
     assert resp.json()["summary"] == mock_summary
