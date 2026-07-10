@@ -520,7 +520,8 @@
     object-fit: cover;
     border-radius: 6px;
     border: 1px solid var(--line);
-    cursor: zoom-in;
+    cursor: default;
+    overflow: hidden;
     transition: transform 0.2s;
 }
 .vs-archive-img:hover {
@@ -628,5 +629,15 @@
   color: var(--fg-3);
   line-height: 1.6;
   padding-left: 26px;
+}
+
+/* ── Carousel fade transition ──────────────────────────────────────── */
+.carousel-fade-enter-active,
+.carousel-fade-leave-active {
+  transition: opacity 0.2s var(--ease-out);
+}
+.carousel-fade-enter-from,
+.carousel-fade-leave-to {
+  opacity: 0;
 }
 

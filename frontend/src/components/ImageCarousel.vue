@@ -34,6 +34,11 @@ function setIndex(idx) {
 watch(() => props.srcs, () => {
   activeIndex.value = 0;
 });
+
+function onImageError(e) {
+  e.target.style.display = 'none';
+  e.target.parentElement.innerHTML = '<div style="padding:20px;color:var(--fg-muted);font-size:12px;text-align:center;">图片加载失败</div>';
+}
 </script>
 
 <template>
@@ -57,13 +62,20 @@ watch(() => props.srcs, () => {
     </div>
 
     <!-- Main Image Display -->
-    <img
-      :src="currentSrc"
-      loading="lazy"
-      referrerpolicy="no-referrer"
-      class="vs-carousel-img"
-      :alt="`Carousel image ${activeIndex + 1} of ${srcs.length}`"
+    <Transition
+      name="carousel-fade"
+      mode="out-in"
     >
+      <img
+        :key="activeIndex"
+        :src="currentSrc"
+        loading="lazy"
+        referrerpolicy="no-referrer"
+        class="vs-carousel-img"
+        :alt="`Carousel image ${activeIndex + 1} of ${srcs.length}`"
+        @error="onImageError"
+      >
+    </Transition>
 
     <!-- Navigation Arrows -->
     <button
