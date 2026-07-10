@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import logging
+
+logger = logging.getLogger(__name__)
 import os
 import re
 import tempfile
