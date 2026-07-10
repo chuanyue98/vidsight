@@ -825,5 +825,12 @@
 @media (max-width: 720px) {
   .vs-settings-layout { flex-direction: column; }
   .vs-settings-nav { width: 100%; padding-top: 0; }
-  .vs-settings-nav-inner { position: static; flex-direction: row; overflow-x: auto; }
+  .vs-settings-nav-inner { position: static;   flex-direction: row; overflow-x: auto; }
+}
+
+.vs-tab-content {
+  transition: opacity 0.15s var(--ease-out);
+}
+.vs-tab-content.vs-tab-enter {
+  opacity: 0;
 }
