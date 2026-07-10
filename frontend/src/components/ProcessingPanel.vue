@@ -2,8 +2,8 @@
 import { ref, computed, nextTick, onMounted } from "vue";
 import { createAnalyzePayload, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
 import { notify, copyToClipboard } from "../lib/ui.js";
-import { debugWarn } from "../lib/debug.js";
 import { formatDuration } from "../lib/content.js";
+import { abortableSleep, createRunTracker, readSSEStream } from "../lib/stream.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
@@ -37,8 +37,7 @@ const logLines = ref([]); // { cls, text }
 const logBoxRef = ref(null);
 const hasLastAction = ref(false);
 
-let abortController = null;
-let runId = 0;
+const tracker = createRunTracker();
 let startTime = 0;
 let intervalHandle = null;
 let lastAction = null;
@@ -60,24 +59,6 @@ function readActiveJob() {
   } catch {
     return null;
   }
-}
-
-function abortableSleep(signal, ms) {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(Object.assign(new Error("解析已被用户取消"), { name: "AbortError" }));
-      return;
-    }
-    const handle = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    function onAbort() {
-      clearTimeout(handle);
-      reject(Object.assign(new Error("解析已被用户取消"), { name: "AbortError" }));
-    }
-    signal.addEventListener("abort", onAbort);
-  });
 }
 
 const stepStates = computed(() =>
@@ -103,17 +84,6 @@ function addLog(cls, text) {
     const el = logBoxRef.value;
     if (el) el.scrollTop = el.scrollHeight;
   });
-}
-
-function beginRequest() {
-  if (abortController) abortController.abort();
-  abortController = new AbortController();
-  runId += 1;
-  return { runId, signal: abortController.signal };
-}
-
-function isActiveRun(id) {
-  return id === runId;
 }
 
 function resetUi() {
@@ -142,7 +112,7 @@ function resetUi() {
 
 function finish(newPhase, message) {
   clearInterval(intervalHandle);
-  abortController = null;
+  tracker.cancel();
   phase.value = newPhase;
   footerMsg.value = message;
   statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
@@ -158,7 +128,7 @@ async function readStream(res, activeRunId) {
 
   try {
     while (true) {
-      if (!isActiveRun(activeRunId)) {
+      if (!tracker.isActive(activeRunId)) {
         const err = new Error("请求已被新的解析替换");
         err.name = "AbortError";
         throw err;
@@ -178,7 +148,7 @@ async function readStream(res, activeRunId) {
         try {
           data = JSON.parse(trimmed.slice(6));
         } catch (_) {
-          debugWarn("[Stream] Failed to parse JSON line:", trimmed);
+          console.warn("[Stream] Failed to parse JSON line:", trimmed);
           continue;
         }
 
@@ -213,7 +183,7 @@ async function readStream(res, activeRunId) {
 }
 
 async function runPipeline(commandLabel, requestFn, successNote) {
-  const req = beginRequest();
+  const req = tracker.begin();
   resetUi();
   addLog("pl", commandLabel);
 
@@ -222,7 +192,7 @@ async function runPipeline(commandLabel, requestFn, successNote) {
     const res = await requestFn(req.signal);
 
     const data = await readStream(res, req.runId);
-    if (!isActiveRun(req.runId)) return;
+    if (!tracker.isActive(req.runId)) return;
     if (!data) throw new Error("未收到有效解析结果");
 
     finalDuration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -236,7 +206,7 @@ async function runPipeline(commandLabel, requestFn, successNote) {
     percentText.value = "100%";
     finish("done", "解析完成，可以查看结果。");
   } catch (e) {
-    if (!isActiveRun(req.runId)) return;
+    if (!tracker.isActive(req.runId)) return;
     const aborted = e.name === "AbortError";
     addLog("err", `Error: ${e.message}`);
     notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
@@ -264,7 +234,7 @@ async function runJobPipeline(url, resumeJobId = null) {
     }
   }
 
-  const req = beginRequest();
+  const req = tracker.begin();
   resetUi();
   addLog("pl", resumeJobId ? `$ vidsight resume ${url}` : `$ vidsight parse ${url}`);
   if (resumeJobId) addLog("ar", "→ 恢复之前未完成的解析任务...");
@@ -278,7 +248,7 @@ async function runJobPipeline(url, resumeJobId = null) {
     if (!jobId) {
       addLog("ar", "→ submitting analysis job...");
       const submitted = await submitAgentAnalysis(createAnalyzePayload(url));
-      if (!isActiveRun(req.runId)) return;
+      if (!tracker.isActive(req.runId)) return;
       jobId = submitted.job_id;
     }
     persistActiveJob(jobId, url);
@@ -291,7 +261,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         err.name = "AbortError";
         throw err;
       }
-      if (!isActiveRun(req.runId)) return;
+      if (!tracker.isActive(req.runId)) return;
 
       let status;
       try {
@@ -299,7 +269,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         consecutiveFailures = 0;
       } catch (err) {
         if (err.name === "AbortError") throw err;
-        if (!isActiveRun(req.runId)) return;
+        if (!tracker.isActive(req.runId)) return;
         consecutiveFailures++;
         if (consecutiveFailures >= 3) throw err;
         addLog("err", `→ 网络错误 (${consecutiveFailures}/3): ${err.message}，正在重试...`);
@@ -307,7 +277,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         continue;
       }
 
-      if (!isActiveRun(req.runId)) return;
+      if (!tracker.isActive(req.runId)) return;
 
       if (typeof status.step === "number" && status.step !== lastSeenStep) {
         lastSeenStep = status.step;
@@ -334,7 +304,7 @@ async function runJobPipeline(url, resumeJobId = null) {
 
       if (status.status === "done") {
         const detail = await getAnalysisDetail(status.record_id);
-        if (!isActiveRun(req.runId)) return;
+        if (!tracker.isActive(req.runId)) return;
         clearActiveJob();
         finalDuration = String(status.elapsed_seconds ?? ((Date.now() - startTime) / 1000).toFixed(1));
         finalData = detail;
@@ -355,7 +325,7 @@ async function runJobPipeline(url, resumeJobId = null) {
       await abortableSleep(req.signal, 1500);
     }
   } catch (e) {
-    if (!isActiveRun(req.runId)) return;
+    if (!tracker.isActive(req.runId)) return;
     const aborted = e.name === "AbortError";
     if (!aborted) clearActiveJob();
     addLog("err", `Error: ${e.message}`);
@@ -387,10 +357,10 @@ function handleFileUpload(file) {
 }
 
 function onCancelClick() {
-  if (abortController || phase.value === "running") {
+  if (tracker.hasActive() || phase.value === "running") {
     addLog("ar", "→ cancelling analysis...");
     clearActiveJob();
-    if (abortController) abortController.abort();
+    tracker.cancel();
   } else {
     store.onProcessingExit();
   }
