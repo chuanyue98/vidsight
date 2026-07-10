@@ -232,4 +232,11 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.text()).toContain("5.1s");
     expect(wrapper.text()).toContain("总结完成");
   });
+
+  it("renders the sync badge with a state class instead of an inline style object", () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData({ video: { ...VIDEO_BASE, sync_status: "success", sync_platforms: "notion" } }) });
+    const badge = wrapper.find("#wb-sync-status-badge");
+    expect(badge.classes()).toContain("success");
+    expect(badge.attributes("style")).toBeUndefined();
+  });
 });

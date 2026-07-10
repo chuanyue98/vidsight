@@ -44,6 +44,57 @@
 .vs-url-lg input::placeholder { color: var(--fg-subtle); }
 .vs-btn.lg { padding: 10px 18px; font-size: 13.5px; border-radius: 9px; gap: 7px; }
 
+/* playlist UI */
+.vs-playlist {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-3);
+  padding: 12px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.vs-playlist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.vs-playlist-items { display: flex; flex-direction: column; gap: 2px; }
+.vs-playlist-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-2);
+  cursor: pointer;
+  user-select: none;
+}
+.vs-playlist-item:hover {
+  background: var(--bg-hover);
+}
+.vs-playlist-item.selected {
+  background: var(--accent-tint);
+}
+.vs-playlist-item input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.vs-playlist-title {
+  flex: 1;
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vs-playlist-duration {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
 /* source chip row */
 .vs-srcrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
 .vs-srcchip {
@@ -58,6 +109,19 @@
 }
 .vs-srcchip:hover { border-color: var(--line-strong); background: var(--bg-hover); }
 .vs-srcchip.on { border-color: var(--accent-line); background: var(--accent-tint); color: var(--fg); }
+.vs-mode-btn {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 4px 10px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--line);
+  background: var(--ink-2);
+  color: var(--fg-3);
+  font-size: 11px; font-weight: 500;
+  cursor: pointer;
+  transition: all 120ms var(--ease-out);
+}
+.vs-mode-btn:hover { border-color: var(--line-strong); background: var(--bg-hover); }
+.vs-mode-btn.on { border-color: var(--accent-line); background: var(--accent-tint); color: var(--fg); }
 
 /* upload dropzone */
 .vs-drop {
@@ -376,6 +440,12 @@
   border-radius: 999px;
   transition: width 500ms var(--ease-out);
 }
+
+.vs-asr-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.vs-asr-label { font-size: 11px; color: var(--fg-subtle); white-space: nowrap; }
+.vs-asr-track { flex: 1; height: 4px; background: var(--bg-hover); border-radius: 2px; overflow: hidden; }
+.vs-asr-fill { height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.3s var(--ease-out); }
+.vs-asr-pct { font-family: var(--font-mono); font-size: 11px; color: var(--fg-muted); min-width: 32px; text-align: right; }
 
 @keyframes vs-spin { to { transform: rotate(360deg); } }
 .vs-spin {

@@ -1,9 +1,9 @@
 <script setup>
 import { ref, computed, nextTick, onMounted } from "vue";
-import { createAnalyzePayload, uploadLocalAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../lib/api.js";
+import { createAnalyzePayload, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis, getAnalysisConfig } from "../lib/api.js";
 import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
 import { formatDuration } from "../lib/content.js";
-import { abortableSleep, createRunTracker, readSSEStream } from "../lib/stream.js";
+import { abortableSleep, createRunTracker } from "../lib/stream.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
@@ -27,6 +27,8 @@ const durationLabel = ref("--:--");
 const platformLabel = ref("...");
 const sourceLabel = ref("...");
 const titleText = ref("...");
+const asrProgress = ref(0);
+const asrActive = ref(false);
 const progressWidth = ref("0%");
 const stepsDoneText = ref("0");
 const percentText = ref("0%");
@@ -108,6 +110,8 @@ function resetUi() {
   activeStepIdx.value = 0;
   doneStepCount.value = 0;
   progressWidth.value = "5%";
+  asrProgress.value = 0;
+  asrActive.value = false;
 
   startTime = Date.now();
   if (intervalHandle) clearInterval(intervalHandle);
@@ -123,104 +127,6 @@ function finish(newPhase, message) {
   footerMsg.value = message;
   statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
   statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
-}
-
-async function readStream(res, activeRunId) {
-  if (!res.body) throw new Error("未收到有效的响应流");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let result = null;
-  let buffer = "";
-
-  try {
-    while (true) {
-      if (!tracker.isActive(activeRunId)) {
-        const err = new Error("请求已被新的解析替换");
-        err.name = "AbortError";
-        throw err;
-      }
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith("data: ")) continue;
-
-        let data;
-        try {
-          data = JSON.parse(trimmed.slice(6));
-        } catch (_) {
-          console.warn("[Stream] Failed to parse JSON line:", trimmed);
-          continue;
-        }
-
-        if (data.error) throw new Error(data.error);
-        if (data.msg) addLog("ar", `→ ${data.msg}`);
-
-        if (typeof data.step === "number") {
-          activeStepIdx.value = data.step;
-          doneStepCount.value = data.step;
-          progressWidth.value = `${(data.step + 1) * 20}%`;
-          stepsDoneText.value = String(Math.min(data.step + 1, STEPS.length));
-          percentText.value = `${Math.min((data.step + 1) * 20, 95)}%`;
-          footerMsg.value = STEPS[data.step]?.detail || "正在处理解析结果。";
-          statusTitle.value = STEPS[data.step]?.label || "解析中";
-          statusTag.value = `STEP ${Math.min(data.step + 1, STEPS.length)}/${STEPS.length}`;
-        }
-
-        if (data.video) {
-          titleText.value = data.video.title;
-          platformLabel.value = data.video.platform || "VIDEO";
-          sourceLabel.value = data.video.owner || data.video.source || data.video.id || "";
-          durationLabel.value = formatDuration(data.video.duration);
-        }
-
-        if (data.done) result = data.payload;
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return result;
-}
-
-async function runPipeline(commandLabel, requestFn, successNote) {
-  const req = tracker.begin();
-  resetUi();
-  addLog("pl", commandLabel);
-
-  try {
-    addLog("ar", "→ opening analysis stream...");
-    const res = await requestFn(req.signal);
-
-    const data = await readStream(res, req.runId);
-    if (!tracker.isActive(req.runId)) return;
-    if (!data) throw new Error("未收到有效解析结果");
-
-    finalDuration = ((Date.now() - startTime) / 1000).toFixed(1);
-    finalData = data;
-    clearInterval(intervalHandle);
-
-    addLog("ok", `✓ ${successNote} complete in ${finalDuration}s`);
-    activeStepIdx.value = -1;
-    doneStepCount.value = STEPS.length;
-    progressWidth.value = "100%";
-    percentText.value = "100%";
-    finish("done", "解析完成，可以查看结果。");
-  } catch (e) {
-    if (!tracker.isActive(req.runId)) return;
-    const aborted = e.name === "AbortError";
-    addLog("err", `Error: ${e.message}`);
-    notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
-    finish(
-      aborted ? "cancelled" : "error",
-      aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。",
-    );
-  }
 }
 
 async function runJobPipeline(url, resumeJobId = null) {
@@ -343,6 +249,32 @@ async function runJobPipeline(url, resumeJobId = null) {
   }
 }
 
+const parseQueue = ref([]);
+const currentQueueItem = ref(null);
+const batchRunning = ref(false);
+
+async function runBatchParse() {
+  batchRunning.value = true;
+  while (parseQueue.value.length > 0) {
+    const url = parseQueue.value.shift();
+    currentQueueItem.value = url;
+    await runJobPipeline(url);
+    if (!tracker.isActive(tracker.currentRunId)) break;
+  }
+  currentQueueItem.value = null;
+  batchRunning.value = false;
+}
+
+function startBatchParse(urls) {
+  if (!urls || !urls.length) return;
+  lastAction = () => startBatchParse(urls);
+  hasLastAction.value = true;
+  parseQueue.value.push(...urls);
+  if (!batchRunning.value) {
+    runBatchParse();
+  }
+}
+
 function startParse(url) {
   if (!url) return notify("请输入 URL", "warning");
   lastAction = () => startParse(url);
@@ -350,16 +282,115 @@ function startParse(url) {
   runJobPipeline(url);
 }
 
-function handleFileUpload(file) {
+async function handleFileUpload(file) {
   if (!file) return;
   lastAction = () => handleFileUpload(file);
   hasLastAction.value = true;
-  clearActiveJob(); // uploading a file supersedes any resumable URL-parse job
-  runPipeline(
-    `$ vidsight upload ${file.name}`,
-    (signal) => uploadLocalAnalysis(file, signal),
-    "upload analysis",
-  );
+  clearActiveJob();
+  const req = tracker.begin();
+  resetUi();
+  addLog("pl", `$ vidsight upload ${file.name}`);
+  addLog("ar", "→ uploading analysis job...");
+
+  const formData = new FormData();
+  formData.append("file", file);
+  const config = getAnalysisConfig();
+  for (const [key, value] of Object.entries(config)) {
+    if (value === null || value === undefined) continue;
+    formData.append(key, String(value));
+  }
+
+  let lastSeenStep = -1;
+  let lastSeenMessage = "";
+  let videoSet = false;
+
+  try {
+    const submitted = await submitLocalAnalysis(formData, req.signal);
+    if (!tracker.isActive(req.runId)) return;
+    persistActiveJob(submitted.job_id, file.name);
+
+    let consecutiveFailures = 0;
+
+    while (true) {
+      if (req.signal.aborted) {
+        const err = new Error("上传已被用户取消");
+        err.name = "AbortError";
+        throw err;
+      }
+      if (!tracker.isActive(req.runId)) return;
+
+      let status;
+      try {
+        status = await getAgentJobStatus(submitted.job_id, req.signal);
+        consecutiveFailures = 0;
+      } catch (err) {
+        if (err.name === "AbortError") throw err;
+        if (!tracker.isActive(req.runId)) return;
+        consecutiveFailures++;
+        if (consecutiveFailures >= 3) throw err;
+        addLog("err", `→ 网络错误 (${consecutiveFailures}/3): ${err.message}，正在重试...`);
+        await abortableSleep(req.signal, 2000);
+        continue;
+      }
+
+      if (!tracker.isActive(req.runId)) return;
+
+      if (typeof status.step === "number" && status.step !== lastSeenStep) {
+        lastSeenStep = status.step;
+        activeStepIdx.value = status.step;
+        doneStepCount.value = status.step;
+        progressWidth.value = `${(status.step + 1) * 20}%`;
+        stepsDoneText.value = String(Math.min(status.step + 1, STEPS.length));
+        percentText.value = `${Math.min((status.step + 1) * 20, 95)}%`;
+        footerMsg.value = STEPS[status.step]?.detail || "正在处理上传文件。";
+        statusTitle.value = STEPS[status.step]?.label || "解析中";
+        statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
+      }
+      if (status.message && status.message !== lastSeenMessage) {
+        lastSeenMessage = status.message;
+        addLog("ar", `→ ${status.message}`);
+      }
+      if (status.video && !videoSet) {
+        titleText.value = status.video.title;
+        platformLabel.value = status.video.platform || "VIDEO";
+        sourceLabel.value = status.video.owner || status.video.source || status.video.id || "";
+        durationLabel.value = formatDuration(status.video.duration);
+        videoSet = true;
+      }
+
+      if (status.status === "done") {
+        const detail = await getAnalysisDetail(status.record_id);
+        if (!tracker.isActive(req.runId)) return;
+        clearActiveJob();
+        finalDuration = String(status.elapsed_seconds ?? ((Date.now() - startTime) / 1000).toFixed(1));
+        finalData = detail;
+        clearInterval(intervalHandle);
+        addLog("ok", `✓ upload analysis complete in ${finalDuration}s`);
+        activeStepIdx.value = -1;
+        doneStepCount.value = STEPS.length;
+        progressWidth.value = "100%";
+        percentText.value = "100%";
+        finish("done", "解析完成，可以查看结果。");
+        return;
+      }
+      if (status.status === "error") {
+        clearActiveJob();
+        throw new Error(status.error || "上传解析失败");
+      }
+
+      await abortableSleep(req.signal, 1500);
+    }
+  } catch (e) {
+    if (!tracker.isActive(req.runId)) return;
+    const aborted = e.name === "AbortError";
+    if (!aborted) clearActiveJob();
+    addLog("err", `Error: ${e.message}`);
+    notify(aborted ? "已取消上传" : "上传解析失败: " + e.message, aborted ? "warning" : "error");
+    finish(
+      aborted ? "cancelled" : "error",
+      aborted ? "上传已取消，可返回首页或重试。" : "上传解析失败，日志已保留，可复制排查或重试。",
+    );
+  }
 }
 
 async function onCancelClick() {
@@ -410,7 +441,7 @@ onMounted(() => {
   }
 });
 
-defineExpose({ startParse, handleFileUpload });
+defineExpose({ startParse, handleFileUpload, startBatchParse });
 </script>
 
 <template>
@@ -475,6 +506,23 @@ defineExpose({ startParse, handleFileUpload });
   </div>
 
   <div>
+    <div
+      v-if="asrActive"
+      class="vs-asr-bar"
+    >
+      <div class="vs-asr-label">
+        ASR 转写中...
+      </div>
+      <div class="vs-asr-track">
+        <div
+          class="vs-asr-fill"
+          :style="{ width: (asrProgress * 100) + '%' }"
+        />
+      </div>
+      <div class="vs-asr-pct">
+        {{ Math.round(asrProgress * 100) }}%
+      </div>
+    </div>
     <div class="vs-progress">
       <div
         id="proc-progress-bar"

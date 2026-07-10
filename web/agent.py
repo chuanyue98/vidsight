@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import secrets
+import tempfile
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
 
 from web.analysis import AnalysisService
-from web.schemas import AnalyzeRequest
+from web.schemas import AnalyzeRequest, DEFAULT_API_BASE, DEFAULT_ASR_LANGUAGE, DEFAULT_ASR_MODEL, DEFAULT_MODEL
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,7 @@ class JobManager:
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._active_tasks: Dict[str, asyncio.Task[None]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._local_file_bytes: Dict[str, bytes] = {}
         try:
             max_jobs = int(os.environ.get("VIDSIGHT_AGENT_MAX_JOBS", "2"))
             if max_jobs <= 0:
@@ -65,9 +69,13 @@ class JobManager:
                 if completed_at and now - completed_at > 3600:
                     to_delete.append(job_id)
         for job_id in to_delete:
+            self.cleanup_local_file(job_id)
             del self._jobs[job_id]
 
-    def submit_job(self, config: AnalyzeRequest) -> str:
+    def cleanup_local_file(self, job_id: str) -> None:
+        self._local_file_bytes.pop(job_id, None)
+
+    def submit_job(self, config: AnalyzeRequest, local_file_bytes: bytes | None = None) -> str:
         self.clean_old_jobs()
         job_id = str(uuid.uuid4())
         self._jobs[job_id] = {
@@ -80,7 +88,9 @@ class JobManager:
             "created_at": time.time(),
             "completed_at": None,
         }
-        task = asyncio.create_task(self._run_job(job_id, config))
+        if local_file_bytes is not None:
+            self._local_file_bytes[job_id] = local_file_bytes
+        task = asyncio.create_task(self._run_job(job_id, config, local_file_bytes))
         self._active_tasks[job_id] = task
         task.add_done_callback(lambda t: _handle_active_task_done(t, self._active_tasks, job_id))
         return job_id
@@ -89,7 +99,7 @@ class JobManager:
         self.clean_old_jobs()
         return self._jobs.get(job_id)
 
-    async def _run_job(self, job_id: str, config: AnalyzeRequest) -> None:
+    async def _run_job(self, job_id: str, config: AnalyzeRequest, local_file_bytes: bytes | None = None) -> None:
         async with self._semaphore:
             if job_id not in self._jobs:
                 return
@@ -98,36 +108,70 @@ class JobManager:
 
             from starlette.background import BackgroundTasks
             bg_tasks = BackgroundTasks()
+            service = build_analysis_service()
 
             try:
-                async def run_analysis() -> None:
-                    service = build_analysis_service()
-                    async for event in service.analyze_url(config, bg_tasks):
-                        if job_id not in self._jobs:
-                            return
-                        if "msg" in event:
-                            self._jobs[job_id]["message"] = event["msg"]
-                        if "step" in event:
-                            self._jobs[job_id]["step"] = event["step"]
-                        if "video" in event:
-                            self._jobs[job_id]["video"] = event["video"]
+                if local_file_bytes is not None:
+                    with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                        tmp.write(local_file_bytes)
+                        temp_file_path = Path(tmp.name)
 
-                        if event.get("done") and "payload" in event:
-                            payload = event["payload"]
-                            record_id = payload["video"]["id"]
-                            self._jobs[job_id]["status"] = "done"
-                            self._jobs[job_id]["record_id"] = record_id
-                            self._jobs[job_id]["completed_at"] = time.time()
-                        elif "error" in event:
-                            self._jobs[job_id]["status"] = "error"
-                            self._jobs[job_id]["error"] = event["error"]
-                            self._jobs[job_id]["completed_at"] = time.time()
+                    async def run_local_analysis() -> None:
+                        async for event in service.analyze_local_file(
+                            file_path=temp_file_path,
+                            filename=config.url,
+                            config=config,
+                            digest=hashlib.sha256(local_file_bytes),
+                            background_tasks=bg_tasks,
+                        ):
+                            if job_id not in self._jobs:
+                                return
+                            if "msg" in event:
+                                self._jobs[job_id]["message"] = event["msg"]
+                            if "step" in event:
+                                self._jobs[job_id]["step"] = event["step"]
+                            if "video" in event:
+                                self._jobs[job_id]["video"] = event["video"]
+                            if event.get("done") and "payload" in event:
+                                payload = event["payload"]
+                                record_id = payload["video"]["id"]
+                                self._jobs[job_id]["status"] = "done"
+                                self._jobs[job_id]["record_id"] = record_id
+                                self._jobs[job_id]["completed_at"] = time.time()
+                            elif "error" in event:
+                                self._jobs[job_id]["status"] = "error"
+                                self._jobs[job_id]["error"] = event["error"]
+                                self._jobs[job_id]["completed_at"] = time.time()
 
-                # Timeout after 30 minutes (1800 seconds)
-                await asyncio.wait_for(run_analysis(), timeout=1800.0)
+                    await asyncio.wait_for(run_local_analysis(), timeout=1800.0)
+                    if temp_file_path.exists():
+                        temp_file_path.unlink()
+                else:
+                    async def run_analysis() -> None:
+                        async for event in service.analyze_url(config, bg_tasks):
+                            if job_id not in self._jobs:
+                                return
+                            if "msg" in event:
+                                self._jobs[job_id]["message"] = event["msg"]
+                            if "step" in event:
+                                self._jobs[job_id]["step"] = event["step"]
+                            if "video" in event:
+                                self._jobs[job_id]["video"] = event["video"]
+
+                            if event.get("done") and "payload" in event:
+                                payload = event["payload"]
+                                record_id = payload["video"]["id"]
+                                self._jobs[job_id]["status"] = "done"
+                                self._jobs[job_id]["record_id"] = record_id
+                                self._jobs[job_id]["completed_at"] = time.time()
+                            elif "error" in event:
+                                self._jobs[job_id]["status"] = "error"
+                                self._jobs[job_id]["error"] = event["error"]
+                                self._jobs[job_id]["completed_at"] = time.time()
+
+                    await asyncio.wait_for(run_analysis(), timeout=1800.0)
 
                 if job_id in self._jobs and self._jobs[job_id]["status"] == "running":
-                    # Fallback if generator finished but done/error wasn't caught
                     self._jobs[job_id]["status"] = "done"
                     self._jobs[job_id]["completed_at"] = time.time()
 
@@ -144,11 +188,11 @@ class JobManager:
                     self._jobs[job_id]["error"] = f"系统错误: {e}"
                     self._jobs[job_id]["completed_at"] = time.time()
             finally:
-                # Run scheduled background tasks
                 for task in bg_tasks.tasks:
                     t = asyncio.create_task(task())
                     self._background_tasks.add(t)
                     t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
+                self.cleanup_local_file(job_id)
 
 job_manager = JobManager()
 
@@ -179,6 +223,62 @@ async def analyze_url_endpoint(
     _ = Depends(verify_agent_token)
 ):
     job_id = job_manager.submit_job(request)
+    return {"job_id": job_id}
+
+
+@router.post(
+    "/analyze/local",
+    status_code=202,
+    summary="提交本地文件分析任务",
+    description="上传一个本地音视频文件进行后台转写与总结分析。任务完成后，可使用返回的 record_id 获取最终结果。"
+)
+async def analyze_local_file_endpoint(
+    file: UploadFile = File(...),
+    use_llm: bool = Form(True),
+    api_base: str = Form(DEFAULT_API_BASE),
+    api_key: str = Form(""),
+    model: str = Form(DEFAULT_MODEL),
+    temperature: float = Form(0.2),
+    custom_prompt: str = Form(""),
+    key_point_count: int = Form(0),
+    show_emoji: bool = Form(False),
+    asr_model: str = Form(DEFAULT_ASR_MODEL),
+    asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
+    notion_api_key: str = Form(""),
+    notion_parent_id: str = Form(""),
+    obsidian_vault_path: str = Form(""),
+    feishu_app_id: str = Form(""),
+    feishu_app_secret: str = Form(""),
+    feishu_folder_token: str = Form(""),
+    sync_on_complete: bool = Form(False),
+    _ = Depends(verify_agent_token),
+):
+    file_bytes = await file.read()
+    await file.close()
+
+    filename = file.filename or "local_file"
+    config = AnalyzeRequest(
+        url=filename,
+        use_llm=use_llm,
+        api_base=api_base,
+        api_key=api_key,
+        model=model,
+        temperature=temperature,
+        custom_prompt=custom_prompt,
+        key_point_count=key_point_count,
+        show_emoji=show_emoji,
+        asr_model=asr_model,
+        asr_language=asr_language,
+        notion_api_key=notion_api_key,
+        notion_parent_id=notion_parent_id,
+        obsidian_vault_path=obsidian_vault_path,
+        feishu_app_id=feishu_app_id,
+        feishu_app_secret=feishu_app_secret,
+        feishu_folder_token=feishu_folder_token,
+        sync_on_complete=sync_on_complete,
+    )
+
+    job_id = job_manager.submit_job(config, local_file_bytes=file_bytes)
     return {"job_id": job_id}
 
 @router.get(

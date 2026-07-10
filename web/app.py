@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
-import os
 
 logger = logging.getLogger(__name__)
+import os
 import re
 import tempfile
 import urllib.parse
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -21,10 +23,11 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile, Form
+from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile, Form, Query
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
 
 from platforms.base import ContentInfo
 from core import (
@@ -520,9 +523,95 @@ async def export_vtt(id: str):
 async def export_text(id: str):
     data = await run_in_threadpool(load_analysis_detail, id)
     if not data or not data.get("transcript"):
-        raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u8bb0\u5f55")
+        raise HTTPException(status_code=404, detail="未找到记录")
     content = to_text(data)
     return _export_response(content, data["video"].get("title"), "txt", "text/plain")
+
+
+@app.post("/api/analyses/export/batch")
+async def export_batch(request: Request):
+    body = await request.json()
+    ids = body.get("ids", [])
+    fmt = body.get("format", "markdown")
+    if not ids:
+        raise HTTPException(status_code=400, detail="请选择要导出的记录")
+
+    valid_formats = {"markdown", "srt", "vtt", "text"}
+    if fmt not in valid_formats:
+        raise HTTPException(status_code=400, detail=f"不支持的格式: {fmt}")
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for record_id in ids:
+            try:
+                data = await run_in_threadpool(load_analysis_detail, record_id)
+            except AnalysisNotFound:
+                continue
+            if not data:
+                continue
+
+            if fmt == "markdown":
+                content = to_markdown(data)
+                ext = "md"
+            elif fmt == "srt":
+                content = to_srt(data["transcript"].get("lines") or [])
+                ext = "srt"
+            elif fmt == "vtt":
+                content = to_vtt(data["transcript"].get("lines") or [])
+                ext = "vtt"
+            else:
+                content = to_text(data)
+                ext = "txt"
+
+            video = data.get("video") or {}
+            title = video.get("title") or f"record_{record_id}"
+            safe_title = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]", "_", title)[:30]
+            filename = f"{safe_title}.{ext}"
+            zf.writestr(filename, content)
+
+            archive = data.get("archive") or {}
+            files = archive.get("files") or []
+            for f in files:
+                if f.get("type") == "video":
+                    zf.writestr(
+                        f"{safe_title}_archive/{f['path'].split('/')[-1]}",
+                        "(archived)",
+                    )
+
+    buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename*=UTF-8''vidsight_batch_export.zip"},
+    )
+
+
+@app.post("/api/playlist/resolve")
+async def resolve_playlist(request: Request):
+    body = await request.json()
+    url = (body or {}).get("url", "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="请提供播放列表链接")
+
+    from platforms.resolver import resolve_content
+    from platforms.extractors.ytdlp import extract_playlist
+
+    try:
+        items = extract_playlist(url)
+        if items:
+            return {"items": items, "platform": items[0].get("platform")}
+    except VideoSummaryError:
+        pass
+
+    content = resolve_content(url)
+    item = {
+        "title": content.info.title,
+        "url": content.source_url,
+        "duration": content.info.duration,
+        "thumbnail": content.info.pic,
+        "platform": content.platform,
+    }
+    return {"items": [item], "platform": content.platform}
 
 
 app.include_router(agent_router)

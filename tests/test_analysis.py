@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -96,7 +97,8 @@ class TestCleanupAsrTempParent:
 
 
 class TestAnalyzeUrl:
-    def _make_content(self, info=None, lines=None, **kw) -> ContentItem:
+    @staticmethod
+    def _make_content(info=None, lines=None, **kw) -> ContentItem:
         kwargs = dict(
             info=info or ContentInfo(title="T", owner="O", description="D"),
             transcript=lines or [],
@@ -141,7 +143,7 @@ class TestAnalyzeUrl:
     async def test_empty_transcript_after_asr(self, service, deps, config):
         content = self._make_content(requires_asr=True)
         deps.resolve_content.return_value = content
-        service._transcribe_remote_content = AsyncMock(return_value=([], None))
+        service._run_remote_asr = MagicMock(return_value=([], None))
 
         events = [e async for e in service.analyze_url(config, MagicMock())]
         assert "error" in events[-1]
@@ -457,3 +459,107 @@ class TestCoverTask:
         ):
             service.cover_task("https://example.com/cover.jpg", "https://example.com", "e1", "e1")
         mock_log.assert_called_once_with("Background cover archiving failed")
+
+
+class TestAnalyzeUrlAsrProgress:
+    async def test_yields_asr_progress_events(self, service, deps, config):
+        content = TestAnalyzeUrl._make_content(requires_asr=True)
+        deps.resolve_content.return_value = content
+
+        def fake_run_remote_asr(content, entry_id, config, progress_callback):
+            for pct in [0.1, 0.3, 0.5, 0.7, 0.9]:
+                progress_callback(pct * 10, 10.0)
+                time.sleep(0.3)
+            return [SubtitleLine(text="hello", start=0, end=100)], None
+
+        with (
+            patch.object(service, "_run_remote_asr", side_effect=fake_run_remote_asr),
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+        ):
+            events = [e async for e in service.analyze_url(config, MagicMock())]
+
+        progress_events = [e for e in events if "asr_progress" in e]
+        assert len(progress_events) >= 2
+        values = [e["asr_progress"] for e in progress_events]
+        assert values == sorted(values)
+        assert events[-1]["done"] is True
+
+    async def test_progress_monotonically_increases(self, service, deps, config):
+        content = TestAnalyzeUrl._make_content(requires_asr=True)
+        deps.resolve_content.return_value = content
+
+        def fake_run_remote_asr(content, entry_id, config, progress_callback):
+            for pct in [0.2, 0.4, 0.6, 0.8]:
+                progress_callback(pct * 10, 10.0)
+                time.sleep(0.3)
+            return [SubtitleLine(text="hello", start=0, end=100)], None
+
+        with (
+            patch.object(service, "_run_remote_asr", side_effect=fake_run_remote_asr),
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+        ):
+            events = [e async for e in service.analyze_url(config, MagicMock())]
+
+        progress_events = [e for e in events if "asr_progress" in e]
+        values = [e["asr_progress"] for e in progress_events]
+        for i in range(1, len(values)):
+            assert values[i] >= values[i - 1]
+
+
+class TestAnalyzeLocalFileAsrProgress:
+    async def test_yields_asr_progress_events(self, service, deps, config):
+        digest = MagicMock()
+        digest.hexdigest.return_value = "aabbccddee11223344556677"
+        file_path = Path("/tmp/test.mp4")
+
+        def fake_run_local_asr(file_path, config, progress_callback):
+            for pct in [0.1, 0.3, 0.5, 0.7, 0.9]:
+                progress_callback(pct * 10, 10.0)
+                time.sleep(0.3)
+            return [SubtitleLine(text="hello", start=0, end=50)]
+
+        with (
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+            patch.object(service, "_run_local_asr", side_effect=fake_run_local_asr),
+        ):
+            events = [e async for e in service.analyze_local_file(
+                file_path=file_path,
+                filename="test.mp4",
+                config=config,
+                digest=digest,
+                background_tasks=MagicMock(),
+            )]
+
+        progress_events = [e for e in events if "asr_progress" in e]
+        assert len(progress_events) >= 2
+        values = [e["asr_progress"] for e in progress_events]
+        assert values == sorted(values)
+        assert events[-1]["done"] is True
+
+    async def test_progress_monotonically_increases(self, service, deps, config):
+        digest = MagicMock()
+        digest.hexdigest.return_value = "aabbccddee11223344556677"
+        file_path = Path("/tmp/test.mp4")
+
+        def fake_run_local_asr(file_path, config, progress_callback):
+            for pct in [0.2, 0.4, 0.6, 0.8]:
+                progress_callback(pct * 10, 10.0)
+                time.sleep(0.3)
+            return [SubtitleLine(text="hello", start=0, end=50)]
+
+        with (
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+            patch.object(service, "_run_local_asr", side_effect=fake_run_local_asr),
+        ):
+            events = [e async for e in service.analyze_local_file(
+                file_path=file_path,
+                filename="test.mp4",
+                config=config,
+                digest=digest,
+                background_tasks=MagicMock(),
+            )]
+
+        progress_events = [e for e in events if "asr_progress" in e]
+        values = [e["asr_progress"] for e in progress_events]
+        for i in range(1, len(values)):
+            assert values[i] >= values[i - 1]

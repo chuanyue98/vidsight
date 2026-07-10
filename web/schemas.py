@@ -122,3 +122,11 @@ class ModelListRequest(BaseModel):
 class DeleteRequest(BaseModel):
     ids: list[str]
 
+
+class PlaylistItem(BaseModel):
+    title: str
+    url: str
+    duration: int | None = None
+    thumbnail: str | None = None
+    platform: str | None = None
+

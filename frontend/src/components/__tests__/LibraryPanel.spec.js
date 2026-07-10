@@ -10,13 +10,14 @@ vi.mock("../../lib/api.js", () => ({
   listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
   deleteAnalyses: vi.fn(() => Promise.resolve({})),
   clearAllAnalyses: vi.fn(() => Promise.resolve({})),
+  exportBatch: vi.fn(() => Promise.resolve(new Blob())),
 }));
 vi.mock("../../lib/ui.js", () => ({
   notify: vi.fn(),
   confirmDialog: vi.fn(() => Promise.resolve(true)),
 }));
 
-import { listAnalyses, deleteAnalyses, clearAllAnalyses } from "../../lib/api.js";
+import { listAnalyses, deleteAnalyses, clearAllAnalyses, exportBatch } from "../../lib/api.js";
 import { confirmDialog, notify } from "../../lib/ui.js";
 
 const item = (id) => ({
@@ -234,5 +235,44 @@ describe("LibraryPanel", () => {
 
     expect(deleteAnalyses).toHaveBeenCalledWith(["a"]);
     expect(libChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows export button in batch mode with selected items", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b")]);
+    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+    await batchToggle.trigger("click");
+    await wrapper.findAll(".lib-card")[0].trigger("click");
+    expect(wrapper.text()).toContain("导出选中 (1)");
+    expect(wrapper.find("select").exists()).toBe(true);
+  });
+
+  it("calls exportBatch with selected ids and selected format", async () => {
+    const wrapper = await mountWithItems([item("a"), item("b")]);
+    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+    await batchToggle.trigger("click");
+    await wrapper.findAll(".lib-card")[0].trigger("click");
+    await wrapper.findAll(".lib-card")[1].trigger("click");
+
+    const select = wrapper.find("select");
+    await select.setValue("srt");
+    const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出选中"));
+    await exportBtn.trigger("click");
+    await flushPromises();
+
+    expect(exportBatch).toHaveBeenCalledWith(["a", "b"], "srt");
+    expect(notify).toHaveBeenCalledWith("已导出 2 条记录", "success");
+  });
+
+  it("notifies error when exportBatch fails", async () => {
+    exportBatch.mockRejectedValueOnce(new Error("network down"));
+    const wrapper = await mountWithItems([item("a")]);
+    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+    await batchToggle.trigger("click");
+    await wrapper.findAll(".lib-card")[0].trigger("click");
+    const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出选中"));
+    await exportBtn.trigger("click");
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("导出失败: network down", "error");
   });
 });
