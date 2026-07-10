@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from "vue";
+import { ref, onMounted } from "vue";
 import { rewriteSummary } from "../lib/api.js";
 import { notify } from "../lib/ui.js";
 
@@ -12,6 +12,26 @@ const emit = defineEmits(["close", "success"]);
 const style = ref("professional");
 const customPrompt = ref("");
 const submitting = ref(false);
+const previewContent = ref(null);
+const showPreview = ref(false);
+const originalSummary = ref("");
+const overlayRef = ref(null);
+
+onMounted(() => {
+  overlayRef.value?.focus();
+});
+
+function onApprove() {
+  showPreview.value = false;
+  notify("改写成功", "success");
+  emit("success");
+}
+
+function onCancel() {
+  showPreview.value = false;
+  previewContent.value = null;
+  originalSummary.value = "";
+}
 
 async function onSubmit() {
   if (!props.videoId) return;
@@ -19,8 +39,8 @@ async function onSubmit() {
   try {
     const res = await rewriteSummary(props.videoId, { style: style.value, custom_prompt: customPrompt.value });
     if (res.status === "ok") {
-      notify("改写成功", "success");
-      emit("success");
+      previewContent.value = res.summary;
+      showPreview.value = true;
     } else {
       notify("改写失败", "error");
     }
@@ -36,8 +56,11 @@ async function onSubmit() {
   <div
     v-if="open"
     id="rewrite-modal"
+    ref="overlayRef"
+    tabindex="-1"
     class="vs-screen"
-    style="position: absolute; inset: 0; background: rgba(0,0,0,0.8); z-index: 101; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);"
+    style="position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 101; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);"
+    @keydown.escape="emit('close')"
   >
     <div
       class="vs-card"
@@ -115,6 +138,35 @@ async function onSubmit() {
               style="border-top-color: currentColor; margin-right: 6px;"
             />
             开始改写
+          </button>
+        </div>
+      </div>
+      <div
+        v-if="showPreview"
+        style="border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;"
+      >
+        <label
+          class="vs-eyebrow"
+          style="display: block; margin-bottom: 6px;"
+        >预览</label>
+        <div style="background: var(--ink-1); border-radius: 8px; padding: 12px; font-size: 13px; line-height: 1.6; max-height: 240px; overflow-y: auto; white-space: pre-wrap; margin-bottom: 12px;">
+          {{ previewContent }}
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button
+            class="vs-btn"
+            style="flex: 1; justify-content: center;"
+            @click="onCancel"
+          >
+            取消
+          </button>
+          <button
+            id="btn-rewrite-approve"
+            class="vs-btn primary"
+            style="flex: 1; justify-content: center;"
+            @click="onApprove"
+          >
+            确认保存
           </button>
         </div>
       </div>

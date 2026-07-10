@@ -21,8 +21,8 @@ describe("RewriteModal", () => {
     expect(rewriteSummary).not.toHaveBeenCalled();
   });
 
-  it("submits style and custom prompt, notifies, and emits success on ok status", async () => {
-    rewriteSummary.mockResolvedValue({ status: "ok" });
+  it("submits style and custom prompt, shows preview, then approves and emits success", async () => {
+    rewriteSummary.mockResolvedValue({ status: "ok", summary: "改写的总结" });
     const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
     await wrapper.get("#rewrite_style").setValue("concise");
     await wrapper.get("#rewrite_custom_prompt").setValue("突出要点");
@@ -30,6 +30,11 @@ describe("RewriteModal", () => {
     await flushPromises();
 
     expect(rewriteSummary).toHaveBeenCalledWith("v1", { style: "concise", custom_prompt: "突出要点" });
+    expect(wrapper.text()).toContain("改写的总结");
+    expect(notify).not.toHaveBeenCalled();
+    expect(wrapper.emitted("success")).toBeUndefined();
+
+    await wrapper.get("#btn-rewrite-approve").trigger("click");
     expect(notify).toHaveBeenCalledWith("改写成功", "success");
     expect(wrapper.emitted("success")).toHaveLength(1);
   });
