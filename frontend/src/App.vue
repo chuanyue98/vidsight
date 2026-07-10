@@ -143,6 +143,10 @@ defineExpose({
   get proofreadingVideoId() { return workbenchPanelRef.value?.proofreadingVideoId ?? null; },
   startParse: (url) => processingPanelRef.value?.startParse(url),
   handleFileUpload: (file) => processingPanelRef.value?.handleFileUpload(file),
+  startBatchParse: (urls) => {
+    showScreen("processing");
+    processingPanelRef.value?.startBatchParse(urls);
+  },
   showScreen,
   viewDetail,
   get currentVideoId() { return store.currentVideoId; },
@@ -282,6 +286,7 @@ defineExpose({
           :active="store.activeScreen === 'home'"
           @parse="processingPanelRef?.startParse($event)"
           @upload="processingPanelRef?.handleFileUpload($event)"
+          @parse-batch="(urls) => { showScreen('processing'); processingPanelRef?.startBatchParse(urls); }"
           @open="viewDetail"
         />
       </section>
