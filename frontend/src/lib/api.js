@@ -329,6 +329,13 @@ export const submitAgentAnalysis = (payload) =>
     "提交解析任务失败",
   );
 
+export const submitLocalAnalysis = (formData, signal) =>
+  checkedFetch("/api/agent/analyze/local", {
+    method: "POST",
+    body: formData,
+    signal,
+  });
+
 export const getAgentJobStatus = (jobId, signal) =>
   fetchJson(`/api/agent/jobs/${jobId}`, { signal });
 
