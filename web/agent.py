@@ -6,16 +6,12 @@ import os
 import secrets
 import time
 import uuid
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
-
-from platforms import resolve_content
-from web.analysis import AnalysisDependencies, AnalysisService
+from web.analysis import AnalysisService
 from web.schemas import AnalyzeRequest
-from web.summarization import summarize_locally, summarize_with_llm
 
 logger = logging.getLogger(__name__)
 
