@@ -14,7 +14,6 @@ const customPrompt = ref("");
 const submitting = ref(false);
 const previewContent = ref(null);
 const showPreview = ref(false);
-const originalSummary = ref("");
 const overlayRef = ref(null);
 
 onMounted(() => {
@@ -30,7 +29,6 @@ function onApprove() {
 function onCancel() {
   showPreview.value = false;
   previewContent.value = null;
-  originalSummary.value = "";
 }
 
 async function onSubmit() {
@@ -128,7 +126,7 @@ async function onSubmit() {
             id="btn-rewrite-submit"
             class="vs-btn primary"
             style="width: 100%; justify-content: center;"
-            :disabled="submitting"
+            :disabled="submitting || showPreview"
             @click="onSubmit"
           >
             <span
