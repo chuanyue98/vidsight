@@ -1,17 +1,30 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { getAnalysisConfig, createLocalAnalysisFormData, getConfigBool } from "../api.js";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import {
+  getAnalysisConfig, createLocalAnalysisFormData, getConfigBool,
+  getProviders, getActiveProvider, setActiveProvider,
+  saveProvider, deleteProvider, createAnalyzePayload,
+  checkedFetch, fetchJson, fetchAnalysisStream, uploadLocalAnalysis,
+  listAnalyses, getAnalysisDetail, askQuestion,
+  deleteAnalyses, clearAllAnalyses, syncAnalysis, rewriteSummary,
+  proofreadSubtitles, listAvailableModels, submitAgentAnalysis,
+  getAgentJobStatus,
+} from "../api.js";
 
-describe("getAnalysisConfig 总结参数", () => {
+beforeEach(() => {
+  localStorage.clear();
+});
+
+describe("getAnalysisConfig", () => {
   beforeEach(() => localStorage.clear());
 
-  it("默认值：custom_prompt 空、key_point_count 0、show_emoji false", () => {
+  it("default values for custom_prompt, key_point_count, show_emoji", () => {
     const config = getAnalysisConfig();
     expect(config.custom_prompt).toBe("");
     expect(config.key_point_count).toBe(0);
     expect(config.show_emoji).toBe(false);
   });
 
-  it("从 localStorage 读取三个总结参数", () => {
+  it("reads three summary params from localStorage", () => {
     localStorage.setItem("custom_prompt", "突出技术细节");
     localStorage.setItem("key_point_count", "6");
     localStorage.setItem("show_emoji", "true");
@@ -21,26 +34,22 @@ describe("getAnalysisConfig 总结参数", () => {
     expect(config.show_emoji).toBe(true);
   });
 
-  it("key_point_count 非法值回落为 0", () => {
+  it("falls back to 0 for invalid key_point_count", () => {
     localStorage.setItem("key_point_count", "abc");
     expect(getAnalysisConfig().key_point_count).toBe(0);
   });
 
-  it("createLocalAnalysisFormData 携带三个总结参数", () => {
-    localStorage.setItem("custom_prompt", "要点加粗");
-    localStorage.setItem("key_point_count", "8");
-    localStorage.setItem("show_emoji", "true");
-    const fd = createLocalAnalysisFormData(new File(["x"], "a.mp3"));
-    expect(fd.get("custom_prompt")).toBe("要点加粗");
-    expect(fd.get("key_point_count")).toBe("8");
-    expect(fd.get("show_emoji")).toBe("true");
+  it("includes api_base/api_key/model from localStorage", () => {
+    localStorage.setItem("api_base", "https://custom.api.com");
+    localStorage.setItem("api_key", "sk-test");
+    localStorage.setItem("model", "gpt-4");
+    const config = getAnalysisConfig();
+    expect(config.api_base).toBe("https://custom.api.com");
+    expect(config.api_key).toBe("sk-test");
+    expect(config.model).toBe("gpt-4");
   });
-});
 
-describe("getAnalysisConfig 空值回落", () => {
-  beforeEach(() => localStorage.clear());
-
-  it("localStorage 中的空串视为未设置，回落默认值", () => {
+  it("falls back to defaults for empty strings in localStorage", () => {
     localStorage.setItem("api_base", "");
     localStorage.setItem("model", "");
     localStorage.setItem("temperature", "");
@@ -50,7 +59,7 @@ describe("getAnalysisConfig 空值回落", () => {
     expect(config.temperature).toBe(0.2);
   });
 
-  it("temperature 非法值回落 0.2，合法 0 保留", () => {
+  it("falls back to default for invalid temperature", () => {
     localStorage.setItem("temperature", "abc");
     expect(getAnalysisConfig().temperature).toBe(0.2);
     localStorage.setItem("temperature", "0");
@@ -58,10 +67,20 @@ describe("getAnalysisConfig 空值回落", () => {
   });
 });
 
-describe("createLocalAnalysisFormData field exclusions", () => {
+describe("createLocalAnalysisFormData", () => {
   beforeEach(() => localStorage.clear());
 
-  it("excludes zhihu_cookies/allow_asr/allow_archive (not applicable to local uploads)", () => {
+  it("includes three summary params", () => {
+    localStorage.setItem("custom_prompt", "要点加粗");
+    localStorage.setItem("key_point_count", "8");
+    localStorage.setItem("show_emoji", "true");
+    const fd = createLocalAnalysisFormData(new File(["x"], "a.mp3"));
+    expect(fd.get("custom_prompt")).toBe("要点加粗");
+    expect(fd.get("key_point_count")).toBe("8");
+    expect(fd.get("show_emoji")).toBe("true");
+  });
+
+  it("excludes fields with formField: false", () => {
     const fd = createLocalAnalysisFormData(new File(["x"], "a.mp3"));
     expect(fd.has("zhihu_cookies")).toBe(false);
     expect(fd.has("allow_asr")).toBe(false);
@@ -73,22 +92,334 @@ describe("createLocalAnalysisFormData field exclusions", () => {
 describe("getConfigBool", () => {
   beforeEach(() => localStorage.clear());
 
-  it("未设置时返回默认值", () => {
+  it("returns default when not set", () => {
     expect(getConfigBool("use_llm", true)).toBe(true);
     expect(getConfigBool("allow_archive", false)).toBe(false);
   });
 
-  it("默认 true 的字段：仅显式存 'false' 时才为 false", () => {
+  it("true-default: only 'false' string makes it false", () => {
     localStorage.setItem("use_llm", "false");
     expect(getConfigBool("use_llm", true)).toBe(false);
     localStorage.setItem("use_llm", "true");
     expect(getConfigBool("use_llm", true)).toBe(true);
   });
 
-  it("默认 false 的字段：仅显式存 'true' 时才为 true", () => {
+  it("false-default: only 'true' string makes it true", () => {
     localStorage.setItem("allow_archive", "true");
     expect(getConfigBool("allow_archive", false)).toBe(true);
     localStorage.setItem("allow_archive", "false");
     expect(getConfigBool("allow_archive", false)).toBe(false);
+  });
+});
+
+describe("getProviders / getActiveProvider / setActiveProvider", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("returns empty array when no providers in storage", () => {
+    expect(getProviders()).toEqual([]);
+  });
+
+  it("returns empty array when storage has invalid JSON", () => {
+    localStorage.setItem("vidsight_providers", "not-json");
+    expect(getProviders()).toEqual([]);
+  });
+
+  it("returns empty array when storage has non-array", () => {
+    localStorage.setItem("vidsight_providers", JSON.stringify({}));
+    expect(getProviders()).toEqual([]);
+  });
+
+  it("migrates old-style config to providers", () => {
+    localStorage.setItem("api_base", "https://old.api.com");
+    localStorage.setItem("api_key", "old-key");
+    localStorage.setItem("model", "old-model");
+    localStorage.setItem("temperature", "0.5");
+    const providers = getProviders();
+    expect(providers).toHaveLength(1);
+    expect(providers[0].api_base).toBe("https://old.api.com");
+    expect(providers[0].api_key).toBe("old-key");
+    expect(providers[0].model).toBe("old-model");
+    expect(providers[0].temperature).toBe(0.5);
+    expect(localStorage.getItem("api_base")).toBeNull();
+  });
+
+  it("getActiveProvider returns the active one", () => {
+    const p1 = { id: "p1", name: "A" };
+    const p2 = { id: "p2", name: "B" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1, p2]));
+    localStorage.setItem("vidsight_active_provider", "p2");
+    expect(getActiveProvider()).toEqual(p2);
+  });
+
+  it("getActiveProvider returns first provider if active is not set", () => {
+    const p1 = { id: "p1", name: "A" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1]));
+    expect(getActiveProvider()).toEqual(p1);
+  });
+
+  it("getActiveProvider returns null when no providers", () => {
+    expect(getActiveProvider()).toBeNull();
+  });
+
+  it("setActiveProvider sets the active id", () => {
+    setActiveProvider("p1");
+    expect(localStorage.getItem("vidsight_active_provider")).toBe("p1");
+  });
+});
+
+describe("saveProvider", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("adds a new provider with generated id when no id given", () => {
+    const saved = saveProvider({ name: "New" });
+    expect(saved.id).toMatch(/^prov_/);
+    expect(saved.name).toBe("New");
+    const providers = JSON.parse(localStorage.getItem("vidsight_providers"));
+    expect(providers).toHaveLength(1);
+  });
+
+  it("updates existing provider when id matches", () => {
+    const p1 = { id: "prov_a", name: "Original" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1]));
+    localStorage.setItem("vidsight_active_provider", "prov_a");
+    const saved = saveProvider({ id: "prov_a", name: "Updated" });
+    expect(saved.name).toBe("Updated");
+    const providers = JSON.parse(localStorage.getItem("vidsight_providers"));
+    expect(providers[0].name).toBe("Updated");
+  });
+
+  it("adds provider with existing id not in list", () => {
+    const p1 = { id: "prov_a", name: "A" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1]));
+    saveProvider({ id: "prov_b", name: "B" });
+    const providers = JSON.parse(localStorage.getItem("vidsight_providers"));
+    expect(providers).toHaveLength(2);
+    expect(providers[1].name).toBe("B");
+  });
+});
+
+describe("deleteProvider", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("removes a provider from the list", () => {
+    const p1 = { id: "p1", name: "A" };
+    const p2 = { id: "p2", name: "B" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1, p2]));
+    deleteProvider("p1");
+    const providers = JSON.parse(localStorage.getItem("vidsight_providers"));
+    expect(providers).toHaveLength(1);
+    expect(providers[0].id).toBe("p2");
+  });
+
+  it("switches active to next when deleting active", () => {
+    const p1 = { id: "p1", name: "A" };
+    const p2 = { id: "p2", name: "B" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1, p2]));
+    localStorage.setItem("vidsight_active_provider", "p1");
+    deleteProvider("p1");
+    expect(localStorage.getItem("vidsight_active_provider")).toBe("p2");
+  });
+
+  it("removes active key when deleting the last active provider", () => {
+    const p1 = { id: "p1", name: "A" };
+    localStorage.setItem("vidsight_providers", JSON.stringify([p1]));
+    localStorage.setItem("vidsight_active_provider", "p1");
+    deleteProvider("p1");
+    expect(localStorage.getItem("vidsight_active_provider")).toBeNull();
+  });
+});
+
+describe("createAnalyzePayload", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("includes url and config values", () => {
+    const payload = createAnalyzePayload("https://example.com/video");
+    expect(payload.url).toBe("https://example.com/video");
+    expect(payload.api_base).toBe("https://api.deepseek.com/v1");
+    expect(payload.model).toBe("deepseek-chat");
+  });
+});
+
+describe("checkedFetch / fetchJson", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalThis.fetch = vi.fn();
+  });
+
+  it("checkedFetch returns response on success", async () => {
+    const resp = { ok: true, status: 200 };
+    fetch.mockResolvedValue(resp);
+    const result = await checkedFetch("https://api.example.com");
+    expect(result).toBe(resp);
+  });
+
+  it("checkedFetch throws on error response", async () => {
+    const resp = { ok: false, status: 400, text: vi.fn().mockResolvedValue("Bad Request") };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("https://api.example.com")).rejects.toThrow("Bad Request");
+  });
+
+  it("checkedFetch throws fallback when error response body is empty", async () => {
+    const resp = { ok: false, status: 500, text: vi.fn().mockResolvedValue("") };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("https://api.example.com", {}, "Server Error")).rejects.toThrow("Server Error");
+  });
+
+  it("checkedFetch extracts detail from JSON error response", async () => {
+    const resp = { ok: false, status: 422, text: vi.fn().mockResolvedValue(JSON.stringify({ detail: "Validation failed" })) };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("https://api.example.com")).rejects.toThrow("Validation failed");
+  });
+
+  it("fetchJson returns parsed JSON", async () => {
+    const data = { id: 1 };
+    const resp = { ok: true, json: vi.fn().mockResolvedValue(data) };
+    fetch.mockResolvedValue(resp);
+    const result = await fetchJson("https://api.example.com");
+    expect(result).toEqual(data);
+  });
+});
+
+describe("API endpoint functions", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalThis.fetch = vi.fn();
+  });
+
+  it("fetchAnalysisStream calls /api/analyze with POST", async () => {
+    const resp = { ok: true };
+    fetch.mockResolvedValue(resp);
+    const payload = { url: "https://example.com" };
+    const signal = new AbortController().signal;
+    const result = await fetchAnalysisStream(payload, signal);
+    expect(fetch).toHaveBeenCalledWith("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    expect(result).toBe(resp);
+  });
+
+  it("listAnalyses calls /api/analyses", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ items: [] }) };
+    fetch.mockResolvedValue(resp);
+    const result = await listAnalyses();
+    expect(fetch).toHaveBeenCalledWith("/api/analyses", {});
+    expect(result).toEqual({ items: [] });
+  });
+
+  it("listAnalyses appends query string for non-empty params", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue([]) };
+    fetch.mockResolvedValue(resp);
+    await listAnalyses({ limit: "10" });
+    expect(fetch).toHaveBeenCalledWith("/api/analyses?limit=10", {});
+  });
+
+  it("getAnalysisDetail calls /api/analyses/:id", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ id: "123" }) };
+    fetch.mockResolvedValue(resp);
+    const result = await getAnalysisDetail("123");
+    expect(fetch).toHaveBeenCalledWith("/api/analyses/123", {});
+    expect(result).toEqual({ id: "123" });
+  });
+
+  it("askQuestion sends question with config", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ answer: "yes" }) };
+    fetch.mockResolvedValue(resp);
+    const result = await askQuestion("123", "what?");
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/analyses/123/ask",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: "what?",
+          history: [],
+          api_base: "https://api.deepseek.com/v1",
+          api_key: "",
+          model: "deepseek-chat",
+          temperature: 0.2,
+        }),
+      },
+    );
+    expect(result).toEqual({ answer: "yes" });
+  });
+
+  it("deleteAnalyses sends DELETE with ids", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({}) };
+    fetch.mockResolvedValue(resp);
+    await deleteAnalyses(["1", "2"]);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/analyses",
+      {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ["1", "2"] }),
+      },
+    );
+  });
+
+  it("clearAllAnalyses calls /api/analyses/all/clear", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({}) };
+    fetch.mockResolvedValue(resp);
+    await clearAllAnalyses();
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/analyses/all/clear",
+      { method: "DELETE" },
+    );
+  });
+
+  it("syncAnalysis sends POST with payload", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({}) };
+    fetch.mockResolvedValue(resp);
+    await syncAnalysis("123", { key: "val" });
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/analyses/123/sync",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: "val" }),
+      },
+    );
+  });
+
+  it("listAvailableModels sends POST with api_base and api_key", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue(["gpt-4"]) };
+    fetch.mockResolvedValue(resp);
+    const result = await listAvailableModels("https://api.openai.com", "sk-key");
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/models/list",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_base: "https://api.openai.com", api_key: "sk-key" }),
+      },
+    );
+    expect(result).toEqual(["gpt-4"]);
+  });
+
+  it("submitAgentAnalysis sends POST with payload", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ job_id: "job1" }) };
+    fetch.mockResolvedValue(resp);
+    const result = await submitAgentAnalysis({ url: "https://x.com" });
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/agent/analyze",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: "https://x.com" }),
+      },
+    );
+    expect(result).toEqual({ job_id: "job1" });
+  });
+
+  it("getAgentJobStatus calls /api/agent/jobs/:jobId", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ status: "running" }) };
+    fetch.mockResolvedValue(resp);
+    const signal = new AbortController().signal;
+    const result = await getAgentJobStatus("job1", signal);
+    expect(fetch).toHaveBeenCalledWith("/api/agent/jobs/job1", { signal });
+    expect(result).toEqual({ status: "running" });
   });
 });

@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { renderInlineMarkdown } from "../content.js";
+import {
+  renderInlineMarkdown, escapeHtml, formatDuration, formatDate,
+  platformLabel, contentTypeLabel, isDocument, isDocumentItem,
+  firstImage, displayTitle,
+} from "../content.js";
 
 describe("renderInlineMarkdown", () => {
   it("converts **bold** to <strong>", () => {
@@ -62,5 +66,153 @@ describe("renderInlineMarkdown", () => {
     const html = renderInlineMarkdown("weird\u0000input `code`");
     expect(html).toContain("<code>code</code>");
     expect(html).not.toContain("\u0000");
+  });
+
+  it("returns empty string for null input", () => {
+    expect(renderInlineMarkdown(null)).toBe("");
+  });
+
+  it("returns empty string for undefined input", () => {
+    expect(renderInlineMarkdown(undefined)).toBe("");
+  });
+});
+
+describe("escapeHtml", () => {
+  it("escapes & < > \" '", () => {
+    expect(escapeHtml("&<>'\"")).toBe("&amp;&lt;&gt;&#39;&quot;");
+  });
+
+  it("returns empty string for falsy values", () => {
+    expect(escapeHtml(null)).toBe("");
+    expect(escapeHtml(undefined)).toBe("");
+    expect(escapeHtml("")).toBe("");
+  });
+
+  it("passes through safe strings unchanged", () => {
+    expect(escapeHtml("hello world")).toBe("hello world");
+  });
+
+  it("converts input to string", () => {
+    expect(escapeHtml(42)).toBe("42");
+  });
+});
+
+describe("formatDuration", () => {
+  it("returns 0:00 for 0 seconds", () => {
+    expect(formatDuration(0)).toBe("0:00");
+  });
+
+  it("returns m:ss for durations under an hour", () => {
+    expect(formatDuration(65)).toBe("1:05");
+    expect(formatDuration(3661)).toBe("1:01:01");
+  });
+
+  it("returns h:mm:ss for durations with hours", () => {
+    expect(formatDuration(3661)).toBe("1:01:01");
+    expect(formatDuration(7322)).toBe("2:02:02");
+  });
+
+  it("floors fractional seconds", () => {
+    expect(formatDuration(90.7)).toBe("1:30");
+  });
+});
+
+describe("formatDate", () => {
+  it("formats a valid date string", () => {
+    const result = formatDate("2024-01-15T10:30:00Z");
+    expect(result).toContain("1月");
+    expect(result).toContain("15");
+  });
+
+  it("returns the input string for invalid dates", () => {
+    expect(formatDate("not-a-date")).toBe("not-a-date");
+    expect(formatDate("")).toBe("");
+  });
+});
+
+describe("platformLabel", () => {
+  it("returns the label for a known platform", () => {
+    expect(platformLabel({ platform: "bilibili" })).toBe("B站");
+    expect(platformLabel({ platform: "twitter" })).toBe("X");
+  });
+
+  it("falls back to source when platform is missing", () => {
+    expect(platformLabel({ source: "bilibili" })).toBe("B站");
+  });
+
+  it("returns platform value as fallback if not in labels", () => {
+    expect(platformLabel({ platform: "youtube" })).toBe("youtube");
+  });
+
+  it("returns source value as fallback if platform not in labels", () => {
+    expect(platformLabel({ source: "vimeo" })).toBe("vimeo");
+  });
+
+  it("returns 未知 when nothing matches", () => {
+    expect(platformLabel({})).toBe("未知");
+    expect(platformLabel(null)).toBe("未知");
+  });
+});
+
+describe("contentTypeLabel", () => {
+  it("returns label for known types", () => {
+    expect(contentTypeLabel({ content_type: "article" })).toBe("文章");
+    expect(contentTypeLabel({ content_type: "video" })).toBe("视频");
+  });
+
+  it("returns 视频 for unknown types", () => {
+    expect(contentTypeLabel({ content_type: "podcast" })).toBe("视频");
+    expect(contentTypeLabel({})).toBe("视频");
+    expect(contentTypeLabel(null)).toBe("视频");
+  });
+});
+
+describe("isDocument / isDocumentItem", () => {
+  it("returns true for document types", () => {
+    expect(isDocument({ content_type: "article" })).toBe(true);
+    expect(isDocumentItem({ content_type: "post" })).toBe(true);
+  });
+
+  it("returns false for non-document types", () => {
+    expect(isDocument({ content_type: "video" })).toBe(false);
+  });
+
+  it("returns false for null/undefined", () => {
+    expect(isDocument(null)).toBe(false);
+    expect(isDocumentItem(undefined)).toBe(false);
+  });
+});
+
+describe("firstImage", () => {
+  it("returns pic if present", () => {
+    expect(firstImage({ pic: "pic.jpg", images: ["img1.jpg"] })).toBe("pic.jpg");
+  });
+
+  it("returns first image from images array if no pic", () => {
+    expect(firstImage({ images: ["img1.jpg", "img2.jpg"] })).toBe("img1.jpg");
+  });
+
+  it("returns empty string when no images", () => {
+    expect(firstImage({})).toBe("");
+    expect(firstImage(null)).toBe("");
+  });
+
+  it("returns empty string for empty images array", () => {
+    expect(firstImage({ images: [] })).toBe("");
+  });
+});
+
+describe("displayTitle", () => {
+  it("returns the title if present", () => {
+    expect(displayTitle({ title: "My Title", description: "desc" })).toBe("My Title");
+  });
+
+  it("falls back to description when no title", () => {
+    expect(displayTitle({ description: "a description" })).toBe("a description");
+  });
+
+  it("returns 未命名记录 when no title or description", () => {
+    expect(displayTitle({})).toBe("未命名记录");
+    expect(displayTitle(null)).toBe("未命名记录");
   });
 });

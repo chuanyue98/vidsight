@@ -134,3 +134,141 @@ def test_extract_empty_body_raises(monkeypatch):
     )
     with pytest.raises(VideoSummaryError):
         weixin.extract("https://mp.weixin.qq.com/s/x")
+
+
+# --- New tests for uncovered paths ---
+
+def test_extract_og_title_falls_back_to_article_title(monkeypatch):
+    page_html = (
+        '<h1 id="activity-name">活动标题</h1>'
+        'var nickname = "号";'
+        '<div id="js_content"><p>正文</p></div>'
+    )
+    monkeypatch.setattr(
+        weixin, "fetch_page",
+        lambda url: (page_html, "https://mp.weixin.qq.com/s/token"),
+    )
+    item = weixin.extract("https://mp.weixin.qq.com/s/token")
+    assert item.info.title == "活动标题"
+
+
+def test_extract_no_og_title_no_article_title_uses_default(monkeypatch):
+    page_html = (
+        'var nickname = "号";'
+        '<div id="js_content"><p>正文</p></div>'
+    )
+    monkeypatch.setattr(
+        weixin, "fetch_page",
+        lambda url: (page_html, "https://mp.weixin.qq.com/s/token"),
+    )
+    item = weixin.extract("https://mp.weixin.qq.com/s/token")
+    assert item.info.title == "公众号文章"
+
+
+def test_extract_missing_og_description(monkeypatch):
+    page_html = (
+        '<meta property="og:title" content="标题">'
+        'var nickname = "号";'
+        '<div id="js_content"><p>正文</p></div>'
+    )
+    monkeypatch.setattr(
+        weixin, "fetch_page",
+        lambda url: (page_html, "https://mp.weixin.qq.com/s/token"),
+    )
+    item = weixin.extract("https://mp.weixin.qq.com/s/token")
+    assert item.info.description is None
+
+
+def test_extract_no_author(monkeypatch):
+    page_html = (
+        '<meta property="og:title" content="标题">'
+        '<div id="js_content"><p>正文</p></div>'
+    )
+    monkeypatch.setattr(
+        weixin, "fetch_page",
+        lambda url: (page_html, "https://mp.weixin.qq.com/s/token"),
+    )
+    item = weixin.extract("https://mp.weixin.qq.com/s/token")
+    assert item.info.author is None
+
+
+def test_fetch_page_http_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(req, timeout=20):
+        raise urllib.error.HTTPError(
+            "https://mp.weixin.qq.com/s/x", 404, "Not Found", {}, None,
+        )
+
+    monkeypatch.setattr(weixin.urllib.request, "urlopen", fake_open)
+    with pytest.raises(VideoSummaryError, match="HTTP 404"):
+        weixin.fetch_page("https://mp.weixin.qq.com/s/x")
+
+
+def test_fetch_page_url_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(req, timeout=20):
+        raise urllib.error.URLError("timeout")
+
+    monkeypatch.setattr(weixin.urllib.request, "urlopen", fake_open)
+    with pytest.raises(VideoSummaryError, match="timeout"):
+        weixin.fetch_page("https://mp.weixin.qq.com/s/x")
+
+
+def test_fetch_page_generic_exception(monkeypatch):
+    def fake_open(req, timeout=20):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(weixin.urllib.request, "urlopen", fake_open)
+    with pytest.raises(VideoSummaryError, match="unexpected"):
+        weixin.fetch_page("https://mp.weixin.qq.com/s/x")
+
+
+def test_slice_js_content_unclosed_div():
+    html = '<div id="js_content"><p>open div<div>nested</p>'
+    inner = weixin.slice_js_content(html)
+    # Depth never reaches 0, so it returns everything from start
+    assert inner is not None
+    assert "open div" in inner
+
+
+def test_slice_js_content_cleans_comments():
+    html = (
+        '<!-- comment with <div> inside -->'
+        '<div id="js_content"><p>real</p></div>'
+    )
+    inner = weixin.slice_js_content(html)
+    assert inner == "<p>real</p>"
+
+
+def test_meta_content_with_name_attribute():
+    html = '<meta name="description" content="named desc">'
+    # meta_content only matches `property=` attribute, not `name=`
+    assert weixin.meta_content(html, "description") is None
+
+
+def test_article_title_no_match():
+    assert weixin.article_title("<html></html>") is None
+
+
+def test_account_name_without_nickname():
+    assert weixin.account_name('var other = "x";') is None
+
+
+def test_parse_article_id_no_mid_or_sn():
+    url = "https://mp.weixin.qq.com/s?__biz=x"
+    assert weixin.parse_article_id(url) is None
+
+
+def test_extract_without_nickname_author_none(monkeypatch):
+    page_html = (
+        '<meta property="og:title" content="标题">'
+        '<div id="js_content"><p>正文</p></div>'
+    )
+    monkeypatch.setattr(
+        weixin, "fetch_page",
+        lambda url: (page_html, "https://mp.weixin.qq.com/s/token"),
+    )
+    item = weixin.extract("https://mp.weixin.qq.com/s/token")
+    assert item.info.author is None

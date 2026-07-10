@@ -163,3 +163,160 @@ def test_extract_no_supported_entity_raises(monkeypatch):
 
     with pytest.raises(VideoSummaryError):
         zhihu.extract("https://www.zhihu.com/question/1")
+
+
+# --- New tests for uncovered paths ---
+
+def test_extract_dispatches_to_article(monkeypatch):
+    state = {
+        "entities": {
+            "articles": {
+                "987": {
+                    "title": "专栏",
+                    "content": "<p>正文</p>",
+                    "author": {"name": "作者"},
+                }
+            }
+        }
+    }
+    monkeypatch.setattr(
+        zhihu, "fetch_page", lambda url, raw_cookies=None: ("<html></html>", url),
+    )
+    monkeypatch.setattr(zhihu, "extract_initial_state", lambda html: state)
+
+    item = zhihu.extract("https://zhuanlan.zhihu.com/p/987")
+    assert item.info.content_type == "article"
+    assert item.info.title == "专栏"
+    assert item.info.author == "作者"
+
+
+def test_extract_answer_missing_id_in_url_uses_first():
+    state = {
+        "entities": {
+            "answers": {
+                "1": {
+                    "question": {"title": "Q"},
+                    "content": "<p>A</p>",
+                    "author": {"name": "X"},
+                }
+            }
+        }
+    }
+    # URL without /answer/ path -> parse_answer_id returns None -> uses first key
+    item = zhihu.extract_answer(state, "https://www.zhihu.com/question/1")
+    assert item.info.external_id == "1"
+
+
+def test_extract_answer_no_question_title():
+    state = {
+        "entities": {
+            "answers": {
+                "1": {
+                    "content": "<p>body</p>",
+                    "author": {"name": "X"},
+                }
+            }
+        }
+    }
+    item = zhihu.extract_answer(state, "https://www.zhihu.com/question/1/answer/1")
+    assert item.info.title == "知乎回答"
+
+
+def test_extract_answer_empty_content():
+    state = {
+        "entities": {
+            "answers": {
+                "1": {
+                    "question": {"title": "Q"},
+                    "content": "",
+                    "author": {"name": "X"},
+                }
+            }
+        }
+    }
+    item = zhihu.extract_answer(state, "https://www.zhihu.com/question/1/answer/1")
+    assert item.transcript[0].text == ""
+
+
+def test_extract_answer_no_entities_raises():
+    with pytest.raises(VideoSummaryError, match="未找到回答实体"):
+        zhihu.extract_answer({"entities": {"answers": {}}}, "https://x.com")
+
+
+def test_extract_article_missing_id_in_url_uses_first():
+    state = {
+        "entities": {
+            "articles": {
+                "42": {
+                    "title": "A",
+                    "content": "<p>body</p>",
+                    "author": {"name": "X"},
+                }
+            }
+        }
+    }
+    item = zhihu.extract_article(state, "https://zhuanlan.zhihu.com/p/999")
+    assert item.info.external_id == "42"
+
+
+def test_extract_article_no_entities_raises():
+    with pytest.raises(VideoSummaryError, match="未找到文章实体"):
+        zhihu.extract_article({"entities": {"articles": {}}}, "https://x.com")
+
+
+def test_extract_initial_state_json_fallback_without_initialstate(monkeypatch):
+    """When initialState key is missing but JSON is valid, the fallback path
+    in extract_initial_state re-parses the raw JSON. This exercises lines
+    141-145."""
+    payload = json.dumps({"direct": "value"})
+    html = f'<script id="js-initialData" type="application/json">{payload}</script>'
+    # The JSON has no "initialState" key, so .get("initialState", {}) returns {}
+    assert zhihu.extract_initial_state(html) == {}
+
+
+def test_decode_response_body_unknown_encoding():
+    raw = b"hello"
+    assert zhihu.decode_response_body(raw, "br") == raw
+
+
+def test_decode_response_body_none_encoding():
+    assert zhihu.decode_response_body(b"data", None) == b"data"
+
+
+def test_fetch_page_step2_generic_exception(monkeypatch):
+    import io
+
+    class FakeResponse:
+        def __init__(self):
+            self.headers = type("h", (), {"get_content_charset": lambda s=None: "utf-8"})()
+
+        def read(self):
+            return b""
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    call_count = 0
+
+    class FakeOpener:
+        def open(self, req, timeout=20):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return io.BytesIO(b"{}")
+            raise RuntimeError("unexpected crash")
+
+    monkeypatch.setattr(zhihu.urllib.request, "build_opener", lambda *args: FakeOpener())
+    monkeypatch.setattr(zhihu, "cookie_header", lambda p, rc=None: "")
+
+    with pytest.raises(VideoSummaryError, match="unexpected crash"):
+        zhihu.fetch_page("https://www.zhihu.com/question/1")
+
+
+def test_parse_answer_id_no_match():
+    assert zhihu.parse_answer_id("https://zhuanlan.zhihu.com/p/123") is None
+
+
+def test_parse_article_id_no_match():
+    assert zhihu.parse_article_id("https://www.zhihu.com/question/1/answer/2") is None

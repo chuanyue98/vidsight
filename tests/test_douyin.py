@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from core import VideoSummaryError
 from platforms.extractors import douyin
 
 
@@ -228,3 +231,248 @@ def test_share_page_with_semicolon(monkeypatch):
     detail = douyin.fetch_detail("7658669664016338186")
     assert detail["desc"] == "分享页标题"
 
+
+# --- New tests for uncovered paths ---
+
+def test_build_video_no_url_list_raises():
+    with pytest.raises(VideoSummaryError, match="未能获取抖音视频播放地址"):
+        douyin.build_video({"video": {}}, {"title": "t"}, "https://example.com")
+
+
+def test_build_video_empty_url_list_raises():
+    with pytest.raises(VideoSummaryError, match="未能获取抖音视频播放地址"):
+        douyin.build_video({"video": {"play_addr": {"url_list": []}}}, {"title": "t"}, "https://example.com")
+
+
+def test_build_article_empty_blocks_uses_markdown(monkeypatch):
+    from platforms.base import ContentItem
+
+    monkeypatch.setattr(douyin, "blocks_to_text", lambda blocks: "")
+    monkeypatch.setattr(douyin, "images_from_blocks", lambda blocks: [])
+    item = douyin.build_article(
+        {"desc": "title"},
+        {"title": "标题", "description": "desc", "external_id": "1", "author": None, "owner": None, "owner_pic": None, "embed_url": "https://example.com", "metadata": {}},
+        "https://example.com",
+        "simple markdown text",
+    )
+    assert isinstance(item, ContentItem)
+    assert "simple markdown" in item.transcript[0].text
+
+
+def test_build_image_album_no_description():
+    detail = {"author": {}, "images": [{"url_list": ["http://e.com/a.jpg"]}]}
+    base_info = {
+        "title": "图集", "description": "", "external_id": "1",
+        "author": None, "owner": None, "owner_pic": None,
+        "embed_url": "https://e.com", "metadata": {},
+    }
+    item = douyin.build_image_album(detail, base_info, "https://e.com", ["https://e.com/a.jpg"])
+    assert item.transcript is None
+    assert item.transcript_source is None
+    assert item.images == ["https://e.com/a.jpg"]
+    assert item.info.content_type == "note"
+
+
+def test_resolve_aweme_from_query_param():
+    aweme_id, page_url = douyin.resolve_aweme("https://www.douyin.com/aweme/detail?aweme_id=123456789")
+    assert aweme_id == "123456789"
+    assert "video/123456789" in page_url
+
+
+def test_resolve_aweme_from_query_item_ids():
+    aweme_id, page_url = douyin.resolve_aweme("https://www.douyin.com/feed?item_ids=999888777")
+    assert aweme_id == "999888777"
+
+
+def test_resolve_aweme_no_match_raises():
+    with pytest.raises(VideoSummaryError, match="未能从抖音链接中解析作品 ID"):
+        douyin.resolve_aweme("https://www.douyin.com/")
+
+
+def test_follow_short_link_http_error(monkeypatch):
+    import urllib.error
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            raise urllib.error.HTTPError(
+                "https://v.douyin.com/abc/", 403, "Forbidden", {}, None,
+            )
+
+    monkeypatch.setattr(douyin.urllib.request, "build_opener", lambda *a: FakeOpener())
+    with pytest.raises(VideoSummaryError, match="HTTP 403"):
+        douyin.follow_short_link("https://v.douyin.com/abc/")
+
+
+def test_follow_short_link_url_error(monkeypatch):
+    import urllib.error
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            raise urllib.error.URLError("network error")
+
+    monkeypatch.setattr(douyin.urllib.request, "build_opener", lambda *a: FakeOpener())
+    with pytest.raises(VideoSummaryError, match="network error"):
+        douyin.follow_short_link("https://v.douyin.com/abc/")
+
+
+def test_follow_short_link_no_redirect(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            return FakeResponse()
+
+    monkeypatch.setattr(douyin.urllib.request, "build_opener", lambda *a: FakeOpener())
+    monkeypatch.setattr(douyin, "_RedirectError", type("_RedirectError", (Exception,), {}))
+    # When there's no redirect and no error
+    with pytest.raises(VideoSummaryError, match="未发生重定向"):
+        douyin.follow_short_link("https://v.douyin.com/abc/")
+
+
+def test_fetch_detail_from_api_json_error(monkeypatch):
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "not json")
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    with pytest.raises(VideoSummaryError, match="不是有效 JSON"):
+        douyin.fetch_detail_from_api("1")
+
+
+def test_fetch_detail_from_api_non_dict(monkeypatch):
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "[]")
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    with pytest.raises(VideoSummaryError, match="不是有效对象"):
+        douyin.fetch_detail_from_api("1")
+
+
+def test_fetch_detail_from_api_missing_detail(monkeypatch):
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "{}")
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    with pytest.raises(VideoSummaryError, match="未返回作品信息"):
+        douyin.fetch_detail_from_api("1")
+
+
+def test_fetch_detail_from_share_page_no_router_data(monkeypatch):
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "<html>no data</html>")
+    with pytest.raises(VideoSummaryError, match="未找到作品数据"):
+        douyin.fetch_detail_from_share_page("1")
+
+
+def test_fetch_detail_from_share_page_no_item_in_loader_data(monkeypatch):
+    html = '<script>window._ROUTER_DATA = {"loaderData": {"x": {"videoInfoRes": {"item_list": []}}}}</script>'
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: html)
+    with pytest.raises(VideoSummaryError, match="未返回作品信息"):
+        douyin.fetch_detail_from_share_page("1")
+
+
+def test_article_markdown_non_dict():
+    assert douyin.article_markdown({"article_info": "string"}) is None
+
+
+def test_article_markdown_empty_content():
+    assert douyin.article_markdown({"article_info": {"article_content": ""}}) is None
+
+
+def test_article_markdown_non_json_content():
+    assert douyin.article_markdown({"article_info": {"article_content": "not json"}}) is None
+
+
+def test_article_markdown_non_string_markdown():
+    result = douyin.article_markdown(
+        {"article_info": {"article_content": json.dumps({"markdown": 123})}}
+    )
+    assert result is None
+
+
+def test_article_markdown_empty_string():
+    result = douyin.article_markdown(
+        {"article_info": {"article_content": json.dumps({"markdown": "  "})}}
+    )
+    assert result is None
+
+
+def test_article_blocks_image_without_http():
+    blocks = douyin.article_blocks("![](/local/image.png)")
+    # Image without http is not added as image, falls through to text
+    assert len(blocks) == 1
+    assert blocks[0]["type"] == "text"
+
+
+def test_article_blocks_heading_empty_text():
+    blocks = douyin.article_blocks("#   ")
+    # "#  " after split/strip becomes "#" which is added as text block
+    assert len(blocks) == 1
+    assert blocks[0] == {"type": "text", "text": "#"}
+
+
+def test_image_album_urls_non_list():
+    assert douyin.image_album_urls(None) == []
+
+
+def test_image_album_urls_non_dict_item():
+    assert douyin.image_album_urls(["not a dict"]) == []
+
+
+def test_image_album_urls_missing_url_list():
+    assert douyin.image_album_urls([{"no_url_list": True}]) == []
+
+
+def test_first_cover_no_cover():
+    assert douyin.first_cover({}) is None
+
+
+def test_first_cover_empty_url_list():
+    assert douyin.first_cover({"cover": {"url_list": []}}) is None
+
+
+def test_author_avatar_url_no_avatar():
+    assert douyin.author_avatar_url({"no_avatar": True}) is None
+
+
+def test_extract_long_article_empty_markdown(monkeypatch):
+    _stub_detail(
+        monkeypatch,
+        {
+            "desc": "title",
+            "author": {"nickname": "u", "avatar_larger": {"url_list": ["https://e.com/a.jpg"]}},
+            "video": {"play_addr": {"url_list": ["https://e.com/v.mp4"]}, "duration": 0},
+            "article_info": {"article_content": json.dumps({"markdown": ""})},
+        },
+    )
+    # Empty markdown means article_markdown returns None -> falls through to video
+    item = douyin.extract("https://v.douyin.com/abc/")
+    assert item.info.content_type == "video"
+
+
+def test_follow_short_link_redirect(monkeypatch):
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            raise douyin._RedirectError("https://www.douyin.com/video/12345")
+
+    monkeypatch.setattr(douyin.urllib.request, "build_opener", lambda *a: FakeOpener())
+    result = douyin.follow_short_link("https://v.douyin.com/abc/")
+    assert result == "https://www.douyin.com/video/12345"
+
+
+def test_fetch_detail_from_share_page_json_error(monkeypatch):
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: '<script>window._ROUTER_DATA = not json;</script>')
+    with pytest.raises(VideoSummaryError, match="数据解析失败"):
+        douyin.fetch_detail_from_share_page("1")
+
+
+def test_resolve_aweme_with_v_douyin_and_short_code(monkeypatch):
+    monkeypatch.setattr(
+        douyin, "follow_short_link",
+        lambda url: "https://www.douyin.com/video/7653132922644313829",
+    )
+    aweme_id, page_url = douyin.resolve_aweme("https://v.douyin.com/SyGZDomfHGU/")
+    assert aweme_id == "7653132922644313829"
+    assert "video/7653132922644313829" in page_url
+
+
+def test_article_blocks_non_http_image_falls_through():
+    blocks = douyin.article_blocks("![](/local/img.png)")
+    assert len(blocks) == 1
+    assert blocks[0]["type"] == "text"
