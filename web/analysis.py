@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import shutil
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +31,13 @@ from platforms.base import ContentInfo, ContentItem
 from web.schemas import AnalyzeRequest
 
 logger = logging.getLogger(__name__)
+
+
+class _ASRProgress:
+    def __init__(self) -> None:
+        self.current = 0.0
+        self.total = 0.0
+        self.lock = threading.Lock()
 
 
 @dataclass
@@ -90,11 +99,40 @@ class AnalysisService:
                 if not config.allow_asr:
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
                 yield {"step": 1, "msg": "未找到字幕，启动本地 ASR 转写..."}
-                lines, cached_video_path = await self._transcribe_remote_content(
+
+                progress = _ASRProgress()
+
+                def progress_cb(current: float, total: float) -> None:
+                    with progress.lock:
+                        progress.current = current
+                        progress.total = total
+
+                loop = asyncio.get_event_loop()
+                future = loop.run_in_executor(
+                    None,
+                    self._run_remote_asr,
                     content,
                     entry_id,
                     config,
+                    progress_cb,
                 )
+
+                last_pct = -1
+                while not future.done():
+                    await asyncio.sleep(0.3)
+                    with progress.lock:
+                        if progress.total > 0:
+                            pct = min(progress.current / progress.total, 0.95)
+                            pct_int = int(pct * 100)
+                            if pct_int > last_pct:
+                                last_pct = pct_int
+                                yield {
+                                    "step": 1,
+                                    "msg": f"ASR 转写中... {pct_int}%",
+                                    "asr_progress": pct,
+                                }
+
+                lines, cached_video_path = future.result()
                 source = "asr"
 
             if not lines:
@@ -154,6 +192,21 @@ class AnalysisService:
             if not archive_scheduled:
                 self.cleanup_asr_temp_parent(cached_video_path)
 
+    def _run_local_asr(
+        self,
+        file_path: Path,
+        config: AnalyzeRequest,
+        progress_callback: Callable[[float, float], None] | None = None,
+    ) -> list[SubtitleLine]:
+        with tempfile.TemporaryDirectory(prefix="vidsight-asr-local-") as temp_dir:
+            return transcribe_local_file(
+                file_path,
+                work_dir=Path(temp_dir),
+                model=config.asr_model,
+                language=config.asr_language,
+                progress_callback=progress_callback,
+            )
+
     async def analyze_local_file(
         self,
         *,
@@ -176,16 +229,38 @@ class AnalysisService:
                 external_id=entry_id,
             )
 
-            def run_asr_logic() -> list[SubtitleLine]:
-                with tempfile.TemporaryDirectory(prefix="vidsight-asr-local-") as temp_dir:
-                    return transcribe_local_file(
-                        file_path,
-                        work_dir=Path(temp_dir),
-                        model=config.asr_model,
-                        language=config.asr_language,
-                    )
+            progress = _ASRProgress()
 
-            lines = await run_in_threadpool(run_asr_logic)
+            def progress_cb(current: float, total: float) -> None:
+                with progress.lock:
+                    progress.current = current
+                    progress.total = total
+
+            loop = asyncio.get_event_loop()
+            future = loop.run_in_executor(
+                None,
+                self._run_local_asr,
+                file_path,
+                config,
+                progress_cb,
+            )
+
+            last_pct = -1
+            while not future.done():
+                await asyncio.sleep(0.3)
+                with progress.lock:
+                    if progress.total > 0:
+                        pct = min(progress.current / progress.total, 0.95)
+                        pct_int = int(pct * 100)
+                        if pct_int > last_pct:
+                            last_pct = pct_int
+                            yield {
+                                "step": 1,
+                                "msg": f"ASR 转写中... {pct_int}%",
+                                "asr_progress": pct,
+                            }
+
+            lines = future.result()
             if not lines:
                 raise VideoSummaryError("转写结果为空或不可用")
             yield {"step": 2, "msg": f"获取到 {len(lines)} 条文本内容"}
@@ -220,50 +295,67 @@ class AnalysisService:
             logger.exception("Local file analysis failed")
             yield {"error": f"本地解析错误: {exc}"}
 
+    def _run_remote_asr(
+        self,
+        content: ContentItem,
+        entry_id: str,
+        config: AnalyzeRequest,
+        progress_callback: Callable[[float, float], None] | None = None,
+    ) -> tuple[list[SubtitleLine], str | None]:
+        cached_video_path: str | None = None
+        transcribe_url = content.media_url or content.source_url
+
+        def do_download_and_transcribe(work_path: Path) -> list[SubtitleLine]:
+            nonlocal cached_video_path
+            video_path, audio_path = download_video_and_audio(transcribe_url, work_path)
+            cached_video_path = str(video_path)
+            return transcribe_audio(
+                audio_path,
+                work_path,
+                config.asr_model,
+                config.asr_language,
+                progress_callback=progress_callback,
+            )
+
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+        archived_video = self.archive_dir / safe_id / "video.mp4"
+        if archived_video.exists() and archived_video.is_file():
+            with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
+                return transcribe_local_file(
+                    archived_video,
+                    Path(temp_dir),
+                    config.asr_model,
+                    config.asr_language,
+                    progress_callback=progress_callback,
+                ), cached_video_path
+
+        actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else None
+
+        if actual_work_dir:
+            actual_work_dir.mkdir(parents=True, exist_ok=True)
+            return do_download_and_transcribe(actual_work_dir), cached_video_path
+
+        temp_dir_str = tempfile.mkdtemp(prefix="vidsight-asr-")
+        try:
+            return do_download_and_transcribe(Path(temp_dir_str)), cached_video_path
+        except Exception:
+            shutil.rmtree(temp_dir_str, ignore_errors=True)
+            raise
+
     async def _transcribe_remote_content(
         self,
         content: ContentItem,
         entry_id: str,
         config: AnalyzeRequest,
+        progress_callback: Callable[[float, float], None] | None = None,
     ) -> tuple[list[SubtitleLine], str | None]:
-        cached_video_path: str | None = None
-        transcribe_url = content.media_url or content.source_url
-
-        def run_asr_logic() -> list[SubtitleLine]:
-            nonlocal cached_video_path
-
-            safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
-            archived_video = self.archive_dir / safe_id / "video.mp4"
-            if archived_video.exists() and archived_video.is_file():
-                with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
-                    return transcribe_local_file(
-                        archived_video,
-                        Path(temp_dir),
-                        config.asr_model,
-                        config.asr_language,
-                    )
-
-            actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else None
-
-            def do_download_and_transcribe(work_path: Path) -> list[SubtitleLine]:
-                nonlocal cached_video_path
-                video_path, audio_path = download_video_and_audio(transcribe_url, work_path)
-                cached_video_path = str(video_path)
-                return transcribe_audio(audio_path, work_path, config.asr_model, config.asr_language)
-
-            if actual_work_dir:
-                actual_work_dir.mkdir(parents=True, exist_ok=True)
-                return do_download_and_transcribe(actual_work_dir)
-
-            temp_dir_str = tempfile.mkdtemp(prefix="vidsight-asr-")
-            try:
-                return do_download_and_transcribe(Path(temp_dir_str))
-            except Exception:
-                shutil.rmtree(temp_dir_str, ignore_errors=True)
-                raise
-
-        lines = await run_in_threadpool(run_asr_logic)
-        return lines, cached_video_path
+        return await run_in_threadpool(
+            self._run_remote_asr,
+            content,
+            entry_id,
+            config,
+            progress_callback,
+        )
 
     async def _summarize_and_save(
         self,
