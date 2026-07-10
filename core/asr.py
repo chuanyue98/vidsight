@@ -16,26 +16,35 @@ _WHISPER_MODELS: dict[tuple[str, str, str], Any] = {}
 _WHISPER_MODELS_LOCK = threading.Lock()
 
 
-def transcribe_audio(audio_path: Path, work_dir: Path, model: str, language: str) -> list[SubtitleLine]:
+def transcribe_audio(
+    audio_path: Path,
+    work_dir: Path,
+    model: str,
+    language: str,
+    progress_callback=None,
+) -> list[SubtitleLine]:
     whisper = get_whisper_model(model)
 
-    # 使用 condition_on_previous_text=False 来减少 ASR 幻觉循环
-    # 启用 vad_filter 防止 Whisper 在无声片段产生长达数分钟的幻觉时间戳
-    segments, _ = whisper.transcribe(
+    segments, info = whisper.transcribe(
         str(audio_path),
         language=normalize_asr_language(language),
         condition_on_previous_text=False,
         vad_filter=True,
     )
 
+    total_duration = float(getattr(info, "duration", 0) or 0)
     lines = []
     transcript_parts = []
+
     for segment in segments:
         text = segment.text.strip()
         if not text:
             continue
         lines.append(SubtitleLine(start=segment.start, end=segment.end, text=text))
         transcript_parts.append(text)
+
+        if progress_callback is not None and total_duration > 0:
+            progress_callback(segment.end, total_duration)
 
     transcript = "\n".join(transcript_parts).strip()
     transcript_path = work_dir / f"{audio_path.stem}.txt"
@@ -79,17 +88,18 @@ def transcribe_video_url(
     keep_files: bool,
     model: str,
     language: str,
+    progress_callback=None,
 ) -> list[SubtitleLine]:
     if work_dir:
         directory = Path(work_dir)
         directory.mkdir(parents=True, exist_ok=True)
         audio_path = download_audio(url, directory)
-        transcript = transcribe_audio(audio_path, directory, model, language)
+        transcript = transcribe_audio(audio_path, directory, model, language, progress_callback)
     else:
         with tempfile.TemporaryDirectory(prefix="video-summarizer-") as temp_dir:
             directory = Path(temp_dir)
             audio_path = download_audio(url, directory)
-            transcript = transcribe_audio(audio_path, directory, model, language)
+            transcript = transcribe_audio(audio_path, directory, model, language, progress_callback)
             if keep_files:
                 keep_dir = Path("video-summarizer-work")
                 keep_dir.mkdir(exist_ok=True)
@@ -106,10 +116,11 @@ def transcribe_local_file(
     work_dir: Path,
     model: str,
     language: str,
+    progress_callback=None,
 ) -> list[SubtitleLine]:
     """Transcribe a local audio/video file directly."""
     if not file_path.is_file():
         raise VideoSummaryError(f"文件不存在或不是有效文件: {file_path}")
 
     # transcribe_audio handles both audio and video files supported by ffmpeg/whisper
-    return transcribe_audio(file_path, work_dir, model, language)
+    return transcribe_audio(file_path, work_dir, model, language, progress_callback)

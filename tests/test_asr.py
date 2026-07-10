@@ -133,6 +133,50 @@ class TestTranscribeAudio:
             vad_filter=True,
         )
 
+    def test_progress_callback_called_with_current_and_total(self, tmp_path):
+        audio_path = tmp_path / "test_audio.mp3"
+        audio_path.touch()
+        mock_segments = [
+            MockSegment(0.0, 2.0, "Hello world"),
+            MockSegment(2.0, 5.0, "This is a test"),
+        ]
+
+        mock_info = MagicMock()
+        mock_info.duration = 10.0
+
+        mock_whisper = MagicMock()
+        mock_whisper.transcribe.return_value = (mock_segments, mock_info)
+
+        progress_calls: list[tuple[float, float]] = []
+
+        def progress_callback(current: float, total: float) -> None:
+            progress_calls.append((current, total))
+
+        with patch("core.asr.get_whisper_model", return_value=mock_whisper):
+            result = transcribe_audio(audio_path, tmp_path, "base", "en", progress_callback)
+
+        assert len(result) == 2
+        assert progress_calls == [(2.0, 10.0), (5.0, 10.0)]
+
+    def test_no_callback_backward_compatible(self, tmp_path):
+        audio_path = tmp_path / "test_audio.mp3"
+        audio_path.touch()
+        mock_segments = [
+            MockSegment(0.0, 1.5, "Hello world"),
+            MockSegment(2.0, 3.5, "This is a test"),
+        ]
+        mock_info = MagicMock()
+        mock_info.duration = 5.0
+        mock_whisper = MagicMock()
+        mock_whisper.transcribe.return_value = (mock_segments, mock_info)
+
+        with patch("core.asr.get_whisper_model", return_value=mock_whisper):
+            result = transcribe_audio(audio_path, tmp_path, "base", "en")
+
+        assert len(result) == 2
+        assert result[0] == SubtitleLine(start=0.0, end=1.5, text="Hello world")
+        assert result[1] == SubtitleLine(start=2.0, end=3.5, text="This is a test")
+
 
 class TestGetWhisperModel:
     def setup_method(self):
