@@ -300,7 +300,6 @@ async function handleFileUpload(file) {
     formData.append(key, String(value));
   }
 
-  let jobId = null;
   let lastSeenStep = -1;
   let lastSeenMessage = "";
   let videoSet = false;
@@ -308,8 +307,7 @@ async function handleFileUpload(file) {
   try {
     const submitted = await submitLocalAnalysis(formData, req.signal);
     if (!tracker.isActive(req.runId)) return;
-    jobId = submitted.job_id;
-    persistActiveJob(jobId, file.name);
+    persistActiveJob(submitted.job_id, file.name);
 
     let consecutiveFailures = 0;
 
@@ -323,7 +321,7 @@ async function handleFileUpload(file) {
 
       let status;
       try {
-        status = await getAgentJobStatus(jobId, req.signal);
+        status = await getAgentJobStatus(submitted.job_id, req.signal);
         consecutiveFailures = 0;
       } catch (err) {
         if (err.name === "AbortError") throw err;
