@@ -14,6 +14,7 @@ const items = ref([]);
 const query = ref("");
 const platform = ref("");
 const dateRange = ref("");
+const sortOrder = ref("newest");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
 
@@ -36,6 +37,7 @@ async function load() {
       q: query.value,
       source: platform.value,
       date_range: dateRange.value,
+      sort_order: sortOrder.value,
       limit: PAGE_SIZE,
       offset: 0,
     });
@@ -62,6 +64,7 @@ async function loadMore() {
       q: query.value,
       source: platform.value,
       date_range: dateRange.value,
+      sort_order: sortOrder.value,
       limit: PAGE_SIZE,
       offset: offset.value,
     });
@@ -295,10 +298,44 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
         最近一月
       </option>
     </select>
+    <select
+      v-model="sortOrder"
+      class="vs-select"
+      aria-label="排序方式"
+      @change="load"
+    >
+      <option value="newest">
+        最新优先
+      </option>
+      <option value="oldest">
+        最早优先
+      </option>
+    </select>
   </div>
 
   <div
-    v-if="items.length > 0"
+    v-if="loading"
+    class="grid"
+    style="grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));"
+  >
+    <div
+      v-for="n in 6"
+      :key="n"
+      class="vs-card skeleton-card"
+    >
+      <div class="skeleton-thumb" />
+      <div
+        class="skeleton-line"
+        style="width: 70%;"
+      />
+      <div
+        class="skeleton-line"
+        style="width: 40%;"
+      />
+    </div>
+  </div>
+  <div
+    v-else-if="items.length > 0"
     style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;"
   >
     <div class="vs-recent-grid">
@@ -330,7 +367,7 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
     </button>
   </div>
   <div
-    v-else-if="!loading && hasActiveFilter"
+    v-else-if="hasActiveFilter"
     style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
   >
     <span
@@ -340,7 +377,7 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
     <p>没有找到匹配的记录</p>
   </div>
   <div
-    v-else-if="!loading"
+    v-else
     style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
   >
     <span

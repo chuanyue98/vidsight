@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import {
   contentTypeLabel,
   displayTitle,
@@ -25,6 +25,12 @@ const pillLabel = computed(() =>
 );
 const overview = computed(() => props.item.overview || "");
 const tags = computed(() => (props.item.keywords || []).slice(0, 3));
+const expanded = ref(false);
+const hasMoreText = computed(() => (props.item.overview || "").length > 120);
+const displayText = computed(() => {
+  if (expanded.value || !hasMoreText.value) return props.item.overview || "";
+  return (props.item.overview || "").slice(0, 120) + "…";
+});
 
 function onCardClick() {
   if (props.batchMode) emit("toggle-select");
@@ -127,8 +133,15 @@ function openExport(format) {
     <div
       v-if="overview"
       class="rp"
+      @click.stop="expanded = !expanded"
     >
-      {{ overview }}
+      {{ displayText }}
+      <span
+        v-if="hasMoreText"
+        class="expand-toggle"
+      >
+        {{ expanded ? '收起' : '展开' }}
+      </span>
     </div>
     <div
       v-if="tags.length"
