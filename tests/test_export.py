@@ -82,3 +82,37 @@ def test_to_markdown():
     assert "### [01:23] Chapter 1" in md
     assert "Chap summary" in md
     assert "`test`, `md`" in md
+
+
+def test_to_markdown_empty():
+    assert to_markdown({}) == "# No Data"
+
+
+def test_to_markdown_with_cover_and_duration():
+    data = {
+        "video": {
+            "title": "With Cover",
+            "owner": "Me",
+            "source": "bilibili",
+            "source_url": "https://b23.tv/xxx",
+            "pic": "https://example.com/cover.jpg",
+            "duration": 180,
+        },
+        "summary": {},
+    }
+    md = to_markdown(data)
+    assert "![Cover]" in md
+    assert "180s" in md
+
+
+def test_format_time_invalid_input():
+    from core.export import _format_time
+    result = _format_time(None)
+    assert result == "00:00:00,000"
+    result = _format_time("abc")
+    assert result == "00:00:00,000"
+
+
+def test_to_srt_empty():
+    from core.export import to_srt
+    assert to_srt([]) == ""

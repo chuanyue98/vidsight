@@ -72,3 +72,120 @@ def test_fetch_lyric_lines_empty_raises(monkeypatch):
     monkeypatch.setattr(netease, "fetch_text", lambda url, headers=None: '{"lrc": {"lyric": ""}}')
     with pytest.raises(VideoSummaryError):
         netease.fetch_lyric_lines("1")
+
+
+# --- New tests for uncovered paths ---
+
+def test_extract_no_artists(monkeypatch):
+    monkeypatch.setattr(
+        netease, "fetch_song_detail",
+        lambda sid: {
+            "name": "纯音乐",
+            "artists": [],
+            "album": {"name": "专辑", "picUrl": "https://e.com/cover.jpg"},
+            "duration": 0,
+        },
+    )
+    monkeypatch.setattr(
+        netease, "fetch_lyric_lines",
+        lambda sid: [netease.SubtitleLine(start=0, end=1, text="...")],
+    )
+
+    item = netease.extract("https://music.163.com/song?id=1")
+    assert item.info.author is None
+    assert item.info.duration is None
+    assert item.info.description == "专辑"
+
+
+def test_extract_no_album_name(monkeypatch):
+    monkeypatch.setattr(
+        netease, "fetch_song_detail",
+        lambda sid: {
+            "name": "歌",
+            "artists": [{"name": "歌手"}],
+            "album": {},
+            "duration": 0,
+        },
+    )
+    monkeypatch.setattr(
+        netease, "fetch_lyric_lines",
+        lambda sid: [netease.SubtitleLine(start=0, end=1, text="lyric")],
+    )
+
+    item = netease.extract("https://music.163.com/song?id=1")
+    assert item.info.description is None
+    assert item.info.duration is None
+
+
+def test_resolve_song_id_share_link_redirect(monkeypatch):
+    monkeypatch.setattr(netease, "follow_redirect", lambda url: "https://music.163.com/song?id=42")
+    assert netease.resolve_song_id("https://163cn.tv/abc") == "42"
+
+
+def test_follow_redirect_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(req, timeout=15):
+        raise urllib.error.URLError("timeout")
+
+    monkeypatch.setattr(netease.urllib.request, "urlopen", fake_open)
+    with pytest.raises(VideoSummaryError, match="timeout"):
+        netease.follow_redirect("https://163cn.tv/abc")
+
+
+def test_fetch_song_detail_json_error(monkeypatch):
+    monkeypatch.setattr(netease, "fetch_text", lambda url, headers=None: "not json")
+    with pytest.raises(VideoSummaryError, match="不是有效 JSON"):
+        netease.fetch_song_detail("1")
+
+
+def test_fetch_song_detail_no_songs(monkeypatch):
+    monkeypatch.setattr(netease, "fetch_text", lambda url, headers=None: '{"songs": []}')
+    with pytest.raises(VideoSummaryError, match="未找到"):
+        netease.fetch_song_detail("1")
+
+
+def test_fetch_song_detail_songs_key_missing(monkeypatch):
+    monkeypatch.setattr(netease, "fetch_text", lambda url, headers=None: "{}")
+    with pytest.raises(VideoSummaryError, match="未找到"):
+        netease.fetch_song_detail("1")
+
+
+def test_fetch_lyric_lines_json_error(monkeypatch):
+    monkeypatch.setattr(netease, "fetch_text", lambda url, headers=None: "not json")
+    with pytest.raises(VideoSummaryError, match="不是有效 JSON"):
+        netease.fetch_lyric_lines("1")
+
+
+def test_parse_lrc_varying_fractional_digits():
+    lrc = "[00:01.0]one\n[00:02.00]two\n[00:03.000]three\n"
+    lines = netease.parse_lrc(lrc)
+    assert len(lines) == 3
+    assert lines[0].start == pytest.approx(1.0)
+    assert lines[1].start == pytest.approx(2.0)
+    assert lines[2].start == pytest.approx(3.0)
+
+
+def test_parse_lrc_with_colon_fraction():
+    lrc = "[00:01:23]dot notation\n"
+    lines = netease.parse_lrc(lrc)
+    assert len(lines) == 1
+    # ":23" is padded to "230" -> 230/1000 = 0.23
+    assert lines[0].start == pytest.approx(1.23)
+
+
+def test_parse_lrc_empty_text_skipped():
+    lrc = "[00:01.00] hello\n[00:02.00]\n[00:03.00] world\n"
+    lines = netease.parse_lrc(lrc)
+    assert [l.text for l in lines] == ["hello", "world"]
+
+
+def test_parse_lrc_no_timestamps():
+    assert netease.parse_lrc("plain text without timestamps") == []
+
+
+def test_parse_lrc_single_timestamp():
+    lines = netease.parse_lrc("[01:30.50]最后一句\n")
+    assert len(lines) == 1
+    assert lines[0].start == pytest.approx(90.5)
+    assert lines[0].end == pytest.approx(90.5)

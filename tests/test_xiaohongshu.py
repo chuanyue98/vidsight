@@ -235,3 +235,166 @@ def test_extract_note_pic_is_none_without_images(monkeypatch):
 
     assert item.info.pic is None
     assert item.info.owner_pic == "https://example.com/noimg-avatar.jpg"
+
+
+# --- New tests for uncovered paths ---
+
+def test_extract_video_without_desc_no_transcript(monkeypatch):
+    note = {
+        "noteId": "v2",
+        "title": "视频",
+        "desc": "",
+        "user": {"nickname": "U", "avatar": "https://e.com/a.jpg"},
+        "video": {
+            "media": {"stream": {"h264": [{"masterUrl": "https://e.com/v.mp4"}]}},
+            "capa": {"duration": 15},
+        },
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/v2"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/v2")
+    assert item.info.content_type == "video"
+    assert item.info.description is None
+
+
+def test_extract_image_note_no_desc_no_transcript(monkeypatch):
+    note = {
+        "noteId": "i2",
+        "title": "纯图",
+        "desc": "",
+        "user": {"nickname": "U", "avatar": "https://e.com/a.jpg"},
+        "imageList": [{"urlDefault": "https://e.com/a.jpg"}],
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/i2"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/i2")
+    assert item.info.content_type == "note"
+    assert item.transcript is None
+    assert item.transcript_source is None
+    assert item.blocks == [{"type": "image", "src": "https://e.com/a.jpg"}]
+
+
+def test_fetch_page_url_error_fallback(monkeypatch):
+    import urllib.error
+
+    def fake_open(req, timeout=20):
+        raise urllib.error.URLError("fail")
+
+    monkeypatch.setattr(xiaohongshu.urllib.request, "urlopen", fake_open)
+    monkeypatch.setattr(xiaohongshu, "fetch_text", lambda url, **kw: "page content")
+
+    html, final_url = xiaohongshu.fetch_page("https://www.xiaohongshu.com/explore/x")
+    assert html == "page content"
+
+
+def test_extract_note_from_note_data(monkeypatch):
+    note = {"noteId": "nd1", "title": "From NoteData", "desc": "body"}
+    state = {"noteData": {"data": {"noteData": note}}}
+    result = xiaohongshu.extract_note(state)
+    assert result is note
+
+
+def test_extract_note_from_note_data_preload(monkeypatch):
+    note = {"noteId": "nd2", "title": "From Preload", "desc": "body"}
+    state = {"noteData": {"normalNotePreloadData": note}}
+    result = xiaohongshu.extract_note(state)
+    assert result is note
+
+
+def test_extract_note_note_data_empty(monkeypatch):
+    state = {"noteData": {}}
+    with pytest.raises(VideoSummaryError, match="未能从小红书页面中提取笔记内容"):
+        xiaohongshu.extract_note(state)
+
+
+def test_is_note_candidate_false_for_non_dict():
+    assert xiaohongshu.is_note_candidate("string") is False
+    assert xiaohongshu.is_note_candidate(123) is False
+    assert xiaohongshu.is_note_candidate(None) is False
+    assert xiaohongshu.is_note_candidate([]) is False
+
+
+def test_is_note_candidate_no_matching_keys():
+    assert xiaohongshu.is_note_candidate({"other": "value"}) is False
+
+
+def test_first_video_url_with_url_key():
+    result = xiaohongshu.first_video_url(
+        {"stream": {"h264": [{"url": "http://e.com/via-url.mp4"}]}}
+    )
+    assert result == "https://e.com/via-url.mp4"
+
+
+def test_first_video_url_with_src_key():
+    result = xiaohongshu.first_video_url(
+        {"media": {"src": "http://e.com/via-src.mp4"}}
+    )
+    assert result == "https://e.com/via-src.mp4"
+
+
+def test_image_urls_non_list():
+    assert xiaohongshu.image_urls(None) == []
+    assert xiaohongshu.image_urls("not list") == []
+
+
+def test_upgrade_scheme_non_http():
+    assert xiaohongshu.upgrade_scheme("ftp://e.com/file") is None
+    assert xiaohongshu.upgrade_scheme(None) is None
+    assert xiaohongshu.upgrade_scheme(123) is None
+
+
+def test_parse_note_id_item_path():
+    assert (
+        xiaohongshu.parse_note_id("https://www.xiaohongshu.com/item/abc123def456")
+        == "abc123def456"
+    )
+
+
+def test_parse_note_id_no_match():
+    assert xiaohongshu.parse_note_id("https://www.xiaohongshu.com/") is None
+
+
+def test_pick_image_url_falls_back_to_info_list_values():
+    item = {
+        "url": "",
+        "infoList": [
+            {"imageScene": "scene1", "url": "http://e.com/scene1.jpg"},
+        ],
+    }
+    assert xiaohongshu.pick_image_url(item) == "https://e.com/scene1.jpg"
+
+
+def test_pick_image_url_no_candidates():
+    item = {"url": "", "infoList": []}
+    assert xiaohongshu.pick_image_url(item) is None
+
+
+def test_build_blocks_empty_desc():
+    assert xiaohongshu.build_blocks("", []) == []
+
+
+def test_extract_image_note_without_nickname(monkeypatch):
+    note = {
+        "noteId": "nn",
+        "title": "无名",
+        "desc": "正文",
+        "user": {},
+        "imageList": [{"urlDefault": "https://e.com/a.jpg"}],
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/nn"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/nn")
+    assert item.info.author is None
+    assert item.info.owner_pic is None

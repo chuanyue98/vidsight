@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from core import VideoSummaryError
@@ -10,6 +12,15 @@ def test_match_x_status_url():
     assert twitter.match("https://x.com/KyrieCheungYep/status/2055862069636080011")
     assert twitter.match("https://twitter.com/example/status/12345")
     assert not twitter.match("https://x.com/example")
+
+
+def test_match_statuses_prefix():
+    assert twitter.match("https://twitter.com/example/statuses/12345")
+
+
+def test_match_mobile_host():
+    assert twitter.match("https://mobile.twitter.com/user/status/1")
+    assert twitter.match("https://www.x.com/user/status/1")
 
 
 def test_extract_public_text_tweet(monkeypatch):
@@ -267,3 +278,468 @@ def test_tweet_text_reads_note_tweet():
     )
 
     assert text == "Long note body"
+
+
+# --- New tests for uncovered paths ---
+
+def test_extract_both_methods_fail_raises_combined_error(monkeypatch):
+    monkeypatch.setattr(
+        twitter.ytdlp, "extract",
+        lambda url: (_ for _ in ()).throw(VideoSummaryError("yt-dlp failed")),
+    )
+    monkeypatch.setattr(
+        twitter, "fetch_tweet_result",
+        lambda status_id: (_ for _ in ()).throw(VideoSummaryError("syndication failed")),
+    )
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: {})
+
+    with pytest.raises(VideoSummaryError) as exc:
+        twitter.extract("https://x.com/user/status/12345")
+    assert "yt-dlp 错误" in str(exc.value)
+    assert "元数据错误" in str(exc.value)
+
+
+def test_extract_from_public_metadata_no_text_no_images_raises(monkeypatch):
+    monkeypatch.setattr(twitter, "try_fetch_tweet_result", lambda sid: {})
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: {})
+    monkeypatch.setattr(twitter, "fetch_article_metadata", lambda url: {})
+
+    with pytest.raises(VideoSummaryError, match="公开元数据中没有可总结的文字或媒体"):
+        twitter.extract_from_public_metadata("https://x.com/user/status/12345", "12345", None)
+
+
+def test_extract_from_public_metadata_fxtwitter_fallback(monkeypatch):
+    monkeypatch.setattr(twitter, "try_fetch_tweet_result", lambda sid: {})
+    monkeypatch.setattr(
+        twitter, "fetch_fxtwitter_result",
+        lambda url: {
+            "tweet": {
+                "url": "https://x.com/user/status/12345",
+                "author": {"screen_name": "user"},
+                "text": "fallback text",
+                "media": {},
+            }
+        },
+    )
+
+    item = twitter.extract_from_public_metadata("https://x.com/user/status/12345", "12345", None)
+    assert item.info.title == "fallback text"
+    assert item.info.content_type == "post"
+    assert item.transcript[0].text == "fallback text"
+
+
+def test_extract_metadata_with_article_url_from_error(monkeypatch):
+    monkeypatch.setattr(twitter, "try_fetch_tweet_result", lambda sid: {})
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: {})
+    monkeypatch.setattr(
+        twitter, "fetch_article_metadata",
+        lambda url: {"title": "Fallback Title", "description": "Fallback Desc"},
+    )
+
+    item = twitter.extract_from_public_metadata(
+        "https://x.com/user/status/12345", "12345",
+        article_url="https://x.com/i/article/999",
+    )
+    assert item.info.title == "Fallback Title"
+    assert item.transcript[0].text == "Fallback Desc"
+
+
+def test_fetch_tweet_result_http_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(request, timeout=20):
+        raise urllib.error.HTTPError(
+            "https://cdn.syndication.twimg.com/tweet-result?id=1",
+            404, "Not Found", {}, None,
+        )
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", fake_open)
+    with pytest.raises(VideoSummaryError, match="HTTP 404"):
+        twitter.fetch_tweet_result("1")
+
+
+def test_fetch_tweet_result_url_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(request, timeout=20):
+        raise urllib.error.URLError("timeout")
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", fake_open)
+    with pytest.raises(VideoSummaryError, match="timeout"):
+        twitter.fetch_tweet_result("1")
+
+
+def test_try_fetch_tweet_result_returns_empty_on_error():
+    result = twitter.try_fetch_tweet_result("invalid")
+    assert result == {}
+
+
+def test_fetch_fxtwitter_result_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(request, timeout=20):
+        raise urllib.error.URLError("failure")
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", fake_open)
+    assert twitter.fetch_fxtwitter_result("https://x.com/user/status/1") == {}
+
+
+def test_content_item_from_fxtwitter_no_tweet():
+    assert twitter.content_item_from_fxtwitter({"tweet": {}}, "12345") is None
+
+
+def test_content_item_from_fxtwitter_plain_text():
+    item = twitter.content_item_from_fxtwitter(
+        {
+            "tweet": {
+                "url": "https://x.com/user/status/12345",
+                "author": {"screen_name": "user"},
+                "text": "hello world",
+            }
+        },
+        "12345",
+    )
+    assert item is not None
+    assert item.info.title == "hello world"
+    assert item.transcript[0].text == "hello world"
+
+
+def test_content_item_from_fxtwitter_no_text_no_images():
+    assert twitter.content_item_from_fxtwitter(
+        {"tweet": {"url": "https://x.com/user/status/1", "author": {"screen_name": "u"}, "text": ""}},
+        "1",
+    ) is None
+
+
+def test_article_item_from_fxtwitter_article_missing_id():
+    from platforms.base import ContentItem
+    item = twitter.article_item_from_fxtwitter_article(
+        {"title": "No ID", "content": {"blocks": [{"type": "unstyled", "text": "body"}]}},
+        "12345", "https://x.com/u/status/12345", "u", "u",
+    )
+    assert isinstance(item, ContentItem)
+    assert item.info.metadata["article_url"] is None
+
+
+def test_article_item_preview_text_fallback():
+    item = twitter.article_item_from_fxtwitter_article(
+        {"title": "Preview", "preview_text": "preview body"},
+        "12345", "https://x.com/u/status/12345", "u", "u",
+    )
+    assert "preview body" in item.transcript[0].text
+
+
+def test_fxtwitter_article_blocks_non_dict():
+    assert twitter.fxtwitter_article_blocks({"content": {"blocks": ["string", {"type": "unstyled", "text": "valid"}]}}) == [
+        {"type": "text", "text": "valid"}
+    ]
+
+
+def test_fxtwitter_article_blocks_empty_text_skipped():
+    assert twitter.fxtwitter_article_blocks(
+        {"content": {"blocks": [{"type": "unstyled", "text": ""}]}}
+    ) == []
+
+
+def test_fxtwitter_article_blocks_heading_detection():
+    blocks = twitter.fxtwitter_article_blocks(
+        {"content": {"blocks": [{"type": "header-three", "text": "Sub"}]}}
+    )
+    assert blocks == [{"type": "heading", "text": "Sub"}]
+
+
+def test_fxtwitter_article_images_no_cover():
+    assert twitter.fxtwitter_article_images({}) == []
+
+
+def test_fxtwitter_article_images_no_media_info():
+    assert twitter.fxtwitter_article_images({"cover_media": {}}) == []
+
+
+def test_fxtwitter_images_no_photos():
+    assert twitter.fxtwitter_images({}) == []
+
+
+def test_fxtwitter_images_photo_missing_url():
+    assert twitter.fxtwitter_images({"photos": [{"no_url": True}]}) == []
+
+
+def test_fetch_article_metadata_url_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(request, timeout=20):
+        raise urllib.error.URLError("fail")
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", fake_open)
+    assert twitter.fetch_article_metadata("https://x.com/i/article/1") == {}
+
+
+def test_fetch_article_metadata_html_title_fallback(monkeypatch):
+    from email.message import EmailMessage
+
+    class FakeResponse:
+        def __init__(self):
+            msg = EmailMessage()
+            msg["content-type"] = "text/html; charset=utf-8"
+            self.headers = msg
+
+        def read(self):
+            return b"<html><title>Page Title</title><body></body></html>"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", lambda req, timeout=20: FakeResponse())
+    result = twitter.fetch_article_metadata("https://x.com/i/article/1")
+    assert result["title"] == "Page Title"
+    assert result["description"] == ""
+
+
+def test_fetch_article_metadata_none_url():
+    assert twitter.fetch_article_metadata(None) == {}
+
+
+def test_tweet_text_full_text():
+    assert twitter.tweet_text({"full_text": "full body"}) == "full body"
+
+
+def test_tweet_text_empty():
+    assert twitter.tweet_text({}) == ""
+
+
+def test_card_summary_list_binding_values():
+    card = {
+        "binding_values": [
+            {"key": "title", "value": {"string_value": "Card Title"}},
+            {"key": "description", "value": {"string_value": "Card Desc"}},
+        ]
+    }
+    text = twitter.tweet_text({"card": card})
+    assert "Card Title" in text
+
+
+def test_binding_value_text_dict_various_keys():
+    assert twitter.binding_value_text({"scribe_key": "scribe_value"}) == "scribe_value"
+
+
+def test_binding_value_text_non_dict_non_string():
+    assert twitter.binding_value_text(123) == ""
+    assert twitter.binding_value_text(None) == ""
+
+
+def test_nested_get_non_dict():
+    assert twitter.nested_get({"a": {"b": "not_a_dict"}}, ("a", "b", "c")) is None
+
+
+def test_meta_content_name_attribute():
+    html = '<meta name="description" content="hello world">'
+    assert twitter.meta_content(html, "description") == "hello world"
+
+
+def test_html_title():
+    assert twitter.html_title("<html><title>My Page</title></html>") == "My Page"
+
+
+def test_article_url_from_error_match():
+    err = VideoSummaryError("https://x.com/i/article/12345")
+    assert twitter.article_url_from_error(err) == "https://x.com/i/article/12345"
+
+
+def test_article_url_from_error_no_match():
+    assert twitter.article_url_from_error(VideoSummaryError("no url here")) is None
+
+
+def test_article_url_from_data_string():
+    assert twitter.article_url_from_data("check https://x.com/i/article/999 here") == "https://x.com/i/article/999"
+
+
+def test_article_url_from_data_nested():
+    data = {"nested": {"url": "https://twitter.com/i/article/888"}}
+    assert twitter.article_url_from_data(data) == "https://twitter.com/i/article/888"
+
+
+def test_article_url_from_data_http_upgrade():
+    assert twitter.article_url_from_data("http://twitter.com/i/article/777") == "https://twitter.com/i/article/777"
+
+
+def test_article_url_from_data_none():
+    assert twitter.article_url_from_data(None) is None
+
+
+def test_best_video_url_no_candidates():
+    assert twitter.best_video_url([]) is None
+
+
+def test_safe_int_error():
+    assert twitter.safe_int("not_a_number") == 0
+
+
+def test_parse_status_id_statuses_prefix():
+    assert twitter.parse_status_id("https://twitter.com/user/statuses/999") == "999"
+
+
+def test_canonical_url_with_screen_name():
+    assert twitter.canonical_url("12345", "user") == "https://x.com/user/status/12345"
+
+
+def test_canonical_url_without_screen_name():
+    assert twitter.canonical_url("12345") == "https://x.com/i/status/12345"
+
+
+def test_parse_status_id_no_match():
+    assert twitter.parse_status_id("https://x.com/explore") is None
+
+
+def test_match_invalid_scheme():
+    assert not twitter.match("ftp://x.com/user/status/1")
+
+
+def test_match_invalid_host():
+    assert not twitter.match("https://attacker.com/twitter.com/user/status/1")
+
+def test_card_summary_non_dict_values():
+    card = {"binding_values": {"title": "plain string", "description": "desc"}}
+    text = twitter.card_summary(card)
+    assert "plain string" in text
+
+def test_card_summary_article_url_only():
+    card = {"binding_values": {"card_url": "https://x.com/i/article/42"}}
+    text = twitter.card_summary(card)
+    assert "/i/article/" in text
+
+def test_tweet_text_card_summary():
+    data = {
+        "card": {
+            "binding_values": {
+                "title": {"string_value": "Card Summary Title"},
+            }
+        }
+    }
+    text = twitter.tweet_text(data)
+    assert text == "Card Summary Title"
+
+def test_tweet_text_article_summary():
+    data = {
+        "__typename": "Article",
+        "title": "Article Title",
+        "body": "Article body text",
+    }
+    text = twitter.tweet_text(data)
+    assert "Article Title" in text
+    assert "Article body text" in text
+
+def test_extract_tweet_with_article_url_in_data(monkeypatch):
+    monkeypatch.setattr(twitter.ytdlp, "extract", lambda url: (_ for _ in ()).throw(VideoSummaryError("no video")))
+    monkeypatch.setattr(
+        twitter, "fetch_tweet_result",
+        lambda sid: {
+            "text": "tweet with embedded article link",
+            "user": {"name": "User", "screen_name": "user"},
+            "__typename": "Article",
+            "article_results": {"result": {"title": "Embedded Article"}},
+        },
+    )
+    item = twitter.extract("https://x.com/user/status/12345")
+    assert "Embedded Article" in item.transcript[0].text or "tweet with embedded article" in item.transcript[0].text
+
+def test_article_item_without_body_uses_preview():
+    from platforms.base import ContentItem
+    item = twitter.article_item_from_fxtwitter_article(
+        {"id": "1", "title": "Title", "preview_text": "preview body"},
+        "12345", "https://x.com/u/status/12345", "u", "u", owner_pic="https://e.com/pic.jpg",
+    )
+    assert item.info.owner_pic == "https://e.com/pic.jpg"
+    assert "preview body" in item.transcript[0].text
+
+def test_content_item_from_fxtwitter_owner_pic_http_upgrade():
+    item = twitter.content_item_from_fxtwitter(
+        {
+            "tweet": {
+                "url": "https://x.com/u/status/1",
+                "author": {
+                    "screen_name": "u",
+                    "avatar_url": "http://pbs.twimg.com/pic.jpg",
+                },
+                "text": "hello",
+                "media": {"photos": [{"url": "https://e.com/p.jpg"}]},
+            }
+        },
+        "1",
+    )
+    assert item.info.owner_pic == "https://pbs.twimg.com/pic.jpg"
+
+def test_fxtwitter_images_photo_without_url_string():
+    assert twitter.fxtwitter_images({"photos": [{"media_url_https": "https://e.com/p.jpg"}]}) == ["https://e.com/p.jpg"]
+
+
+def test_fetch_tweet_result_json_error(monkeypatch):
+    class FakeResp:
+        def read(self):
+            return b"not json"
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", lambda req, timeout=20: FakeResp())
+    with pytest.raises(VideoSummaryError, match="不是有效 JSON"):
+        twitter.fetch_tweet_result("1")
+
+
+def test_match_http_scheme():
+    assert twitter.match("http://x.com/user/status/1")
+
+
+def test_fetch_fxtwitter_result_json_error(monkeypatch):
+    class FakeResp:
+        def read(self):
+            return b"not json"
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", lambda req, timeout=20: FakeResp())
+    assert twitter.fetch_fxtwitter_result("https://x.com/user/status/1") == {}
+
+
+def test_card_summary_non_dict_values():
+    assert twitter.card_summary(123) == ""
+    assert twitter.card_summary("string") == ""
+
+
+def test_card_summary_values_not_dict():
+    card = {"binding_values": {"key": 123}}
+    assert twitter.card_summary(card) == ""
+
+
+def test_article_url_from_data_no_match():
+    assert twitter.article_url_from_data([1, 2, 3]) is None
+
+
+def test_collect_article_strings_from_list():
+    candidates: list[str] = []
+    twitter.collect_article_strings([{"__typename": "Article", "text": "item1"}, {"text": "item2"}], candidates)
+    assert candidates
+
+
+def test_extract_from_public_metadata_no_text_with_fxtwitter_item(monkeypatch):
+    monkeypatch.setattr(twitter, "try_fetch_tweet_result", lambda sid: {})
+    monkeypatch.setattr(
+        twitter, "fetch_fxtwitter_result",
+        lambda url: {
+            "tweet": {
+                "url": "https://x.com/u/status/1",
+                "author": {"screen_name": "u"},
+                "text": "",
+                "media": {"photos": [{"url": "https://e.com/p.jpg"}]},
+            }
+        },
+    )
+    monkeypatch.setattr(twitter, "fetch_article_metadata", lambda url: {})
+    item = twitter.extract_from_public_metadata("https://x.com/u/status/1", "1", None)
+    assert item is not None
+    assert item.images == ["https://e.com/p.jpg"]

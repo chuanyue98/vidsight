@@ -1,0 +1,498 @@
+import os
+import json
+import sqlite3
+import pytest
+import httpx
+from unittest.mock import patch, MagicMock
+from dataclasses import asdict
+
+import web.app
+from web.app import app, init_db
+from web.library import AnalysisNotFound
+from platforms.base import ContentInfo, ContentItem
+from core import SubtitleLine, VideoSummaryError
+
+
+@pytest.fixture
+def test_db(tmp_path):
+    db_file = tmp_path / "test_library.db"
+    with patch("web.app.DB_PATH", db_file):
+        init_db()
+        yield str(db_file)
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+async def client(test_db):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+def _insert_analysis(conn, id, **overrides):
+    defaults = dict(
+        id=id, title="Test", owner="Tester", source="bilibili",
+        plain_text="hello",
+        lines_json=json.dumps([{"start": 0, "end": 1, "text": "hello"}]),
+        summary=json.dumps({"title": "Summary", "overview": "Test", "key_points": [],
+                            "chapter_outline": [], "keywords": [], "action_items": []}),
+    )
+    defaults.update(overrides)
+    cols = ", ".join(defaults.keys())
+    vals = ", ".join(["?"] * len(defaults))
+    conn.execute(f"INSERT INTO analyses ({cols}) VALUES ({vals})", tuple(defaults.values()))
+
+
+# ---- infer_platform (line 153) ----
+
+# ---- lifespan (lines 88-90) ----
+
+@pytest.mark.anyio
+async def test_lifespan():
+    with patch("web.app.init_db") as mock_init, \
+         patch("web.app.prepare_archive_dir") as mock_prep:
+        async with web.app.lifespan(web.app.app):
+            pass
+    mock_init.assert_called_once()
+    mock_prep.assert_called_once()
+
+
+# ---- prepare_archive_dir (line 145) ----
+
+def test_prepare_archive_dir():
+    with patch("web.app.repo_prepare_archive_dir") as mock_fn:
+        web.app.prepare_archive_dir()
+        mock_fn.assert_called_once_with(web.app.ARCHIVE_DIR, web.app.LEGACY_ARCHIVE_DIR)
+
+
+# ---- save_analysis (line 157) ----
+
+def test_save_analysis():
+    with patch("web.app.repo_save_analysis") as mock_fn:
+        payload = {"video": {"id": "test"}, "transcript": {}, "summary": {}}
+        web.app.save_analysis(payload)
+        mock_fn.assert_called_once_with(payload, web.app.DB_PATH)
+
+
+def test_infer_platform():
+    assert web.app.infer_platform("https://www.bilibili.com/video/BV123") == "bilibili"
+    assert web.app.infer_platform("https://x.com/user/status/1") == "twitter"
+    assert web.app.infer_platform(None, "asr") == "local"
+    assert web.app.infer_platform(None, None) == "unknown"
+
+
+# ---- GET / (line 162) ----
+
+@pytest.mark.anyio
+async def test_index_returns_html(client):
+    resp = await client.get("/")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/html")
+
+
+# ---- GET /api/config (lines 170-171) ----
+
+@pytest.mark.anyio
+async def test_get_config_with_key(client):
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "sk-xxx"}):
+        resp = await client.get("/api/config")
+    assert resp.status_code == 200
+    assert resp.json() == {"has_env_api_key": True}
+
+
+@pytest.mark.anyio
+async def test_get_config_without_key(client):
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.get("/api/config")
+    assert resp.status_code == 200
+    assert resp.json() == {"has_env_api_key": False}
+
+
+# ---- POST /api/analyses/{id}/resummarize (lines 181-213) ----
+
+@pytest.mark.anyio
+async def test_resummarize_llm(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "BVresummarize-llm",
+                         source_url="https://bilibili.com/video/BV123",
+                         duration=120, pic="http://example.com/pic.jpg",
+                         description="desc")
+
+    mock_summary = {"title": "New Summary", "overview": "Overview", "key_points": []}
+    with patch("web.app.summarize_with_llm", return_value=mock_summary) as mock_llm:
+        resp = await client.post(
+            "/api/analyses/BVresummarize-llm/resummarize",
+            json={"api_key": "test-key", "model": "deepseek-chat"},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["summary"] == mock_summary
+    assert mock_llm.called
+
+
+@pytest.mark.anyio
+async def test_resummarize_local(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "BVresummarize-local",
+                         source_url="https://bilibili.com/video/BV123",
+                         duration=120, pic="http://example.com/pic.jpg",
+                         description="desc")
+
+    mock_summary = {"title": "Local Summary", "overview": "Local", "key_points": []}
+    with patch("web.app.summarize_locally", return_value=mock_summary) as mock_local, \
+         patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.post(
+            "/api/analyses/BVresummarize-local/resummarize",
+            json={},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["summary"] == mock_summary
+    assert mock_local.called
+
+
+@pytest.mark.anyio
+async def test_resummarize_not_found(client):
+    resp = await client.post("/api/analyses/nonexistent/resummarize", json={})
+    assert resp.status_code == 404
+    assert "未找到" in resp.json()["detail"]
+
+
+# ---- POST /api/analyses/{id}/ask - edge cases (lines 226, 230, 237-238) ----
+
+@pytest.mark.anyio
+async def test_ask_question_no_context(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, owner, source, plain_text, lines_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, ("BVask-nocontext", "Ask No Context", "Tester", "bilibili",
+              "", json.dumps([]), json.dumps({"title": "S"})))
+
+    resp = await client.post(
+        "/api/analyses/BVask-nocontext/ask",
+        json={"question": "hi", "api_key": "test-key"},
+    )
+    assert resp.status_code == 400
+    assert "没有可用于问答的文本内容" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_ask_question_video_summary_error(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, owner, source, plain_text, lines_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, ("BVask-error", "Ask Error", "Tester", "bilibili",
+              "some content", json.dumps([]), json.dumps({"title": "S"})))
+
+    with patch("web.app.answer_question", side_effect=VideoSummaryError("API call failed")):
+        resp = await client.post(
+            "/api/analyses/BVask-error/ask",
+            json={"question": "why?", "api_key": "test-key"},
+        )
+    assert resp.status_code == 502
+    assert "API call failed" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_ask_question_analysis_not_found_dead_code(client):
+    with patch("web.app.load_analysis_detail", side_effect=AnalysisNotFound("test")):
+        resp = await client.post(
+            "/api/analyses/any-id/ask",
+            json={"question": "hi", "api_key": "test-key"},
+        )
+    assert resp.status_code == 404
+
+
+# ---- POST /api/analyses/{id}/sync - error path (lines 248-250) ----
+
+@pytest.mark.anyio
+async def test_sync_record_error(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVsync-err", "Sync Error", json.dumps({"title": "S"})))
+
+    with patch("web.sync.sync_analysis", side_effect=Exception("Something went wrong")):
+        resp = await client.post(
+            "/api/analyses/BVsync-err/sync",
+            json={"notion_api_key": "bad"},
+        )
+    assert resp.status_code == 500
+    assert "笔记同步失败" in resp.json()["detail"]
+
+
+# ---- POST /api/analyses/{id}/rewrite - edge cases (lines 256, 259-260, 281-282) ----
+
+@pytest.mark.anyio
+async def test_rewrite_no_api_key(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVrewrite-nokey", "No Key", json.dumps({"overview": "old"})))
+
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.post(
+            "/api/analyses/BVrewrite-nokey/rewrite",
+            json={"style": "concise", "api_key": ""},
+        )
+    assert resp.status_code == 400
+    assert "API Key" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_rewrite_not_found_dead_code(client):
+    with patch("web.app.load_analysis_detail", side_effect=AnalysisNotFound("test")):
+        resp = await client.post(
+            "/api/analyses/nonexistent/rewrite",
+            json={"style": "concise", "api_key": "test-key"},
+        )
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_rewrite_exception(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVrewrite-exc", "Rewrite Exc", json.dumps({"overview": "old"})))
+
+    with patch("web.app.rewrite_summary", side_effect=Exception("Rewrite failed")):
+        resp = await client.post(
+            "/api/analyses/BVrewrite-exc/rewrite",
+            json={"style": "concise", "api_key": "test-key"},
+        )
+    assert resp.status_code == 502
+    assert "Rewrite failed" in resp.json()["detail"]
+
+
+# ---- POST /api/analyses/{id}/proofread - edge cases (lines 288, 291-292, 296, 334-335) ----
+
+@pytest.mark.anyio
+async def test_proofread_no_api_key(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, lines_json, plain_text, timestamped_text)
+            VALUES (?, ?, ?, ?, ?)
+        """, ("BVproof-nokey", "No Key",
+              json.dumps([{"start": 0, "end": 1, "text": "hello"}]),
+              "hello", "[0-1] hello"))
+
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.post(
+            "/api/analyses/BVproof-nokey/proofread",
+            json={"api_key": ""},
+        )
+    assert resp.status_code == 400
+    assert "API Key" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_proofread_not_found_dead_code(client):
+    with patch("web.app.load_analysis_detail", side_effect=AnalysisNotFound("test")):
+        resp = await client.post(
+            "/api/analyses/nonexistent/proofread",
+            json={"api_key": "test-key"},
+        )
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_proofread_no_lines(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, lines_json, plain_text, timestamped_text)
+            VALUES (?, ?, ?, ?, ?)
+        """, ("BVproof-nolines", "No Lines",
+              json.dumps([]), "", ""))
+
+    resp = await client.post(
+        "/api/analyses/BVproof-nolines/proofread",
+        json={"api_key": "test-key"},
+    )
+    assert resp.status_code == 400
+    assert "没有可校对的字幕" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_proofread_exception(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, lines_json, plain_text, timestamped_text)
+            VALUES (?, ?, ?, ?, ?)
+        """, ("BVproof-exc", "Proof Exc",
+              json.dumps([{"start": 0, "end": 1, "text": "hello"}]),
+              "hello", "[0-1] hello"))
+
+    with patch("web.app.proofread_subtitles", side_effect=Exception("Proof failed")):
+        resp = await client.post(
+            "/api/analyses/BVproof-exc/proofread",
+            json={"api_key": "test-key"},
+        )
+    assert resp.status_code == 502
+    assert "Proof failed" in resp.json()["detail"]
+
+
+# ---- POST /api/analyze/local - error paths (lines 424-425, 431-432) ----
+
+@pytest.mark.anyio
+async def test_analyze_local_exception(client):
+    service_mock = MagicMock()
+    service_mock.analyze_local_file = MagicMock(side_effect=Exception("something broke"))
+
+    with patch("web.app.build_analysis_service", return_value=service_mock):
+        response = await client.post(
+            "/api/analyze/local",
+            files={"file": ("test.mp3", b"fake", "audio/mpeg")},
+        )
+    assert response.status_code == 200
+    body = await response.aread()
+    assert "本地解析错误" in body.decode("utf-8")
+
+
+@pytest.mark.anyio
+async def test_analyze_local_cleanup_oserror(client):
+    from pathlib import Path
+
+    service_mock = MagicMock()
+
+    async def fake_analyze_local_file(**kwargs):
+        yield {"done": True, "payload": {"video": {"id": "local-1"}}}
+
+    service_mock.analyze_local_file = fake_analyze_local_file
+
+    with patch("web.app.build_analysis_service", return_value=service_mock):
+        with patch.object(Path, "unlink", side_effect=OSError("permission denied")):
+            response = await client.post(
+                "/api/analyze/local",
+                files={"file": ("test.mp3", b"fake", "audio/mpeg")},
+            )
+            assert response.status_code == 200
+            body = await response.aread()
+            assert b"done" in body
+
+
+# ---- DELETE /api/analyses (line 452) ----
+
+@pytest.mark.anyio
+async def test_delete_analyses_batch(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        for i in range(3):
+            conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)",
+                         (f"BVbatch-{i}", f"Batch {i}"))
+
+    resp = await client.request("DELETE", "/api/analyses", json={"ids": ["BVbatch-0", "BVbatch-1"]})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["deleted"] == 2
+
+    resp2 = await client.get("/api/analyses")
+    remaining = [item["id"] for item in resp2.json()["items"]]
+    assert "BVbatch-2" in remaining
+    assert "BVbatch-0" not in remaining
+
+
+# ---- DELETE /api/analyses/all/clear (line 457) ----
+
+@pytest.mark.anyio
+async def test_clear_all_analyses(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", ("BVclear-1", "Clear 1"))
+        conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", ("BVclear-2", "Clear 2"))
+
+    resp = await client.delete("/api/analyses/all/clear")
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] == 2
+
+    resp2 = await client.get("/api/analyses")
+    assert resp2.json()["total"] == 0
+
+
+# ---- DELETE /api/analyses/{id} - 404 (lines 476-477) ----
+
+@pytest.mark.anyio
+async def test_delete_analysis_not_found(client):
+    resp = await client.delete("/api/analyses/nonexistent")
+    assert resp.status_code == 404
+    assert "未找到" in resp.json()["detail"]
+
+
+# ---- GET /api/analyses/{id}/export/markdown (lines 494-498) ----
+
+@pytest.mark.anyio
+async def test_export_markdown_success(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, owner, source, plain_text, lines_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, ("BVmd", "Markdown Test", "Tester", "bilibili", "content",
+              json.dumps([{"start": 0, "end": 1, "text": "hello"}]),
+              json.dumps({"title": "Summary", "overview": "Test", "key_points": ["p1"],
+                          "chapter_outline": [], "keywords": ["k1"], "action_items": []})))
+
+    resp = await client.get("/api/analyses/BVmd/export/markdown")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/markdown")
+    body = resp.content.decode("utf-8")
+    assert "Markdown Test" in body
+
+
+@pytest.mark.anyio
+async def test_export_markdown_not_found(client):
+    with patch("web.app.load_analysis_detail", return_value=None):
+        resp = await client.get("/api/analyses/nonexistent/export/markdown")
+    assert resp.status_code == 404
+
+
+# ---- GET /api/analyses/{id}/export/srt (lines 503-507) ----
+
+@pytest.mark.anyio
+async def test_export_srt_success(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, owner, source, plain_text, lines_json, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, ("BVsrt", "SRT Test", "Tester", "bilibili", "hello world",
+              json.dumps([{"start": 1.5, "end": 4.2, "text": "hello world"}]),
+              json.dumps({"title": "Summary"})))
+
+    resp = await client.get("/api/analyses/BVsrt/export/srt")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/plain")
+    body = resp.content.decode("utf-8")
+    assert "1" in body
+
+
+@pytest.mark.anyio
+async def test_export_srt_no_transcript(client):
+    with patch("web.app.load_analysis_detail", return_value={"video": {"title": "test"}}):
+        resp = await client.get("/api/analyses/nonexistent/export/srt")
+    assert resp.status_code == 404
+    assert "未找到字幕记录" in resp.json()["detail"]
+
+
+# ---- GET /api/analyses/{id}/export/vtt - 404 (line 514) ----
+
+@pytest.mark.anyio
+async def test_export_vtt_no_transcript(client):
+    with patch("web.app.load_analysis_detail", return_value={"video": {"title": "test"}}):
+        resp = await client.get("/api/analyses/nonexistent/export/vtt")
+    assert resp.status_code == 404
+    assert "未找到" in resp.json()["detail"]
+
+
+# ---- GET /api/analyses/{id}/export/text - 404 (line 523) ----
+
+@pytest.mark.anyio
+async def test_export_text_no_transcript(client):
+    with patch("web.app.load_analysis_detail", return_value={"video": {"title": "test"}}):
+        resp = await client.get("/api/analyses/nonexistent/export/text")
+    assert resp.status_code == 404
+    assert "未找到" in resp.json()["detail"]

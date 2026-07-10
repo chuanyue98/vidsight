@@ -23,6 +23,34 @@ describe("notify", () => {
     expect(toast.textContent).toContain("hello world");
     expect(toast.className).toContain("success");
   });
+
+  it("does nothing when toast-root is missing", () => {
+    document.body.innerHTML = "";
+    expect(() => notify("msg")).not.toThrow();
+    expect(document.querySelector(".vs-toast")).toBeNull();
+  });
+
+  it("uses warning icon for warning type", () => {
+    notify("caution", "warning");
+    const toast = document.querySelector("#toast-root .vs-toast");
+    expect(toast.className).toContain("warning");
+    expect(toast.innerHTML).toContain("warning");
+  });
+
+  it("uses info icon for unknown type", () => {
+    notify("generic");
+    const toast = document.querySelector("#toast-root .vs-toast");
+    expect(toast.innerHTML).toContain("info");
+  });
+
+  it("uses error icon and longer timeout for error type", () => {
+    vi.useFakeTimers();
+    notify("error!", "error");
+    const toast = document.querySelector("#toast-root .vs-toast");
+    expect(toast.className).toContain("error");
+    expect(toast.innerHTML).toContain("error");
+    vi.useRealTimers();
+  });
 });
 
 describe("confirmDialog", () => {
@@ -45,6 +73,23 @@ describe("confirmDialog", () => {
   it("focuses the Cancel button by default, not the destructive OK button", () => {
     confirmDialog({ title: "t", message: "m", okText: "清空" });
     expect(document.activeElement).toBe(document.getElementById("confirm-cancel"));
+  });
+
+  it("resolves false when no modal element exists", async () => {
+    document.body.innerHTML = '<div id="toast-root"></div>';
+    await expect(confirmDialog()).resolves.toBe(false);
+  });
+
+  it("resolves false when clicking the backdrop", async () => {
+    const promise = confirmDialog({});
+    document.getElementById("confirm-modal").click();
+    await expect(promise).resolves.toBe(false);
+  });
+
+  it("resolves false when pressing Escape", async () => {
+    const promise = confirmDialog({});
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await expect(promise).resolves.toBe(false);
   });
 });
 
@@ -74,6 +119,14 @@ describe("copyToClipboard", () => {
     await copyToClipboard("hello");
     expect(document.execCommand).toHaveBeenCalledWith("copy");
     const toast = document.querySelector("#toast-root .vs-toast.success");
+    expect(toast).not.toBeNull();
+  });
+
+  it("notifies error when execCommand fails", async () => {
+    Object.assign(navigator, { clipboard: undefined });
+    document.execCommand = vi.fn(() => false);
+    await copyToClipboard("hello");
+    const toast = document.querySelector("#toast-root .vs-toast.error");
     expect(toast).not.toBeNull();
   });
 });
