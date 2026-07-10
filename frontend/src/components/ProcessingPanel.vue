@@ -27,6 +27,8 @@ const durationLabel = ref("--:--");
 const platformLabel = ref("...");
 const sourceLabel = ref("...");
 const titleText = ref("...");
+const asrProgress = ref(0);
+const asrActive = ref(false);
 const progressWidth = ref("0%");
 const stepsDoneText = ref("0");
 const percentText = ref("0%");
@@ -108,6 +110,8 @@ function resetUi() {
   activeStepIdx.value = 0;
   doneStepCount.value = 0;
   progressWidth.value = "5%";
+  asrProgress.value = 0;
+  asrActive.value = false;
 
   startTime = Date.now();
   if (intervalHandle) clearInterval(intervalHandle);
@@ -170,6 +174,14 @@ async function readStream(res, activeRunId) {
           footerMsg.value = STEPS[data.step]?.detail || "正在处理解析结果。";
           statusTitle.value = STEPS[data.step]?.label || "解析中";
           statusTag.value = `STEP ${Math.min(data.step + 1, STEPS.length)}/${STEPS.length}`;
+        }
+
+        if (typeof data.asr_progress === "number") {
+          asrProgress.value = data.asr_progress;
+          asrActive.value = true;
+        }
+        if (data.step !== undefined && data.step !== 1) {
+          asrActive.value = false;
         }
 
         if (data.video) {
@@ -501,6 +513,23 @@ defineExpose({ startParse, handleFileUpload, startBatchParse });
   </div>
 
   <div>
+    <div
+      v-if="asrActive"
+      class="vs-asr-bar"
+    >
+      <div class="vs-asr-label">
+        ASR 转写中...
+      </div>
+      <div class="vs-asr-track">
+        <div
+          class="vs-asr-fill"
+          :style="{ width: (asrProgress * 100) + '%' }"
+        />
+      </div>
+      <div class="vs-asr-pct">
+        {{ Math.round(asrProgress * 100) }}%
+      </div>
+    </div>
     <div class="vs-progress">
       <div
         id="proc-progress-bar"

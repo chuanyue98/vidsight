@@ -441,6 +441,12 @@
   transition: width 500ms var(--ease-out);
 }
 
+.vs-asr-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.vs-asr-label { font-size: 11px; color: var(--fg-subtle); white-space: nowrap; }
+.vs-asr-track { flex: 1; height: 4px; background: var(--bg-hover); border-radius: 2px; overflow: hidden; }
+.vs-asr-fill { height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.3s var(--ease-out); }
+.vs-asr-pct { font-family: var(--font-mono); font-size: 11px; color: var(--fg-muted); min-width: 32px; text-align: right; }
+
 @keyframes vs-spin { to { transform: rotate(360deg); } }
 .vs-spin {
   width: 14px; height: 14px; flex-shrink: 0;

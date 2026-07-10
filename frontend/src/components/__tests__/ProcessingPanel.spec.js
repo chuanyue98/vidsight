@@ -251,6 +251,49 @@ describe("ProcessingPanel", () => {
     vi.useRealTimers();
   });
 
+  it("asr_progress in SSE data updates asrProgress and shows the ASR bar", async () => {
+    const sse = makeSseStream();
+    mockStreamOnce(uploadLocalAnalysis, sse);
+    const wrapper = mountPanel();
+
+    const file = new File(["content"], "test.mp4", { type: "video/mp4" });
+    wrapper.vm.handleFileUpload(file);
+    await flushPromises();
+
+    sse.push({ step: 1, asr_progress: 0.3 });
+    await flushPromises();
+    expect(wrapper.find(".vs-asr-bar").exists()).toBe(true);
+    expect(wrapper.find(".vs-asr-pct").text()).toBe("30%");
+
+    sse.push({ step: 1, asr_progress: 0.8 });
+    await flushPromises();
+    expect(wrapper.find(".vs-asr-pct").text()).toBe("80%");
+
+    sse.close();
+    await flushPromises();
+  });
+
+  it("ASR bar hides when step moves past 1", async () => {
+    const sse = makeSseStream();
+    mockStreamOnce(uploadLocalAnalysis, sse);
+    const wrapper = mountPanel();
+
+    const file = new File(["content"], "test.mp4", { type: "video/mp4" });
+    wrapper.vm.handleFileUpload(file);
+    await flushPromises();
+
+    sse.push({ step: 1, asr_progress: 0.5 });
+    await flushPromises();
+    expect(wrapper.find(".vs-asr-bar").exists()).toBe(true);
+
+    sse.push({ step: 2 });
+    await flushPromises();
+    expect(wrapper.find(".vs-asr-bar").exists()).toBe(false);
+
+    sse.close();
+    await flushPromises();
+  });
+
   it("handleFileUpload success path logs 'upload analysis complete', not 'analysis complete'", async () => {
     const sse = makeSseStream();
     mockStreamOnce(uploadLocalAnalysis, sse);
