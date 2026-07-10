@@ -2,7 +2,7 @@
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
-import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -23,9 +23,24 @@ const SECTIONS = [
 ];
 
 const form = reactive({ ...FIELD_DEFAULTS });
+const dirty = ref(false);
+const suppressDirty = ref(false);
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
+
+watch(form, () => {
+  if (!suppressDirty.value) dirty.value = true;
+}, { deep: true });
+
+function onBeforeUnload(e) {
+  if (dirty.value) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+}
+onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
 
 const availableModels = ref([]);
 const fetchingModels = ref(false);
@@ -96,20 +111,6 @@ function onAddProvider() {
   onSwitchProvider();
 }
 
-function onSaveProvider() {
-  const provider = providers.value.find((p) => p.id === activeProviderId.value);
-  if (!provider) return;
-  const temp = parseFloat(form.temperature);
-  saveProvider({
-    ...provider,
-    api_base: form.api_base,
-    api_key: form.api_key,
-    model: form.model,
-    temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
-  });
-  notify(`Provider「${provider.name}」已保存`, "success");
-}
-
 function onDeleteProvider() {
   const provider = providers.value.find((p) => p.id === activeProviderId.value);
   if (!provider) return;
@@ -123,6 +124,7 @@ function onDeleteProvider() {
 }
 
 function load() {
+  suppressDirty.value = true;
   const skipKeys = ["api_base", "api_key", "model", "temperature"];
   for (const k of Object.keys(FIELD_DEFAULTS)) {
     if (skipKeys.includes(k)) continue;
@@ -133,14 +135,26 @@ function load() {
     }
   }
   loadProviders();
+  suppressDirty.value = false;
+  dirty.value = false;
 }
 
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
-function onSave() {
-  const skipKeys = ["api_base", "api_key", "model", "temperature"];
+function onSaveAll() {
+  const active = getActiveProvider();
+  if (active) {
+    const temp = parseFloat(form.temperature);
+    saveProvider({
+      ...active,
+      api_base: form.api_base,
+      api_key: form.api_key,
+      model: form.model,
+      temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
+    });
+  }
   for (const k of Object.keys(FIELD_DEFAULTS)) {
-    if (skipKeys.includes(k)) continue;
+    if (PROVIDER_FIELDS.includes(k)) continue;
     if (CHECKBOX_KEYS.includes(k)) {
       localStorage.setItem(k, String(form[k]));
     } else if (String(form[k]).trim() === "") {
@@ -149,6 +163,7 @@ function onSave() {
       localStorage.setItem(k, form[k]);
     }
   }
+  dirty.value = false;
   notify("配置已保存", "success");
 }
 
@@ -236,13 +251,7 @@ onBeforeUnmount(() => observer?.disconnect());
           >
             新增
           </button>
-          <button
-            type="button"
-            class="vs-btn sm"
-            @click="onSaveProvider"
-          >
-            保存
-          </button>
+
           <button
             type="button"
             class="vs-btn sm"
@@ -598,7 +607,7 @@ onBeforeUnmount(() => observer?.disconnect());
           id="btn-settings-save"
           class="vs-btn primary"
           style="width: 100%; justify-content: center;"
-          @click="onSave"
+          @click="onSaveAll"
         >
           保存配置
         </button>

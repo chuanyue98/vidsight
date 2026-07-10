@@ -16,6 +16,7 @@ vi.mock("../../lib/api.js", async (importOriginal) => {
     saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
     deleteProvider: vi.fn(),
     DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2 },
+    PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature"],
     getConfigBool: actual.getConfigBool,
   };
 });
@@ -26,6 +27,7 @@ import {
   saveProvider,
   setActiveProvider,
   deleteProvider,
+  PROVIDER_FIELDS,
 } from "../../lib/api.js";
 
 const MOCK_PROVIDER = { id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5 };
@@ -119,14 +121,15 @@ describe("SettingsPanel", () => {
     wrapper.unmount();
   });
 
-  it("保存当前 provider 并通知", async () => {
+  it("统一保存按钮保存 provider 并通知", async () => {
     const wrapper = mount(SettingsPanel, { props: { active: true } });
     await wrapper.get("#api_base").setValue("https://updated.com/v1");
-    await wrapper.findAll("button").filter((b) => b.text() === "保存")[0].trigger("click");
+    await wrapper.get("#btn-settings-save").trigger("click");
+    await flushPromises();
     expect(saveProvider).toHaveBeenCalledWith(
       expect.objectContaining({ id: "prov-1", api_base: "https://updated.com/v1" }),
     );
-    expect(notify).toHaveBeenCalledWith("Provider「Test」已保存", "success");
+    expect(notify).toHaveBeenCalledWith("配置已保存", "success");
   });
 
   it("最后一个 provider 不允许删除", async () => {
