@@ -315,8 +315,7 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
 
   <div
     v-if="loading"
-    class="grid"
-    style="grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));"
+    class="vs-recent-grid"
   >
     <div
       v-for="n in 6"

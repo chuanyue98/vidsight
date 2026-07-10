@@ -1,9 +1,11 @@
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
-import { onBeforeRouteLeave } from "vue-router";
+import { useAppStore } from "../stores/app.js";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
 import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+
+const store = useAppStore();
 
 const theme = ref(localStorage.getItem("vidsight_theme") || "dark");
 
@@ -32,30 +34,23 @@ const SECTIONS = [
 ];
 
 const form = reactive({ ...FIELD_DEFAULTS });
-const dirty = ref(false);
 const suppressDirty = ref(false);
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
 
 watch(form, () => {
-  if (!suppressDirty.value) dirty.value = true;
+  if (!suppressDirty.value) store.settingsDirty = true;
 }, { deep: true });
 
 function onBeforeUnload(e) {
-  if (dirty.value) {
+  if (store.settingsDirty) {
     e.preventDefault();
     e.returnValue = "";
   }
 }
 onMounted(() => window.addEventListener("beforeunload", onBeforeUnload));
 onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload));
-
-onBeforeRouteLeave((to) => {
-  if (dirty.value) {
-    return confirm("有未保存的配置更改，确定要离开吗？");
-  }
-});
 
 const availableModels = ref([]);
 const fetchingModels = ref(false);
@@ -151,7 +146,7 @@ function load() {
   }
   loadProviders();
   suppressDirty.value = false;
-  dirty.value = false;
+  store.settingsDirty = false;
 }
 
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
@@ -178,7 +173,7 @@ function onSaveAll() {
       localStorage.setItem(k, form[k]);
     }
   }
-  dirty.value = false;
+  store.settingsDirty = false;
   notify("配置已保存", "success");
 }
 

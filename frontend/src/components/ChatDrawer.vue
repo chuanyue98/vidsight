@@ -39,7 +39,10 @@ function saveMessages() {
 }
 
 function loadMessages() {
-  if (!props.videoId) return;
+  if (!props.videoId) {
+    resetChat();
+    return;
+  }
   if (chatAbortController.value) {
     chatAbortController.value.abort();
     chatAbortController.value = null;
@@ -95,8 +98,24 @@ async function sendChatMessage() {
   }
   chatAbortController.value = new AbortController();
 
+  const signal = chatAbortController.value.signal;
   try {
-    const { answer } = await askQuestion(activeId, q, [...chatHistory]);
+    const { answer } = await Promise.race([
+      askQuestion(activeId, q, [...chatHistory]),
+      new Promise((_, reject) => {
+        if (signal.aborted) {
+          const err = new Error("The operation was aborted");
+          err.name = "AbortError";
+          reject(err);
+          return;
+        }
+        signal.addEventListener("abort", () => {
+          const err = new Error("The operation was aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      }),
+    ]);
     // The user may have switched to a different record while this request
     // was in flight (resetChat already cleared chatHistory/chatBusy for the
     // new one) — discard the stale result instead of polluting the new
@@ -107,7 +126,7 @@ async function sendChatMessage() {
     chatHistory.push({ role: "user", content: q });
     chatHistory.push({ role: "assistant", content: text });
   } catch (err) {
-    if (err.name === 'AbortError') return;
+    if (err.name === "AbortError") return;
     if (props.videoId !== activeId) return;
     reportError("[Chat] ask failed", err);
     pending.html = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;
@@ -227,7 +246,7 @@ onUnmounted(() => window.removeEventListener("keydown", onEscape));
               v-if="chatBusy"
               id="btn-chat-stop"
               class="vs-btn sm"
-              @click="chatAbortController.value?.abort()"
+              @click="chatAbortController?.abort()"
             >
               停止
             </button>

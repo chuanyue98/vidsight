@@ -19,6 +19,7 @@ export const useAppStore = defineStore("app", () => {
 
   const isProofreading = ref(false);
   const proofreadingTargetId = ref(null);
+  const settingsDirty = ref(false);
 
   let _viewDetail = null;
   let _onLibraryChanged = null;
@@ -65,7 +66,7 @@ export const useAppStore = defineStore("app", () => {
     libraryItems, libraryTotal, chatOpen, rewriteOpen,
     currentlyLoadingId, libraryRefreshTick,
     transcript, readingVideoId,
-    isProofreading, proofreadingTargetId,
+    isProofreading, proofreadingTargetId, settingsDirty,
     registerShowScreen, registerViewDetail, registerOnLibraryChanged,
     registerOnProcessingStart, registerOnProcessingComplete, registerOnProcessingExit,
     registerSeekTo, registerUpdatePlayback,

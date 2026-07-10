@@ -161,7 +161,11 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
 
   const signal = options.signal;
   if (signal) {
-    signal.addEventListener("abort", () => controller.abort());
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener("abort", () => controller.abort());
+    }
   }
 
   try {
@@ -172,6 +176,9 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
     return response;
   } catch (err) {
     if (err.name === "AbortError") {
+      if (options.signal?.aborted) {
+        throw err;
+      }
       throw new Error("请求超时，请检查网络或后端服务", { cause: err });
     }
     throw err;
