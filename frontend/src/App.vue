@@ -22,7 +22,10 @@ const processingPanelRef = ref(null);
 const workbenchPanelRef = ref(null);
 
 async function loadLibrary() {
-  await store.loadLibrary();
+  const result = await store.loadLibrary();
+  if (!result.ok) {
+    notify("无法加载内容库: " + result.error, "error");
+  }
 }
 
 store.registerViewDetail(viewDetail);

@@ -50,8 +50,11 @@ export const useAppStore = defineStore("app", () => {
       const data = await listAnalyses({ limit: 20 });
       libraryItems.value = data.items || [];
       libraryTotal.value = data.total || 0;
+      return { ok: true };
     } catch (e) {
-      // silent
+      libraryItems.value = [];
+      libraryTotal.value = 0;
+      return { ok: false, error: e.message };
     }
   }
 
