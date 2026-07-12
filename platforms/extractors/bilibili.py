@@ -7,7 +7,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from ..base import ContentInfo, ContentItem
 from core import (
     USER_AGENT,
     MissingSubtitleError,
@@ -17,6 +16,8 @@ from core import (
     fetch_text,
     normalize_url,
 )
+
+from ..base import ContentInfo, ContentItem
 
 
 class _Redirected(Exception):

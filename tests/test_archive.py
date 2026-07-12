@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import urllib.request
 from pathlib import Path
 
-import pytest
-
-from core.archive import _safe_id, _resolve_archive_base_dir, archive_content, archive_cover
+from core.archive import _resolve_archive_base_dir, _safe_id, archive_content, archive_cover
 
 
 class FakeResponse:

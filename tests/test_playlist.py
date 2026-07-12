@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 import json
-import os
-import sqlite3
 import subprocess
-
-import pytest
 from unittest.mock import patch
 
-import web.app
-from web.app import app, init_db
-from platforms.base import ContentInfo, ContentItem
+import pytest
+
 from core import VideoSummaryError
+from platforms.base import ContentInfo, ContentItem
 from platforms.extractors import ytdlp
+from web.app import app, init_db
 
 
 class _FakeCompleted:
@@ -146,7 +143,6 @@ async def test_resolve_playlist_falls_back_to_resolve_content(monkeypatch, clien
 
     monkeypatch.setattr(ytdlp.subprocess, "run", fake_run)
 
-    from platforms.base import ContentInfo, ContentItem
 
     def fake_resolve(url):
         return ContentItem(

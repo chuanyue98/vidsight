@@ -59,6 +59,25 @@ describe("HomeScreen", () => {
     expect(wrapper.emitted("parse")).toEqual([["https://example.com/y"]]);
   });
 
+  it("extracts the url from pasted share text instead of rejecting it", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const shareText =
+      "6.15 05/28 IIv:/ t@r.Rk :8pm 热门视频 https://v.douyin.com/4Xu6wTOnia4/ 复制此链接，打开Dou音搜索";
+    await wrapper.get("#home-url-input").setValue(shareText);
+    await wrapper.get("#btn-home-parse").trigger("click");
+    expect(wrapper.emitted("parse")).toEqual([["https://v.douyin.com/4Xu6wTOnia4/"]]);
+    expect(wrapper.text()).not.toContain("链接格式不正确");
+  });
+
+  it("strips trailing CJK punctuation attached to the extracted url", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    await wrapper
+      .get("#home-url-input")
+      .setValue("推荐好物 https://v.douyin.com/4Xu6wTOnia4/。复制打开");
+    await wrapper.get("#btn-home-parse").trigger("click");
+    expect(wrapper.emitted("parse")).toEqual([["https://v.douyin.com/4Xu6wTOnia4/"]]);
+  });
+
   it("dropping a file emits upload with the file", async () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
     const file = new File(["x"], "clip.mp4");

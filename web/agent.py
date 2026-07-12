@@ -14,7 +14,13 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
 
 from web.analysis import AnalysisService
-from web.schemas import AnalyzeRequest, DEFAULT_API_BASE, DEFAULT_ASR_LANGUAGE, DEFAULT_ASR_MODEL, DEFAULT_MODEL
+from web.schemas import (
+    DEFAULT_API_BASE,
+    DEFAULT_ASR_LANGUAGE,
+    DEFAULT_ASR_MODEL,
+    DEFAULT_MODEL,
+    AnalyzeRequest,
+)
 
 logger = logging.getLogger(__name__)
 

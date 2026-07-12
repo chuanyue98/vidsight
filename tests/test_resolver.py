@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import pytest
 
-from platforms.base import ContentItem, ContentInfo
-from platforms.extractors import bilibili, douyin, netease, twitter, weixin, xiaohongshu, ytdlp, zhihu
-from platforms.resolver import resolve_content
 from core import VideoSummaryError
+from platforms.base import ContentInfo, ContentItem
+from platforms.extractors import (
+    bilibili,
+    douyin,
+    netease,
+    twitter,
+    weixin,
+    xiaohongshu,
+    ytdlp,
+    zhihu,
+)
+from platforms.resolver import resolve_content
 
 
 def _make_item(platform: str = "test") -> ContentItem:

@@ -32,10 +32,10 @@ ENV VIDSIGHT_DB_PATH=/app/data/library.db \
     VIDSIGHT_ASR_DEVICE=cpu \
     VIDSIGHT_ASR_COMPUTE_TYPE=int8
 
-EXPOSE 8000
+EXPOSE 8527
 
 # Run uvicorn from the venv directly (no uv wrapper at runtime). Binding to
 # 0.0.0.0 is container-internal; host exposure is controlled by the compose
 # ports mapping (127.0.0.1 by default).
 ENV PATH="/app/.venv/bin:$PATH"
-CMD ["uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "web.app:app", "--host", "0.0.0.0", "--port", "8527"]

@@ -1,17 +1,17 @@
-import os
-import pytest
-import httpx
-from unittest.mock import patch, MagicMock
-import sqlite3
 import json
-from dataclasses import asdict
+import sqlite3
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
 
 # Import the app module
 import web.app
+from core import SubtitleLine
+from platforms.base import ContentInfo, ContentItem
 from web.app import app, init_db
 from web.library import delete_archive
-from platforms.base import ContentInfo, ContentItem
-from core import SubtitleLine
+
 
 @pytest.fixture
 def test_db(tmp_path):

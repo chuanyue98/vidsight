@@ -2,11 +2,13 @@
 import argparse
 import sys
 from pathlib import Path
-from platforms import resolve_content
+
 from core import (
     run_command,
     yt_dlp_command,
 )
+from platforms import resolve_content
+
 
 def download_content(url: str, output_dir: str = "."):
     out_path = Path(output_dir)

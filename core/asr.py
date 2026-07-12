@@ -14,6 +14,9 @@ from core.net import download_audio
 
 _WHISPER_MODELS: dict[tuple[str, str, str], Any] = {}
 _WHISPER_MODELS_LOCK = threading.Lock()
+# Each loaded Whisper model can be 100s of MB to several GB, so never keep more
+# than this many resident; the least-recently-used one is evicted on overflow.
+_MAX_CACHED_WHISPER_MODELS = 2
 
 
 def transcribe_audio(
@@ -68,9 +71,16 @@ def get_whisper_model(model: str) -> Any:
     with _WHISPER_MODELS_LOCK:
         whisper = _WHISPER_MODELS.get(key)
         if whisper is not None:
+            # Mark as most-recently-used so eviction keeps the hot models.
+            _WHISPER_MODELS.pop(key)
+            _WHISPER_MODELS[key] = whisper
             return whisper
         new_whisper = WhisperModel(model, device=device, compute_type=compute_type)
         _WHISPER_MODELS[key] = new_whisper
+        if len(_WHISPER_MODELS) > _MAX_CACHED_WHISPER_MODELS:
+            oldest_key, oldest_model = next(iter(_WHISPER_MODELS.items()))
+            del _WHISPER_MODELS[oldest_key]
+            del oldest_model
         return new_whisper
 
 

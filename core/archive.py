@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
-import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -18,6 +18,8 @@ from core.net import (
     should_write_danmaku,
 )
 from core.textproc import normalize_url
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_id(external_id: str) -> str:
@@ -100,7 +102,7 @@ def archive_content(
             parsed_img_url = urllib.parse.urlparse(img_url)
             # Only fetch over HTTP(S); a file:// URL would read a local file.
             if parsed_img_url.scheme not in ("http", "https"):
-                print(f"Skipping unsafe image URL: {img_url}", file=sys.stderr)
+                logger.warning("Skipping unsafe image URL: %s", img_url)
                 continue
             img_ext = Path(parsed_img_url.path).suffix or ".jpg"
             img_name = f"image_{i}{img_ext}"
@@ -115,7 +117,7 @@ def archive_content(
                     results["images"].append(local_path)
                     results["image_map"][img_url] = local_path
                 except (urllib.error.URLError, OSError) as e:
-                    print(f"Archiving image {img_url} failed: {e}", file=sys.stderr)
+                    logger.error("Archiving image %s failed: %s", img_url, e)
             else:
                 results["images"].append(local_path)
                 results["image_map"][img_url] = local_path
@@ -139,7 +141,7 @@ def archive_cover(
         parsed = urllib.parse.urlparse(cover_url)
         # Only fetch over HTTP(S); a file:// URL would read a local file.
         if parsed.scheme not in ("http", "https"):
-            print(f"Skipping unsafe cover URL: {cover_url}", file=sys.stderr)
+            logger.warning("Skipping unsafe cover URL: %s", cover_url)
             return None
 
         safe_id = _safe_id(external_id)
@@ -162,5 +164,5 @@ def archive_cover(
             cover_path.write_bytes(resp.read())
         return local_path
     except (urllib.error.URLError, OSError) as e:
-        print(f"Archiving cover {cover_url} failed: {e}", file=sys.stderr)
+        logger.error("Archiving cover %s failed: %s", cover_url, e)
         return None

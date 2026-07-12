@@ -4,8 +4,8 @@ import contextlib
 import json
 import logging
 import re
-import sqlite3
 import shutil
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ def init_db(db_path: Path) -> None:
                 sync_status TEXT,
                 sync_error TEXT,
                 sync_platforms TEXT,
+                external_id TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -87,6 +88,7 @@ def init_db(db_path: Path) -> None:
             "sync_status TEXT",
             "sync_error TEXT",
             "sync_platforms TEXT",
+            "external_id TEXT",
         ):
             try:
                 conn.execute(f"ALTER TABLE analyses ADD COLUMN {column}")
@@ -245,9 +247,9 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
         conn.execute("""
             INSERT INTO analyses (
                 id, title, owner, owner_pic, description, pic, duration, source_url, embed_url, source,
-                platform, media_url, images_json, plain_text, timestamped_text, lines_json,
+                platform, external_id, media_url, images_json, plain_text, timestamped_text, lines_json,
                 summary, archive_json, blocks_json, content_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -259,6 +261,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
                 embed_url=excluded.embed_url,
                 source=excluded.source,
                 platform=excluded.platform,
+                external_id=excluded.external_id,
                 media_url=excluded.media_url,
                 images_json=excluded.images_json,
                 plain_text=excluded.plain_text,
@@ -281,6 +284,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
             video["embed_url"],
             video["source"],
             video.get("platform"),
+            video.get("external_id"),
             video.get("media_url"),
             json.dumps(video.get("images") or [], ensure_ascii=False),
             transcript["plain_text"],
@@ -566,7 +570,7 @@ def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
             if item.is_dir():
                 try:
                     shutil.rmtree(item)
-                except Exception as e:
+                except Exception:
                     logger.exception("Failed to clear archive %s", item)
 
     with _connect(db_path) as conn:
@@ -613,6 +617,7 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
                 "embed_url": row["embed_url"],
                 "source": row["source"],
                 "platform": platform,
+                "external_id": row["external_id"],
                 "media_url": row["media_url"],
                 "content_type": row["content_type"],
                 "images": images_data,
@@ -679,7 +684,7 @@ def delete_archive(entry_id: str, archive_dir: Path) -> None:
     if path.exists() and path.is_dir():
         try:
             shutil.rmtree(path)
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to delete archive %s", path)
 
 

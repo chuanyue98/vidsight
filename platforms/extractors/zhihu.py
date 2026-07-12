@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import os
 import re
-import zlib
-import urllib.parse
 import urllib.error
+import urllib.parse
 import urllib.request
-import http.cookiejar
+import zlib
+
+from core import SubtitleLine, VideoSummaryError, clean_text
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import GENERIC_ENV as COOKIE_FILE_ENV
@@ -18,7 +20,6 @@ from ..htmlblocks import (
     html_to_blocks,
     images_from_blocks,
 )
-from core import SubtitleLine, VideoSummaryError, clean_text
 
 __all__ = ["match", "extract", "parse_cookie_header"]
 

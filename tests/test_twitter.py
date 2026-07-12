@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from core import VideoSummaryError
@@ -646,7 +644,6 @@ def test_extract_tweet_with_article_url_in_data(monkeypatch):
     assert "Embedded Article" in item.transcript[0].text or "tweet with embedded article" in item.transcript[0].text
 
 def test_article_item_without_body_uses_preview():
-    from platforms.base import ContentItem
     item = twitter.article_item_from_fxtwitter_article(
         {"id": "1", "title": "Title", "preview_text": "preview body"},
         "12345", "https://x.com/u/status/12345", "u", "u", owner_pic="https://e.com/pic.jpg",
@@ -706,7 +703,7 @@ def test_fetch_fxtwitter_result_json_error(monkeypatch):
     assert twitter.fetch_fxtwitter_result("https://x.com/user/status/1") == {}
 
 
-def test_card_summary_non_dict_values():
+def test_card_summary_scalar_values():
     assert twitter.card_summary(123) == ""
     assert twitter.card_summary("string") == ""
 

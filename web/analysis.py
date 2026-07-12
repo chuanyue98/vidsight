@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Callable
 
 from starlette.background import BackgroundTasks
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
 
 from core import (
     SubtitleLine,
@@ -28,9 +29,14 @@ from core import (
     transcript_lines_to_timestamped_text,
 )
 from platforms.base import ContentInfo, ContentItem
-from web.schemas import AnalyzeRequest
+from web.schemas import AnalyzeRequest, SyncRequest
 
 logger = logging.getLogger(__name__)
+
+
+class ClientDisconnected(VideoSummaryError):
+    """Raised when the SSE client disconnects mid-analysis so we stop spending
+    CPU/LLM on a result nobody will read."""
 
 
 class _ASRProgress:
@@ -52,7 +58,6 @@ class AnalysisDependencies:
 
 def _sync_request_from_config(config: AnalyzeRequest) -> "SyncRequest":
     """Extract sync-related fields from an AnalyzeRequest into a SyncRequest."""
-    from web.schemas import SyncRequest
     return SyncRequest(
         notion_api_key=config.notion_api_key,
         notion_parent_id=config.notion_parent_id,
@@ -79,9 +84,15 @@ class AnalysisService:
         self,
         config: AnalyzeRequest,
         background_tasks: BackgroundTasks,
+        request: Request | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         cached_video_path: str | None = None
         archive_scheduled = False
+
+        async def _ensure_connected() -> None:
+            if request is not None and await request.is_disconnected():
+                raise ClientDisconnected("客户端已断开连接，已中止分析")
+
         try:
             yield {"step": 0, "msg": "正在拉取视频信息..."}
             content = await run_in_threadpool(
@@ -92,6 +103,7 @@ class AnalysisService:
             info = content.info
             entry_id = info.external_id or "local"
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
+            await _ensure_connected()
 
             lines = content.transcript
             source = content.transcript_source
@@ -119,6 +131,9 @@ class AnalysisService:
 
                 last_pct = -1
                 while not future.done():
+                    if request is not None and await request.is_disconnected():
+                        future.cancel()
+                        raise ClientDisconnected("客户端已断开连接，已中止分析")
                     await asyncio.sleep(0.3)
                     with progress.lock:
                         if progress.total > 0:
@@ -139,6 +154,7 @@ class AnalysisService:
                 raise VideoSummaryError("转写结果为空或不可用")
             yield {"step": 2, "msg": f"获取到 {len(lines)} 条文本内容"}
             yield {"step": 3, "msg": "正在生成结构化总结..."}
+            await _ensure_connected()
             payload = await self._summarize_and_save(
                 info=info,
                 lines=lines,
@@ -215,9 +231,15 @@ class AnalysisService:
         config: AnalyzeRequest,
         digest: Any,
         background_tasks: BackgroundTasks,
+        request: Request | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
+        async def _ensure_connected() -> None:
+            if request is not None and await request.is_disconnected():
+                raise ClientDisconnected("客户端已断开连接，已中止分析")
+
         try:
             yield {"step": 1, "msg": "上传完成，启动本地 ASR 转写..."}
+            await _ensure_connected()
 
             entry_id = f"local_{digest.hexdigest()[:16]}"
             info = ContentInfo(
@@ -247,6 +269,9 @@ class AnalysisService:
 
             last_pct = -1
             while not future.done():
+                if request is not None and await request.is_disconnected():
+                    future.cancel()
+                    raise ClientDisconnected("客户端已断开连接，已中止分析")
                 await asyncio.sleep(0.3)
                 with progress.lock:
                     if progress.total > 0:
@@ -265,6 +290,7 @@ class AnalysisService:
                 raise VideoSummaryError("转写结果为空或不可用")
             yield {"step": 2, "msg": f"获取到 {len(lines)} 条文本内容"}
             yield {"step": 3, "msg": "正在生成结构化总结..."}
+            await _ensure_connected()
             payload = await self._summarize_and_save(
                 info=info,
                 lines=lines,

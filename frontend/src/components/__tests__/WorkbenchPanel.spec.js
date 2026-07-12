@@ -239,4 +239,25 @@ describe("WorkbenchPanel", () => {
     expect(badge.classes()).toContain("success");
     expect(badge.attributes("style")).toBeUndefined();
   });
+
+  it("plays douyin through the same-origin media proxy", () => {
+    const data = makeData({
+      video: { ...VIDEO_BASE, platform: "douyin", external_id: "7312345678" },
+    });
+    const wrapper = mountPanel({ videoId: "v1", data });
+    const video = wrapper.find("#local-video");
+    expect(video.exists()).toBe(true);
+    expect(video.attributes("src")).toContain(
+      "/api/media-proxy?platform=douyin&id=7312345678"
+    );
+  });
+
+  it("falls back to the archive prompt when douyin has no external_id", () => {
+    const data = makeData({
+      video: { ...VIDEO_BASE, platform: "douyin" },
+    });
+    const wrapper = mountPanel({ videoId: "v1", data });
+    expect(wrapper.find("#local-video").exists()).toBe(false);
+    expect(wrapper.text()).toContain("本地归档");
+  });
 });

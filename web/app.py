@@ -23,13 +23,13 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile, Form, Query
-from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
+import httpx
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
-from platforms.base import ContentInfo
 from core import (
     SubtitleLine,
     VideoSummaryError,
@@ -37,48 +37,80 @@ from core import (
 )
 from core.export import to_markdown, to_srt, to_text, to_vtt
 from platforms import resolve_content
+from platforms.base import ContentInfo
+from platforms.cookies import cookie_header
+from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
+from web.agent import router as agent_router
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
+from web.library import (
+    AnalysisNotFound,
+)
+from web.library import (
+    clear_all_analyses as repo_clear_all_analyses,
+)
+from web.library import (
+    delete_analyses as repo_delete_analyses,
+)
+from web.library import (
+    delete_analysis as repo_delete_analysis,
+)
+from web.library import (
+    infer_platform as repo_infer_platform,
+)
+from web.library import (
+    init_db as repo_init_db,
+)
+from web.library import (
+    list_analyses as repo_list_analyses,
+)
+from web.library import (
+    load_analysis_detail as repo_load_analysis_detail,
+)
+from web.library import (
+    load_analysis_record as repo_load_analysis_record,
+)
+from web.library import (
+    merge_legacy_archive_item as repo_merge_legacy_archive_item,
+)
+from web.library import (
+    prepare_archive_dir as repo_prepare_archive_dir,
+)
+from web.library import (
+    save_analysis as repo_save_analysis,
+)
+from web.library import (
+    update_analysis_pic as repo_update_analysis_pic,
+)
+from web.library import (
+    update_analysis_summary as repo_update_analysis_summary,
+)
+from web.library import (
+    update_analysis_transcript as repo_update_analysis_transcript,
+)
+from web.library import (
+    update_archive as repo_update_archive,
+)
 from web.schemas import (
-    AnalyzeRequest,
-    AskRequest,
-    DeleteRequest,
     DEFAULT_API_BASE,
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
     DEFAULT_MODEL,
-    SyncRequest,
-    RewriteRequest,
-    ProofreadRequest,
+    AnalyzeRequest,
+    AskRequest,
+    DeleteRequest,
     ModelListRequest,
-)
-from web.library import (
-    AnalysisNotFound,
-    clear_all_analyses as repo_clear_all_analyses,
-    delete_analysis as repo_delete_analysis,
-    delete_analyses as repo_delete_analyses,
-    infer_platform as repo_infer_platform,
-    init_db as repo_init_db,
-    list_analyses as repo_list_analyses,
-    load_analysis_record as repo_load_analysis_record,
-    load_analysis_detail as repo_load_analysis_detail,
-    merge_legacy_archive_item as repo_merge_legacy_archive_item,
-    prepare_archive_dir as repo_prepare_archive_dir,
-    save_analysis as repo_save_analysis,
-    update_analysis_pic as repo_update_analysis_pic,
-    update_analysis_summary as repo_update_analysis_summary,
-    update_analysis_transcript as repo_update_analysis_transcript,
-    update_archive as repo_update_archive,
+    ProofreadRequest,
+    RewriteRequest,
+    SyncRequest,
 )
 from web.summarization import (
     answer_question,
+    list_openai_models,
+    proofread_subtitles,
+    rewrite_summary,
     summarize_locally,
     summarize_with_llm,
-    rewrite_summary,
-    proofread_subtitles,
-    list_openai_models,
 )
-from web.agent import router as agent_router
-
 
 logging.basicConfig(
     level=os.environ.get("VIDSIGHT_LOG_LEVEL", "INFO").upper(),
@@ -86,11 +118,21 @@ logging.basicConfig(
 )
 
 
+# 全局 httpx 客户端，供多路复用连接池
+_HTTPX_CLIENT: httpx.AsyncClient | None = None
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await run_in_threadpool(init_db)
     await run_in_threadpool(prepare_archive_dir)
-    yield
+    global _HTTPX_CLIENT
+    _HTTPX_CLIENT = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    try:
+        yield
+    finally:
+        await _HTTPX_CLIENT.aclose()
+        _HTTPX_CLIENT = None
 
 
 app = FastAPI(title="Video Summarizer", lifespan=lifespan)
@@ -131,10 +173,12 @@ def cleanup_asr_temp_parent(existing_video_path: str | None) -> None:
     AnalysisService.cleanup_asr_temp_parent(existing_video_path)
 
 
-async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
+async def prepare_video_content_stream(
+    request: Request, config: AnalyzeRequest, background_tasks: BackgroundTasks
+):
     async def event_generator():
         service = build_analysis_service()
-        async for event in service.analyze_url(config, background_tasks):
+        async for event in service.analyze_url(config, background_tasks, request):
             yield sse_message(event)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -308,7 +352,11 @@ async def proofread_record_subtitles(id: str, request: ProofreadRequest):
             request
         )
 
-        from core import SubtitleLine, transcript_lines_to_text, transcript_lines_to_timestamped_text
+        from core import (
+            SubtitleLine,
+            transcript_lines_to_text,
+            transcript_lines_to_timestamped_text,
+        )
         subtitle_objects = [
             SubtitleLine(start=line["start"], end=line["end"], text=line["text"])
             for line in corrected_lines
@@ -352,12 +400,15 @@ async def list_models(request: ModelListRequest):
 
 
 @app.post("/api/analyze")
-async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
-    return await prepare_video_content_stream(request, background_tasks)
+async def analyze(
+    http_request: Request, config: AnalyzeRequest, background_tasks: BackgroundTasks
+):
+    return await prepare_video_content_stream(http_request, config, background_tasks)
 
 
 @app.post("/api/analyze/local")
 async def analyze_local(
+    request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     use_llm: bool = Form(True),
@@ -421,6 +472,7 @@ async def analyze_local(
                 config=config,
                 digest=digest,
                 background_tasks=background_tasks,
+                request=request,
             ):
                 yield sse_message(event)
 
@@ -593,17 +645,17 @@ async def resolve_playlist(request: Request):
     if not url:
         raise HTTPException(status_code=400, detail="请提供播放列表链接")
 
-    from platforms.resolver import resolve_content
     from platforms.extractors.ytdlp import extract_playlist
+    from platforms.resolver import resolve_content
 
     try:
-        items = extract_playlist(url)
+        items = await run_in_threadpool(extract_playlist, url)
         if items:
             return {"items": items, "platform": items[0].get("platform")}
     except VideoSummaryError:
         pass
 
-    content = resolve_content(url)
+    content = await run_in_threadpool(resolve_content, url)
     item = {
         "title": content.info.title,
         "url": content.source_url,
@@ -612,6 +664,73 @@ async def resolve_playlist(request: Request):
         "platform": content.platform,
     }
     return {"items": [item], "platform": content.platform}
+
+
+@app.get("/api/media-proxy")
+async def media_proxy(request: Request, platform: str, id: str):
+    """Stream a platform's media through Vidsight so the browser plays a
+    same-origin resource, bypassing Douyin's third-party hotlink block.
+
+    The upstream URL is obtained from our own resolver (never arbitrary user
+    input), and we only proxy platforms we explicitly support, so this is not
+    an open proxy.
+    """
+    if platform != "douyin":
+        raise HTTPException(status_code=400, detail="不支持的代理平台")
+    if not re.fullmatch(r"[0-9]+", id):
+        raise HTTPException(status_code=400, detail="无效的抖音作品 ID")
+
+    try:
+        play_url = await run_in_threadpool(fresh_play_url, id)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=502, detail=f"获取播放地址失败: {exc}")
+
+    headers = {
+        "User-Agent": MOBILE_UA,
+        "Referer": "https://www.douyin.com/",
+    }
+    cookie = cookie_header("douyin")
+    if cookie:
+        headers["Cookie"] = cookie
+    range_header = request.headers.get("Range")
+    if range_header:
+        headers["Range"] = range_header
+
+    client = _HTTPX_CLIENT or httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    persistent = _HTTPX_CLIENT is not None
+    try:
+        upstream = await client.send(
+            client.build_request("GET", play_url, headers=headers), stream=True
+        )
+    except httpx.HTTPError as exc:
+        if not persistent:
+            await client.aclose()
+        raise HTTPException(status_code=502, detail=f"拉取视频失败: {exc}")
+
+    out_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    content_type = upstream.headers.get("content-type")
+    if content_type:
+        out_headers["Content-Type"] = content_type
+    content_length = upstream.headers.get("content-length")
+    if content_length:
+        out_headers["Content-Length"] = content_length
+    content_range = upstream.headers.get("content-range")
+    if content_range:
+        out_headers["Content-Range"] = content_range
+
+    async def _stream():
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            if not persistent:
+                await client.aclose()
+
+    return StreamingResponse(_stream(), status_code=upstream.status_code, headers=out_headers)
 
 
 app.include_router(agent_router)

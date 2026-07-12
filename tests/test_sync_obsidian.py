@@ -7,7 +7,6 @@ import pytest
 
 from web.sync.obsidian import sync_to_obsidian
 
-
 SAMPLE_DATA = {
     "video": {"title": "My Test Video"},
     "summary": {"overview": "Great overview."},

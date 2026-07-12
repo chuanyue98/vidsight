@@ -5,10 +5,9 @@ from pathlib import Path
 from typing import Any
 
 from web.schemas import SyncRequest
-
+from web.sync.feishu import sync_to_feishu
 from web.sync.notion import sync_to_notion
 from web.sync.obsidian import sync_to_obsidian
-from web.sync.feishu import sync_to_feishu
 
 logger = logging.getLogger(__name__)
 

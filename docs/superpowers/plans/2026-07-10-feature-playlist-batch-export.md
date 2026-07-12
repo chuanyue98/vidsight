@@ -1,6 +1,8 @@
 # Feature: Playlist/Channel Parsing + Batch Archive Export
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
+
+**Status:** ✅ Completed — implemented and shipped to `main` (squash-merged; code in `web/app.py`, `platforms/extractors/ytdlp.py`, `web/analysis.py`, `tests/test_playlist.py`, `tests/test_batch_export.py`, and `frontend/src/components/HomeScreen.vue` / `LibraryPanel.vue`). All checklist items verified by existing tests.
 
 **Goal:** Add playlist/channel URL parsing with item selection, and batch archive export for multiple records.
 
@@ -28,7 +30,7 @@
 - Modify: `web/app.py` (add `/api/playlist/resolve` endpoint)
 - Test: `tests/test_playlist.py`
 
-- [ ] **Step 1: Add PlaylistItem schema**
+- [x] **Step 1: Add PlaylistItem schema**
 
 In `web/schemas.py`, add:
 ```python
@@ -40,7 +42,7 @@ class PlaylistItem(BaseModel):
     platform: str | None = None
 ```
 
-- [ ] **Step 2: Add `extract_playlist` to ytdlp extractor**
+- [x] **Step 2: Add `extract_playlist` to ytdlp extractor**
 
 In `platforms/extractors/ytdlp.py`, add after `extract`:
 ```python
@@ -87,7 +89,7 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
     return items
 ```
 
-- [ ] **Step 3: Add `/api/playlist/resolve` endpoint**
+- [x] **Step 3: Add `/api/playlist/resolve` endpoint**
 
 In `web/app.py`, add after the export endpoints:
 ```python
@@ -121,14 +123,14 @@ async def resolve_playlist(request: Request):
     return {"items": [item], "platform": content.platform}
 ```
 
-- [ ] **Step 4: Write tests**
+- [x] **Step 4: Write tests**
 
 Create `tests/test_playlist.py` with tests for:
 - `extract_playlist` returns list of dicts with required keys
 - `/api/playlist/resolve` returns 400 for empty URL
 - `/api/playlist/resolve` calls yt-dlp and returns items
 
-- [ ] **Step 5: Verify with `uv run pytest` and `npm run lint`**
+- [x] **Step 5: Verify with `uv run pytest` and `npm run lint`**
 
 ---
 
@@ -141,7 +143,7 @@ Create `tests/test_playlist.py` with tests for:
 - Modify: `frontend/src/stores/app.js` (optional: playlist state)
 - Test: `frontend/src/components/__tests__/HomeScreen.spec.js`
 
-- [ ] **Step 1: Add `resolvePlaylist` to api.js**
+- [x] **Step 1: Add `resolvePlaylist` to api.js**
 
 ```javascript
 export async function resolvePlaylist(url) {
@@ -154,7 +156,7 @@ export async function resolvePlaylist(url) {
 }
 ```
 
-- [ ] **Step 2: Add playlist mode to HomeScreen**
+- [x] **Step 2: Add playlist mode to HomeScreen**
 
 Add state:
 ```javascript
@@ -202,7 +204,7 @@ Template additions:
 </div>
 ```
 
-- [ ] **Step 3: Add batch parse to ProcessingPanel**
+- [x] **Step 3: Add batch parse to ProcessingPanel**
 
 Add a queue system:
 ```javascript
@@ -220,7 +222,7 @@ async function runBatchParse() {
 }
 ```
 
-- [ ] **Step 4: Add CSS for playlist UI**
+- [x] **Step 4: Add CSS for playlist UI**
 
 In `panels.css`:
 ```css
@@ -257,7 +259,7 @@ In `panels.css`:
 }
 ```
 
-- [ ] **Step 5: Verify with `npm run test` and `npm run lint`**
+- [x] **Step 5: Verify with `npm run test` and `npm run lint`**
 
 ---
 
@@ -267,7 +269,7 @@ In `panels.css`:
 - Modify: `web/app.py` (add `/api/analyses/export/batch`)
 - Test: `tests/test_batch_export.py`
 
-- [ ] **Step 1: Add batch export endpoint**
+- [x] **Step 1: Add batch export endpoint**
 
 ```python
 import zipfile
@@ -335,7 +337,7 @@ async def export_batch(request: Request):
     )
 ```
 
-- [ ] **Step 2: Write tests**
+- [x] **Step 2: Write tests**
 
 Create `tests/test_batch_export.py` with tests for:
 - Empty ids returns 400
@@ -343,7 +345,7 @@ Create `tests/test_batch_export.py` with tests for:
 - Valid ids returns zip with correct structure
 - Missing records are skipped gracefully
 
-- [ ] **Step 3: Verify with `uv run pytest`**
+- [x] **Step 3: Verify with `uv run pytest`**
 
 ---
 
@@ -354,7 +356,7 @@ Create `tests/test_batch_export.py` with tests for:
 - Modify: `frontend/src/components/LibraryPanel.vue` (add batch export button + format selector)
 - Test: `frontend/src/components/__tests__/LibraryPanel.spec.js`
 
-- [ ] **Step 1: Add `exportBatch` to api.js**
+- [x] **Step 1: Add `exportBatch` to api.js**
 
 ```javascript
 export async function exportBatch(ids, format = "markdown") {
@@ -371,7 +373,7 @@ export async function exportBatch(ids, format = "markdown") {
 }
 ```
 
-- [ ] **Step 2: Add batch export button to LibraryPanel**
+- [x] **Step 2: Add batch export button to LibraryPanel**
 
 Add format selector and export button in the batch mode toolbar:
 ```vue
@@ -412,14 +414,14 @@ async function exportSelected() {
 }
 ```
 
-- [ ] **Step 3: Verify with `npm run test` and `npm run lint`**
+- [x] **Step 3: Verify with `npm run test` and `npm run lint`**
 
 ---
 
 ## Self-Review Checklist
 
-- [ ] Spec coverage: All playlist and batch export requirements are covered
-- [ ] Placeholder scan: No TBD/TODO/incomplete code
-- [ ] Type consistency: Function signatures match between tasks
-- [ ] Tests: Backend has pytest tests, frontend has vitest tests
-- [ ] Accessibility: New UI elements have keyboard support and aria labels
+- [x] Spec coverage: All playlist and batch export requirements are covered
+- [x] Placeholder scan: No TBD/TODO/incomplete code
+- [x] Type consistency: Function signatures match between tasks
+- [x] Tests: Backend has pytest tests, frontend has vitest tests
+- [x] Accessibility: New UI elements have keyboard support and aria labels

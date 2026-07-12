@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from core import transcript_lines_to_prompt_text
+import web.summarization as summarization
+from core import VideoSummaryError, transcript_lines_to_prompt_text
 from core.models import SubtitleLine
 from platforms.base import ContentInfo
 from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
-import web.summarization as summarization
 from web.summarization import (
     chunk_text,
     extract_json_object,
@@ -59,6 +59,15 @@ def test_is_document_by_content_type():
     for t in ("article", "answer", "note", "post"):
         assert is_document(ContentInfo(title="x", content_type=t)) is True
     assert is_document(ContentInfo(title="x", content_type="video")) is False
+
+
+def test_chunk_text_hard_splits_oversized_sentence():
+    # A single sentence far longer than the budget must be split, not left whole.
+    text = "短句一。" + ("字" * 50) + "。短句二。"
+    chunks = chunk_text(text, chunk_chars=10)
+    assert all(len(c) <= 10 for c in chunks)
+    # Round-trips the original characters.
+    assert "".join(chunks).replace(" ", "") == text.replace(" ", "")
 
 
 def test_transcript_lines_to_prompt_text_prefixes_start_timestamp():
@@ -127,6 +136,78 @@ def test_summary_knobs_wire_into_prompt(monkeypatch):
     assert "emoji" in prompt
 
 
+def _count_calls(monkeypatch) -> list:
+    calls: list = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs["messages"])
+        return VALID_SUMMARY_JSON
+
+    monkeypatch.setattr(summarization, "openai_chat_completion", fake_completion)
+    return calls
+
+
+def test_short_transcript_uses_single_call(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(url="https://example.com/v", api_key="k")
+    result = summarization.summarize_with_llm(
+        ContentInfo(title="演示视频"), "[00:00] 开场介绍\n[02:35] 核心论点", config
+    )
+    assert len(calls) == 1
+    assert result == json.loads(VALID_SUMMARY_JSON)
+
+
+def test_long_transcript_uses_map_reduce(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v",
+        api_key="k",
+        max_input_chars=20000,
+        chunk_chars=7000,
+    )
+    # ~60k chars => many chunks, each summarized then merged (>= 2 LLM calls).
+    long_text = " ".join(f"[00:{i:02d}] 这是第{i}段转写内容。" for i in range(4000))
+    assert len(long_text) > config.max_input_chars
+    result = summarization.summarize_with_llm(
+        ContentInfo(title="长视频"), long_text, config
+    )
+    assert len(calls) >= 2
+    assert result == json.loads(VALID_SUMMARY_JSON)
+    # The final (merge) call must consolidate the partial summaries.
+    merge_prompt = calls[-1][1]["content"]
+    assert "合并" in merge_prompt
+    assert "按时间顺序" in merge_prompt
+
+
+def test_long_transcript_keeps_all_content_in_partials(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v", api_key="k", max_input_chars=20000, chunk_chars=7000
+    )
+    long_text = " ".join(f"[00:{i:02d}] 内容片段编号{i}。" for i in range(4000))
+    summarization.summarize_with_llm(ContentInfo(title="长视频"), long_text, config)
+    # Every chunk is passed to an LLM call (no transcript tail dropped).
+    all_content = "".join(m[1]["content"] for m in calls)
+    for i in (0, 1000, 3999):
+        assert f"编号{i}" in all_content
+
+
+def test_extremely_long_transcript_is_chunk_capped(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v", api_key="k", max_input_chars=20000, chunk_chars=7000
+    )
+    # Far more than MAX_SUMMARY_CHUNKS (60) chunks of ~7k chars each.
+    big_text = " ".join(f"[00:{i:02d}] 内容片段编号{i}。" for i in range(50000))
+    summarization.summarize_with_llm(ContentInfo(title="超长视频"), big_text, config)
+    # Capped at 60 partials + 1 merge call.
+    assert len(calls) == summarization.MAX_SUMMARY_CHUNKS + 1
+    # Only the first 60 chunks' content reaches the LLM, bounding the call count.
+    all_content = "".join(m[1]["content"] for m in calls[:-1])
+    assert "编号0" in all_content
+    assert "编号49999" not in all_content
+
+
 def test_list_openai_models_returns_sorted_ids(monkeypatch):
     from web.summarization import list_openai_models
 
@@ -148,8 +229,8 @@ def test_list_openai_models_returns_sorted_ids(monkeypatch):
 
 
 def test_list_openai_models_raises_on_malformed_response(monkeypatch):
-    from web.summarization import list_openai_models
     from core import VideoSummaryError
+    from web.summarization import list_openai_models
 
     class FakeResponse:
         def __init__(self, body):
@@ -192,9 +273,10 @@ def test_list_openai_models_skips_non_dict_data_items_instead_of_crashing(monkey
 
 
 def test_list_openai_models_raises_on_http_error(monkeypatch):
-    from web.summarization import list_openai_models
-    from core import VideoSummaryError
     import urllib.error
+
+    from core import VideoSummaryError
+    from web.summarization import list_openai_models
 
     def raise_http_error(req, timeout=None):
         raise urllib.error.HTTPError("url", 401, "Unauthorized", {}, None)
@@ -203,3 +285,103 @@ def test_list_openai_models_raises_on_http_error(monkeypatch):
 
     with pytest.raises(VideoSummaryError, match="HTTP 401"):
         list_openai_models("https://api.deepseek.com/v1", "bad-key")
+
+
+class FakeJSONResponse:
+    def __init__(self, body):
+        self._body = body
+    def read(self):
+        return self._body
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
+def _openai_chat_completion_args():
+    return dict(
+        api_base="https://api.x.com/v1",
+        api_key="k",
+        model="m",
+        messages=[{"role": "user", "content": "x"}],
+        temperature=0.2,
+        max_tokens=10,
+    )
+
+
+def test_chat_completion_retries_on_500_then_succeeds(monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.HTTPError("url", 500, "Server Error", {}, None)
+        return FakeJSONResponse(
+            json.dumps({"choices": [{"message": {"content": VALID_SUMMARY_JSON}}]}).encode()
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(summarization.time, "sleep", lambda *a, **k: None)
+
+    result = summarization.openai_chat_completion(**_openai_chat_completion_args())
+    assert calls["n"] == 3
+    assert result == VALID_SUMMARY_JSON
+
+
+def test_chat_completion_honors_retry_after(monkeypatch):
+    import urllib.error
+
+    sleeps = []
+    monkeypatch.setattr(summarization.time, "sleep", lambda s: sleeps.append(s))
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(
+            "url", 429, "Too Many Requests", {"Retry-After": "7"}, None
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    with pytest.raises(VideoSummaryError, match="将重试"):
+        summarization.openai_chat_completion(**_openai_chat_completion_args())
+    # max_retries=3 -> 4 attempts, sleeping 3 times with the Retry-After value.
+    assert sleeps == [7, 7, 7]
+
+
+def test_chat_completion_does_not_retry_client_errors(monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("url", 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(summarization.time, "sleep", lambda *a, **k: None)
+
+    with pytest.raises(VideoSummaryError, match="HTTP 400"):
+        summarization.openai_chat_completion(**_openai_chat_completion_args())
+    assert calls["n"] == 1
+
+
+def test_chat_completion_retries_transient_network_error(monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.URLError("Temporary failure")
+        return FakeJSONResponse(
+            json.dumps({"choices": [{"message": {"content": VALID_SUMMARY_JSON}}]}).encode()
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(summarization.time, "sleep", lambda *a, **k: None)
+
+    result = summarization.openai_chat_completion(**_openai_chat_completion_args())
+    assert calls["n"] == 2
+    assert result == VALID_SUMMARY_JSON

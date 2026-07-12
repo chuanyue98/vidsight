@@ -6,6 +6,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from core import SubtitleLine, VideoSummaryError, clean_text
+
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import (
     blocks_to_sections,
@@ -13,7 +15,6 @@ from ..htmlblocks import (
     html_to_blocks,
     images_from_blocks,
 )
-from core import SubtitleLine, VideoSummaryError, clean_text
 
 
 def match(url: str) -> bool:

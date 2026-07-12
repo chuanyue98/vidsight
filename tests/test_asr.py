@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import builtins
-import os
-import tempfile
-import threading
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -11,7 +8,6 @@ import pytest
 
 from core.asr import (
     _WHISPER_MODELS,
-    _WHISPER_MODELS_LOCK,
     get_whisper_model,
     normalize_asr_language,
     transcribe_audio,
@@ -272,6 +268,31 @@ class TestGetWhisperModel:
         mock_lock.__enter__.assert_called_once()
         mock_lock.__exit__.assert_called_once()
 
+    def test_lru_eviction_bounds_cache_size(self):
+        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+            instances = [MagicMock() for _ in range(4)]
+            MockWhisperModel.side_effect = instances
+
+            get_whisper_model("base")
+            get_whisper_model("small")
+            get_whisper_model("medium")  # overflows cap, evicts oldest ("base")
+            get_whisper_model("base")  # evicted -> must reload
+
+        # base created twice (initial + after eviction), small + medium once.
+        assert MockWhisperModel.call_count == 4
+        assert len(_WHISPER_MODELS) <= 2
+
+    def test_cache_hit_keeps_model_resident(self):
+        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+            MockWhisperModel.return_value = MagicMock()
+
+            get_whisper_model("base")
+            get_whisper_model("base")  # hit, no new load
+            get_whisper_model("small")  # second distinct model, still within cap
+
+        assert MockWhisperModel.call_count == 2
+        assert len(_WHISPER_MODELS) == 2
+
 
 class TestTranscribeVideoUrl:
     def test_with_work_dir(self, tmp_path):
@@ -315,7 +336,7 @@ class TestTranscribeVideoUrl:
             return audio_path
 
         with (
-            patch("core.asr.download_audio", side_effect=_download_side_effect) as mock_download,
+            patch("core.asr.download_audio", side_effect=_download_side_effect),
             patch("core.asr.get_whisper_model", return_value=mock_whisper),
         ):
             result = transcribe_video_url(
@@ -352,7 +373,7 @@ class TestTranscribeVideoUrl:
         type(mock_audio).stem = PropertyMock(return_value="audio")
 
         with (
-            patch("core.asr.download_audio", return_value=mock_audio) as mock_download,
+            patch("core.asr.download_audio", return_value=mock_audio),
             patch("core.asr.get_whisper_model", return_value=mock_whisper),
             patch("core.asr.tempfile.TemporaryDirectory") as mock_tempdir,
             patch("core.asr.Path.iterdir", return_value=iter(temp_files)),

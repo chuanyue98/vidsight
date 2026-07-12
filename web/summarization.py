@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 
 from core import VideoSummaryError, build_document_outline, summarize
 from platforms.base import ContentInfo
-from web.schemas import AnalyzeRequest, DEFAULT_API_BASE
-
+from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,21 @@ def _repair_truncated_json(fragment: str) -> str:
     return repaired
 
 
+def _backoff_sleep(attempt: int, retry_after: str | None) -> None:
+    """Sleep before the next retry. Honors a ``Retry-After`` header (seconds)
+    when present, otherwise uses exponential backoff capped at 30s."""
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except (TypeError, ValueError):
+            delay = None
+    else:
+        delay = None
+    if delay is None or delay < 0:
+        delay = min(2**attempt, 30)
+    time.sleep(delay)
+
+
 def openai_chat_completion(
     api_base: str,
     api_key: str,
@@ -97,6 +112,7 @@ def openai_chat_completion(
     temperature: float,
     max_tokens: int,
     timeout: float = 60.0,
+    max_retries: int = 3,
 ) -> str:
     url = f"{normalize_api_base(api_base)}/chat/completions"
     headers = {
@@ -112,15 +128,45 @@ def openai_chat_completion(
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            res = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"模型接口请求失败: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise VideoSummaryError("模型接口请求超时") from exc
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                res = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            # Retry transient server errors and rate limits; 4xx (except 429)
+            # are client errors and won't succeed on retry.
+            if exc.code == 429 or 500 <= exc.code < 600:
+                last_err = VideoSummaryError(
+                    f"模型接口请求失败（将重试）: HTTP {exc.code}"
+                )
+                if attempt < max_retries:
+                    retry_after = (
+                        exc.headers.get("Retry-After") if exc.headers else None
+                    )
+                    _backoff_sleep(attempt, retry_after)
+                continue
+            raise VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            last_err = VideoSummaryError(f"模型接口请求失败: {exc.reason}")
+            if attempt < max_retries:
+                _backoff_sleep(attempt, None)
+            continue
+        except TimeoutError:
+            last_err = VideoSummaryError("模型接口请求超时")
+            if attempt < max_retries:
+                _backoff_sleep(attempt, None)
+            continue
+        except json.JSONDecodeError as exc:
+            # A 200 with a non-JSON body is unlikely to succeed on retry, so
+            # surface it as a typed error rather than a raw stack trace.
+            raise VideoSummaryError("模型接口返回了无法解析的 JSON") from exc
+    else:
+        # All retries exhausted; surface the last transient error.
+        assert last_err is not None
+        raise last_err
 
     # A 200 response can still carry an error/usage-only body without choices;
     # surface it as a typed error instead of letting KeyError/IndexError escape.
@@ -160,6 +206,16 @@ def chunk_text(text: str, chunk_chars: int) -> list[str]:
         sentence = sentence.strip()
         if not sentence:
             continue
+        if len(sentence) > chunk_chars:
+            # A single sentence longer than the budget can't be merged, so
+            # hard-split it on character boundaries to keep every chunk bounded.
+            if current:
+                chunks.append(" ".join(current))
+                current = []
+                current_len = 0
+            for i in range(0, len(sentence), chunk_chars):
+                chunks.append(sentence[i : i + chunk_chars])
+            continue
         if current_len + len(sentence) > chunk_chars and current:
             chunks.append(" ".join(current))
             current = []
@@ -175,9 +231,70 @@ def is_document(info: ContentInfo) -> bool:
     return (info.content_type or "video") in DOCUMENT_TYPES
 
 
-def prompt_input_text(transcript_text: str, config: AnalyzeRequest) -> str:
-    chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
-    return "\n\n".join(chunks)[: config.max_input_chars]
+def _summarize_long(
+    info: ContentInfo,
+    chunks: list[str],
+    config: AnalyzeRequest,
+) -> dict[str, Any]:
+    """Map-reduce for transcripts longer than ``max_input_chars``.
+
+    Each chunk is summarized independently, then a final merge call consolidates
+    the partial summaries into one structured result so no content past the first
+    ~``max_input_chars`` is silently dropped.
+    """
+    partials: list[dict[str, Any]] = []
+    for chunk in chunks:
+        prompt, kind_label = _build_summary_prompt(info, chunk, config)
+        partials.append(_call_llm_and_parse(prompt, kind_label, config, info))
+
+    merge_prompt, kind_label = _build_merge_prompt(info, partials, config)
+    return _call_llm_and_parse(merge_prompt, kind_label, config, info)
+
+
+def _build_merge_prompt(
+    info: ContentInfo,
+    partials: list[dict[str, Any]],
+    config: AnalyzeRequest,
+) -> tuple[str, str]:
+    additional_req = (
+        f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
+    )
+    count_text = f"{config.key_point_count} 个" if config.key_point_count > 0 else "5-10 个"
+    emoji_rule = "每条要点中加入一个贴切的 emoji。" if config.show_emoji else ""
+    kind_label = "图文内容" if is_document(info) else "视频"
+    kind_word = "图文" if is_document(info) else "视频"
+
+    parts = [
+        f"【第 {i} 段总结】\n{json.dumps(p, ensure_ascii=False, indent=2)}"
+        for i, p in enumerate(partials, 1)
+    ]
+    combined = "\n\n".join(parts)
+
+    prompt = f"""以下是同一{kind_word}内容按时间顺序分多段分别生成的总结，请合并为一份统一、去重、连贯的结构化总结。
+标题：{info.title}
+作者：{info.author or info.owner or "未知"}
+
+{combined}
+
+请严格按以下 JSON 格式输出，不要包含任何额外文字：
+{{
+  "title": "内容标题",
+  "overview": "500字以内的核心内容综述，整合各段要点",
+  "key_points": ["核心要点1", "核心要点2", ...],
+  "chapter_outline": [{{ "timestamp": "mm:ss", "title": "章节标题", "summary": "章节简述" }}],
+  "keywords": ["关键词1", "关键词2", ...],
+  "action_items": ["建议1", "建议2", ...]
+}}
+
+要求：
+1. 语言必须为中文。
+2. `overview` 整合各段核心内容，给出主旨、背景与结论。
+3. `key_points` 提取 {count_text}关键细节，去重合并。{emoji_rule}
+4. `chapter_outline` 整合各段章节并按时间顺序合并，保留原始时间戳。
+5. `keywords` 提供 5-8 个标签。
+6. `action_items` 基于全部内容给出 3-5 条建议。{additional_req}
+"""
+    return prompt, kind_label
 
 
 def _build_summary_prompt(
@@ -307,14 +424,30 @@ def _call_llm_and_parse(
         }
 
 
+# Cap on partial summaries so an extremely long transcript (e.g. a multi-hour
+# lecture) can't trigger an unbounded number of LLM calls. 60 chunks of the
+# default 7000 chars covers ~420k chars before the safety net kicks in.
+MAX_SUMMARY_CHUNKS = 60
+
+
 def summarize_with_llm(
     info: ContentInfo,
     transcript_text: str,
     config: AnalyzeRequest,
 ) -> dict[str, Any]:
-    full_transcript = prompt_input_text(transcript_text, config)
-    merged_prompt, kind_label = _build_summary_prompt(info, full_transcript, config)
-    return _call_llm_and_parse(merged_prompt, kind_label, config, info)
+    chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
+    if len(chunks) > MAX_SUMMARY_CHUNKS:
+        logger.warning(
+            "Transcript produced %d chunks; summarizing the first %d to bound LLM calls.",
+            len(chunks),
+            MAX_SUMMARY_CHUNKS,
+        )
+        chunks = chunks[:MAX_SUMMARY_CHUNKS]
+    joined = "\n\n".join(chunks)
+    if len(joined) <= config.max_input_chars:
+        merged_prompt, kind_label = _build_summary_prompt(info, joined, config)
+        return _call_llm_and_parse(merged_prompt, kind_label, config, info)
+    return _summarize_long(info, chunks, config)
 
 
 def answer_question(

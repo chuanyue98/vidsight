@@ -9,11 +9,9 @@ from core import (
     MissingSubtitleError,
     SubtitleLine,
     VideoSummaryError,
-    clean_text,
 )
-from platforms.base import ContentInfo, ContentItem
+from platforms.base import ContentInfo
 from platforms.extractors import bilibili
-
 
 # ── _Redirected / _CaptureRedirect ──────────────────────────────────────────
 

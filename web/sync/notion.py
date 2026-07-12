@@ -19,9 +19,6 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
     summary = data.get("summary") or {}
 
     title = video.get("title") or "Video Summary"
-    source_url = video.get("source_url") or ""
-    author = video.get("owner") or "Unknown"
-    platform = video.get("platform") or "Local"
 
     headers = {
         "Authorization": f"Bearer {api_key}",

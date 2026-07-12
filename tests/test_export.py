@@ -1,5 +1,5 @@
-import pytest
-from core.export import to_srt, to_vtt, to_text, to_markdown
+from core.export import to_markdown, to_srt, to_text, to_vtt
+
 
 def test_to_srt():
     lines = [

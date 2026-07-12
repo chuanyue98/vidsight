@@ -87,14 +87,39 @@ function onLocalVideoTimeUpdate(e) {
   readingPanelRef.value?.updatePlaybackTime?.(e.target.currentTime);
 }
 
+// 代理播放失败（如抖音播放地址已失效）时回退到“开启归档”提示。
+const proxyFailed = ref(false);
+function onLocalVideoError() {
+  if (playerKind.value === "douyin-proxy") proxyFailed.value = true;
+}
+
+watch(
+  () => props.data,
+  () => {
+    proxyFailed.value = false;
+  },
+  { immediate: true }
+);
+
 const playerKind = computed(() => {
   if (!video.value) return "iframe";
   if (docMode.value) return "none";
   if (archive.value?.files?.some((f) => f.type === "video")) return "archive-video";
   if (video.value.platform === "xiaohongshu") return video.value.media_url ? "xhs-video" : "xhs-blocked";
-  if (video.value.platform === "douyin") return "douyin-blocked";
+  if (video.value.platform === "douyin") {
+    // 抖音禁止第三方网页直链播放：优先走同源流代理（无需开归档/重解析），
+    // 代理失败或缺 external_id 时回退到提示开启本地归档。
+    if (proxyFailed.value) return "douyin-blocked";
+    return video.value.external_id ? "douyin-proxy" : "douyin-blocked";
+  }
   return "iframe";
 });
+
+const douyinProxySrc = computed(() =>
+  video.value?.external_id
+    ? `/api/media-proxy?platform=douyin&id=${encodeURIComponent(video.value.external_id)}`
+    : ""
+);
 
 const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
 
@@ -464,7 +489,7 @@ defineExpose({
             allowfullscreen
           />
           <div
-            v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video'"
+            v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video' || playerKind === 'douyin-proxy'"
             id="wb-local-player-container"
             style="width:100%; height:100%;"
           >
@@ -472,9 +497,10 @@ defineExpose({
               id="local-video"
               ref="localVideoRef"
               controls
-              :src="playerKind === 'archive-video' ? archiveVideoPath : video.media_url"
+              :src="playerKind === 'archive-video' ? archiveVideoPath : playerKind === 'douyin-proxy' ? douyinProxySrc : video.media_url"
               style="width:100%; height:100%; border-radius:8px; background:#000;"
               @timeupdate="onLocalVideoTimeUpdate"
+              @error="onLocalVideoError"
             />
           </div>
           <div

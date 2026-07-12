@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import subprocess
 import urllib.parse
+from typing import Any
+
+from core import VideoSummaryError, build_ytdlp_metadata_command
 
 from ..base import ContentInfo, ContentItem
-from core import VideoSummaryError, build_ytdlp_metadata_command
 
 
 def match(url: str) -> bool:

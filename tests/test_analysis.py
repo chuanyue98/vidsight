@@ -3,16 +3,30 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from core import VideoSummaryError
 from core.models import SubtitleLine
 from platforms.base import ContentInfo, ContentItem
-from web.analysis import AnalysisDependencies, AnalysisService, _sync_request_from_config, sse_message
-from web.schemas import AnalyzeRequest
+from web.analysis import (
+    AnalysisDependencies,
+    AnalysisService,
+    _sync_request_from_config,
+    sse_message,
+)
 
+
+class FakeRequest:
+    """Minimal stand-in for starlette.requests.Request."""
+
+    def __init__(self, connected: bool = True):
+        self._connected = connected
+
+    async def is_disconnected(self) -> bool:
+        return not self._connected
+from web.schemas import AnalyzeRequest
 
 pytestmark = [pytest.mark.anyio]
 
@@ -148,6 +162,31 @@ class TestAnalyzeUrl:
         events = [e async for e in service.analyze_url(config, MagicMock())]
         assert "error" in events[-1]
         assert "转写结果为空" in events[-1]["error"]
+
+    async def test_aborts_before_summarize_when_client_disconnected(self, service, deps, config):
+        info = ContentInfo(title="T", owner="O", description="D")
+        lines = [SubtitleLine(text="hello", start=0, end=100)]
+        deps.resolve_content.return_value = self._make_content(info=info, lines=lines)
+        deps.summarize_with_llm.return_value = {"summary": "test"}
+        request = FakeRequest(connected=False)
+        with patch.object(AnalyzeRequest, "effective_api_key", return_value="key"):
+            events = [e async for e in service.analyze_url(config, MagicMock(), request)]
+
+        assert "error" in events[-1]
+        assert "断开" in events[-1]["error"]
+        deps.summarize_with_llm.assert_not_called()
+        deps.save_analysis.assert_not_called()
+
+    async def test_aborts_during_asr_when_client_disconnected(self, service, deps, config):
+        deps.resolve_content.return_value = self._make_content(requires_asr=True)
+        service._run_remote_asr = MagicMock(
+            return_value=([SubtitleLine(text="x", start=0, end=1)], None)
+        )
+        request = FakeRequest(connected=False)
+        events = [e async for e in service.analyze_url(config, MagicMock(), request)]
+
+        assert "error" in events[-1]
+        deps.summarize_with_llm.assert_not_called()
 
     async def test_archive_background_scheduled(self, service, deps, config):
         config.allow_archive = True
@@ -286,6 +325,28 @@ class TestAnalyzeLocalFile:
             )]
 
         assert "本地解析错误" in events[-1]["error"]
+
+    async def test_aborts_when_client_disconnected(self, service, deps, config):
+        deps.summarize_with_llm.return_value = {"summary": "local_result"}
+        digest = MagicMock()
+        digest.hexdigest.return_value = "aabbccddee11223344556677"
+        file_path = Path("/tmp/test.mp4")
+        request = FakeRequest(connected=False)
+        with (
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+            patch("web.analysis.transcribe_local_file", return_value=[SubtitleLine(text="hello", start=0, end=50)]),
+        ):
+            events = [e async for e in service.analyze_local_file(
+                file_path=file_path,
+                filename="test.mp4",
+                config=config,
+                digest=digest,
+                background_tasks=MagicMock(),
+                request=request,
+            )]
+
+        assert "error" in events[-1]
+        deps.summarize_with_llm.assert_not_called()
 
 
 class TestTranscribeRemoteContent:
