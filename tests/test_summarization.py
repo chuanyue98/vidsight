@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from core import transcript_lines_to_prompt_text
+from core import VideoSummaryError, transcript_lines_to_prompt_text
 from core.models import SubtitleLine
 from platforms.base import ContentInfo
 from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
@@ -284,3 +284,103 @@ def test_list_openai_models_raises_on_http_error(monkeypatch):
 
     with pytest.raises(VideoSummaryError, match="HTTP 401"):
         list_openai_models("https://api.deepseek.com/v1", "bad-key")
+
+
+class FakeJSONResponse:
+    def __init__(self, body):
+        self._body = body
+    def read(self):
+        return self._body
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
+def _openai_chat_completion_args():
+    return dict(
+        api_base="https://api.x.com/v1",
+        api_key="k",
+        model="m",
+        messages=[{"role": "user", "content": "x"}],
+        temperature=0.2,
+        max_tokens=10,
+    )
+
+
+def test_chat_completion_retries_on_500_then_succeeds(monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.HTTPError("url", 500, "Server Error", {}, None)
+        return FakeJSONResponse(
+            json.dumps({"choices": [{"message": {"content": VALID_SUMMARY_JSON}}]}).encode()
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(summarization.time, "sleep", lambda *a, **k: None)
+
+    result = summarization.openai_chat_completion(**_openai_chat_completion_args())
+    assert calls["n"] == 3
+    assert result == VALID_SUMMARY_JSON
+
+
+def test_chat_completion_honors_retry_after(monkeypatch):
+    import urllib.error
+
+    sleeps = []
+    monkeypatch.setattr(summarization.time, "sleep", lambda s: sleeps.append(s))
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(
+            "url", 429, "Too Many Requests", {"Retry-After": "7"}, None
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    with pytest.raises(VideoSummaryError, match="将重试"):
+        summarization.openai_chat_completion(**_openai_chat_completion_args())
+    # max_retries=3 -> 4 attempts, sleeping 3 times with the Retry-After value.
+    assert sleeps == [7, 7, 7]
+
+
+def test_chat_completion_does_not_retry_client_errors(monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("url", 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(summarization.time, "sleep", lambda *a, **k: None)
+
+    with pytest.raises(VideoSummaryError, match="HTTP 400"):
+        summarization.openai_chat_completion(**_openai_chat_completion_args())
+    assert calls["n"] == 1
+
+
+def test_chat_completion_retries_transient_network_error(monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.URLError("Temporary failure")
+        return FakeJSONResponse(
+            json.dumps({"choices": [{"message": {"content": VALID_SUMMARY_JSON}}]}).encode()
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(summarization.time, "sleep", lambda *a, **k: None)
+
+    result = summarization.openai_chat_completion(**_openai_chat_completion_args())
+    assert calls["n"] == 2
+    assert result == VALID_SUMMARY_JSON

@@ -272,6 +272,31 @@ class TestGetWhisperModel:
         mock_lock.__enter__.assert_called_once()
         mock_lock.__exit__.assert_called_once()
 
+    def test_lru_eviction_bounds_cache_size(self):
+        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+            instances = [MagicMock() for _ in range(4)]
+            MockWhisperModel.side_effect = instances
+
+            get_whisper_model("base")
+            get_whisper_model("small")
+            get_whisper_model("medium")  # overflows cap, evicts oldest ("base")
+            get_whisper_model("base")  # evicted -> must reload
+
+        # base created twice (initial + after eviction), small + medium once.
+        assert MockWhisperModel.call_count == 4
+        assert len(_WHISPER_MODELS) <= 2
+
+    def test_cache_hit_keeps_model_resident(self):
+        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+            MockWhisperModel.return_value = MagicMock()
+
+            get_whisper_model("base")
+            get_whisper_model("base")  # hit, no new load
+            get_whisper_model("small")  # second distinct model, still within cap
+
+        assert MockWhisperModel.call_count == 2
+        assert len(_WHISPER_MODELS) == 2
+
 
 class TestTranscribeVideoUrl:
     def test_with_work_dir(self, tmp_path):

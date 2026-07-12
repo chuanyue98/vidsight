@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -89,6 +90,21 @@ def _repair_truncated_json(fragment: str) -> str:
     return repaired
 
 
+def _backoff_sleep(attempt: int, retry_after: str | None) -> None:
+    """Sleep before the next retry. Honors a ``Retry-After`` header (seconds)
+    when present, otherwise uses exponential backoff capped at 30s."""
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except (TypeError, ValueError):
+            delay = None
+    else:
+        delay = None
+    if delay is None or delay < 0:
+        delay = min(2**attempt, 30)
+    time.sleep(delay)
+
+
 def openai_chat_completion(
     api_base: str,
     api_key: str,
@@ -97,6 +113,7 @@ def openai_chat_completion(
     temperature: float,
     max_tokens: int,
     timeout: float = 60.0,
+    max_retries: int = 3,
 ) -> str:
     url = f"{normalize_api_base(api_base)}/chat/completions"
     headers = {
@@ -112,15 +129,45 @@ def openai_chat_completion(
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            res = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"模型接口请求失败: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise VideoSummaryError("模型接口请求超时") from exc
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                res = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            # Retry transient server errors and rate limits; 4xx (except 429)
+            # are client errors and won't succeed on retry.
+            if exc.code == 429 or 500 <= exc.code < 600:
+                last_err = VideoSummaryError(
+                    f"模型接口请求失败（将重试）: HTTP {exc.code}"
+                )
+                if attempt < max_retries:
+                    retry_after = (
+                        exc.headers.get("Retry-After") if exc.headers else None
+                    )
+                    _backoff_sleep(attempt, retry_after)
+                continue
+            raise VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            last_err = VideoSummaryError(f"模型接口请求失败: {exc.reason}")
+            if attempt < max_retries:
+                _backoff_sleep(attempt, None)
+            continue
+        except TimeoutError as exc:
+            last_err = VideoSummaryError("模型接口请求超时")
+            if attempt < max_retries:
+                _backoff_sleep(attempt, None)
+            continue
+        except json.JSONDecodeError as exc:
+            # A 200 with a non-JSON body is unlikely to succeed on retry, so
+            # surface it as a typed error rather than a raw stack trace.
+            raise VideoSummaryError("模型接口返回了无法解析的 JSON") from exc
+    else:
+        # All retries exhausted; surface the last transient error.
+        assert last_err is not None
+        raise last_err
 
     # A 200 response can still carry an error/usage-only body without choices;
     # surface it as a typed error instead of letting KeyError/IndexError escape.
