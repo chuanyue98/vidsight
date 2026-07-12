@@ -44,7 +44,11 @@ export const router = createRouter({
 // Guard route transitions during active tasks (e.g. proofreading)
 router.beforeEach((to) => {
   const store = useAppStore();
-  if (store.settingsDirty) {
+  // 进入设置页时清理残留的 dirty 标记（来自上次访问后的未保存改动），
+  // 避免什么都不改就弹"未保存配置"的确认框。
+  if (to.name === "settings") {
+    store.settingsDirty = false;
+  } else if (store.settingsDirty) {
     if (!confirm("有未保存的配置更改，确定要离开吗？")) {
       return false;
     }
