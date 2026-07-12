@@ -40,7 +40,7 @@ npm ci
 访问：
 
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1:8527
 ```
 
 前端开发服务：
@@ -78,7 +78,7 @@ npx skills add https://github.com/chuanyue98/vidsight/tree/main/skills/vidsight
 
 skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询 → 取结果）与运行中的 `./serve` 实例通信。相关环境变量：
 
-- `VIDSIGHT_BASE_URL`：Vidsight 实例地址，默认 `http://127.0.0.1:8000`（agent 侧设置）。
+- `VIDSIGHT_BASE_URL`：Vidsight 实例地址，默认 `http://127.0.0.1:8527`（agent 侧设置）。
 - `VIDSIGHT_AGENT_TOKEN`：可选的 Bearer 鉴权 token。服务端设置后，agent 侧需配置相同值；不设置则跳过鉴权，适合纯本机使用。
 
 安装后直接对 AI 助手说："用 vidsight 总结这个视频 https://www.bilibili.com/video/BV..."。
@@ -94,7 +94,7 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_LOG_LEVEL` | `INFO` | 后端日志等级 |
 | `VIDSIGHT_ASR_DEVICE` | `cpu` | Faster Whisper 运行设备 |
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
-| `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8000` | Vite 开发代理目标 |
+| `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
 Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模型服务（API Base/Key、模型、温度）、转写 ASR（开关、模型、语言）、总结偏好（LLM 总结开关、要点条数 `0`=自动 5-10 条、emoji、自定义总结要求）、平台 Cookie（知乎）、归档与笔记同步（原始数据归档、Notion/Obsidian/飞书、完成后自动同步）。所有配置保存在浏览器 localStorage，随请求携带。
 
@@ -157,7 +157,7 @@ docker compose up --build -d
 
 镜像基于 `python:3.12-slim`，内置 `ffmpeg`，通过 `uv sync --frozen` 安装锁定依赖，并直接使用已提交的前端产物 `web/static/`。
 
-端口默认只绑定宿主机本地回环（`127.0.0.1:8000`），在服务器本机访问 `http://127.0.0.1:8000`。这是刻意的安全默认：Docker 发布端口会绕过 UFW 等系统防火墙，直接映射 `8000:8000` 在有公网 IP 的机器上等于公网裸奔。需要从其他设备访问时，把 `docker-compose.yml` 的 ports 改为 `"8000:8000"`，并按下文「暴露边界」加防护（VPN / 反向代理 + 认证）。
+端口默认只绑定宿主机本地回环（`127.0.0.1:8527`），在服务器本机访问 `http://127.0.0.1:8527`。这是刻意的安全默认：Docker 发布端口会绕过 UFW 等系统防火墙，直接映射 `8527:8527` 在有公网 IP 的机器上等于公网裸奔。需要从其他设备访问时，把 `docker-compose.yml` 的 ports 改为 `"8527:8527"`，并按下文「暴露边界」加防护（VPN / 反向代理 + 认证）。
 
 ### 后续更新
 
@@ -177,7 +177,7 @@ docker image prune -f   # 可选：清理旧镜像层
 
 ### 暴露边界
 
-Vidsight 是单用户工作台，**自身没有登录和用户隔离**：能访问到端口的人可以读写整个内容库、发起分析（消耗 CPU 与配置的 Key）。不要把 8000 端口直接暴露公网，建议：
+Vidsight 是单用户工作台，**自身没有登录和用户隔离**：能访问到端口的人可以读写整个内容库、发起分析（消耗 CPU 与配置的 Key）。不要把 8527 端口直接暴露公网，建议：
 
 - 首选 Tailscale/WireGuard 等 VPN，公网零暴露；
 - 或仅在局域网内使用（防火墙不放行）；
