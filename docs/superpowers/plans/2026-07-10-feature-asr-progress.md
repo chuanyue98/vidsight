@@ -1,6 +1,8 @@
 # Feature: ASR Transcription Progress Bar
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
+
+**Status:** ✅ Completed — implemented and shipped to `main` (squash-merged; code in `core/asr.py`, `web/analysis.py`, `frontend/src/components/ProcessingPanel.vue`, and `tests/test_analysis.py`). `progress_callback` is optional and backward compatible.
 
 **Goal:** Add real-time progress reporting during ASR transcription, replacing the current coarse "step 1/5" placeholder with actual percentage progress.
 
@@ -28,7 +30,7 @@
 - Modify: `core/__init__.py` (if needed)
 - Test: `tests/test_asr.py`
 
-- [ ] **Step 1: Add progress_callback to transcribe_audio()**
+- [x] **Step 1: Add progress_callback to transcribe_audio()**
 
 In `core/asr.py`, change the function signature:
 ```python
@@ -65,17 +67,17 @@ for segment in segments:
         progress_callback(segment.end, total_duration)
 ```
 
-- [ ] **Step 2: Update callers to pass progress_callback**
+- [x] **Step 2: Update callers to pass progress_callback**
 
 In `transcribe_video_url()` and `transcribe_local_file()`, add `progress_callback=None` parameter and pass it through to `transcribe_audio()`.
 
-- [ ] **Step 3: Write tests**
+- [x] **Step 3: Write tests**
 
 Create `tests/test_asr.py` with tests:
 - `test_transcribe_audio_progress_callback` — mock whisper, verify callback is called with correct args
 - `test_transcribe_audio_no_callback` — verify works without callback (backward compat)
 
-- [ ] **Step 4: Verify with `uv run pytest`**
+- [x] **Step 4: Verify with `uv run pytest`**
 
 ---
 
@@ -84,7 +86,7 @@ Create `tests/test_asr.py` with tests:
 **Files:**
 - Modify: `web/analysis.py`
 
-- [ ] **Step 1: Add ASR progress holder and callback**
+- [x] **Step 1: Add ASR progress holder and callback**
 
 In `AnalysisService`, add an inner class or use a simple dict:
 ```python
@@ -95,7 +97,7 @@ class _ASRProgress:
         self.lock = threading.Lock()
 ```
 
-- [ ] **Step 2: Modify `analyze_url` to report ASR progress**
+- [x] **Step 2: Modify `analyze_url` to report ASR progress**
 
 In `analyze_url()`, when `content.requires_asr`:
 ```python
@@ -122,17 +124,17 @@ while not task.done():
                 yield {"step": 1, "msg": f"ASR 转写中... {pct_int}%", "asr_progress": pct}
 ```
 
-- [ ] **Step 3: Same for `analyze_local_file`**
+- [x] **Step 3: Same for `analyze_local_file`**
 
 Apply same pattern in `analyze_local_file()` for local file ASR.
 
-- [ ] **Step 4: Write tests**
+- [x] **Step 4: Write tests**
 
 Add to `tests/test_asr.py` or create `tests/test_analysis.py`:
 - Test that `analyze_url` yields `asr_progress` events during ASR
 - Test that progress percentage increases monotonically
 
-- [ ] **Step 5: Verify with `uv run pytest`**
+- [x] **Step 5: Verify with `uv run pytest`**
 
 ---
 
@@ -142,14 +144,14 @@ Add to `tests/test_asr.py` or create `tests/test_analysis.py`:
 - Modify: `frontend/src/components/ProcessingPanel.vue`
 - Test: `frontend/src/components/__tests__/ProcessingPanel.spec.js`
 
-- [ ] **Step 1: Add ASR progress state**
+- [x] **Step 1: Add ASR progress state**
 
 ```javascript
 const asrProgress = ref(0); // 0 to 1
 const asrActive = ref(false);
 ```
 
-- [ ] **Step 2: Handle `asr_progress` in readStream**
+- [x] **Step 2: Handle `asr_progress` in readStream**
 
 In `readStream()`, when processing SSE data:
 ```javascript
@@ -162,7 +164,7 @@ if (data.step !== undefined && data.step !== 1) {
 }
 ```
 
-- [ ] **Step 3: Display ASR progress bar**
+- [x] **Step 3: Display ASR progress bar**
 
 In the template, add a dedicated ASR progress indicator shown when `asrActive`:
 ```vue
@@ -210,21 +212,21 @@ Add CSS in `panels.css`:
 }
 ```
 
-- [ ] **Step 4: Write tests**
+- [x] **Step 4: Write tests**
 
 Update `ProcessingPanel.spec.js`:
 - Test that `asr_progress` in SSE data updates `asrProgress` ref
 - Test that ASR bar is visible when `asrActive` is true
 - Test that ASR bar hides when step moves past 1
 
-- [ ] **Step 5: Verify with `npm run test` and `npm run lint`**
+- [x] **Step 5: Verify with `npm run test` and `npm run lint`**
 
 ---
 
 ## Self-Review Checklist
 
-- [ ] Spec coverage: ASR progress flows from faster-whisper → core → web → SSE → frontend
-- [ ] Placeholder scan: No TBD/TODO/incomplete code
-- [ ] Backward compat: Existing callers without progress_callback still work
-- [ ] Thread safety: progress_callback accesses shared state with proper locking
-- [ ] Tests: Both backend (pytest) and frontend (vitest) have coverage
+- [x] Spec coverage: ASR progress flows from faster-whisper → core → web → SSE → frontend
+- [x] Placeholder scan: No TBD/TODO/incomplete code
+- [x] Backward compat: Existing callers without progress_callback still work
+- [x] Thread safety: progress_callback accesses shared state with proper locking
+- [x] Tests: Both backend (pytest) and frontend (vitest) have coverage

@@ -597,13 +597,13 @@ async def resolve_playlist(request: Request):
     from platforms.extractors.ytdlp import extract_playlist
 
     try:
-        items = extract_playlist(url)
+        items = await run_in_threadpool(extract_playlist, url)
         if items:
             return {"items": items, "platform": items[0].get("platform")}
     except VideoSummaryError:
         pass
 
-    content = resolve_content(url)
+    content = await run_in_threadpool(resolve_content, url)
     item = {
         "title": content.info.title,
         "url": content.source_url,
