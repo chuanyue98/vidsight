@@ -131,10 +131,12 @@ def cleanup_asr_temp_parent(existing_video_path: str | None) -> None:
     AnalysisService.cleanup_asr_temp_parent(existing_video_path)
 
 
-async def prepare_video_content_stream(config: AnalyzeRequest, background_tasks: BackgroundTasks):
+async def prepare_video_content_stream(
+    request: Request, config: AnalyzeRequest, background_tasks: BackgroundTasks
+):
     async def event_generator():
         service = build_analysis_service()
-        async for event in service.analyze_url(config, background_tasks):
+        async for event in service.analyze_url(config, background_tasks, request):
             yield sse_message(event)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -352,12 +354,15 @@ async def list_models(request: ModelListRequest):
 
 
 @app.post("/api/analyze")
-async def analyze(request: AnalyzeRequest, background_tasks: BackgroundTasks):
-    return await prepare_video_content_stream(request, background_tasks)
+async def analyze(
+    http_request: Request, config: AnalyzeRequest, background_tasks: BackgroundTasks
+):
+    return await prepare_video_content_stream(http_request, config, background_tasks)
 
 
 @app.post("/api/analyze/local")
 async def analyze_local(
+    request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     use_llm: bool = Form(True),
@@ -421,6 +426,7 @@ async def analyze_local(
                 config=config,
                 digest=digest,
                 background_tasks=background_tasks,
+                request=request,
             ):
                 yield sse_message(event)
 
