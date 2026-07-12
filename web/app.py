@@ -118,11 +118,21 @@ logging.basicConfig(
 )
 
 
+# 全局 httpx 客户端，供多路复用连接池
+_HTTPX_CLIENT: httpx.AsyncClient | None = None
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await run_in_threadpool(init_db)
     await run_in_threadpool(prepare_archive_dir)
-    yield
+    global _HTTPX_CLIENT
+    _HTTPX_CLIENT = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    try:
+        yield
+    finally:
+        await _HTTPX_CLIENT.aclose()
+        _HTTPX_CLIENT = None
 
 
 app = FastAPI(title="Video Summarizer", lifespan=lifespan)
@@ -686,13 +696,15 @@ async def media_proxy(request: Request, platform: str, id: str):
     if range_header:
         headers["Range"] = range_header
 
-    client = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    client = _HTTPX_CLIENT or httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    persistent = _HTTPX_CLIENT is not None
     try:
         upstream = await client.send(
             client.build_request("GET", play_url, headers=headers), stream=True
         )
     except httpx.HTTPError as exc:
-        await client.aclose()
+        if not persistent:
+            await client.aclose()
         raise HTTPException(status_code=502, detail=f"拉取视频失败: {exc}")
 
     out_headers = {
@@ -715,7 +727,8 @@ async def media_proxy(request: Request, platform: str, id: str):
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
+            if not persistent:
+                await client.aclose()
 
     return StreamingResponse(_stream(), status_code=upstream.status_code, headers=out_headers)
 
