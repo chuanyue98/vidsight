@@ -41,7 +41,7 @@ let observer = null;
 
 watch(form, () => {
   if (!suppressDirty.value) store.settingsDirty = true;
-}, { deep: true });
+}, { deep: true, flush: 'sync' });
 
 function onBeforeUnload(e) {
   if (store.settingsDirty) {
