@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
-import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
 import pytest
 
-from web.sync import sync_to_obsidian, sync_to_notion, sync_to_feishu
-from web.summarization import extract_json_list, proofread_subtitles, rewrite_summary
-from web.schemas import SyncRequest, RewriteRequest, ProofreadRequest
+from web.schemas import ProofreadRequest
+from web.summarization import extract_json_list, proofread_subtitles
+from web.sync import sync_to_feishu, sync_to_notion, sync_to_obsidian
 
 
 def test_extract_json_list():

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -13,7 +13,6 @@ from platforms.base import ContentInfo, ContentItem
 from web.analysis import (
     AnalysisDependencies,
     AnalysisService,
-    ClientDisconnected,
     _sync_request_from_config,
     sse_message,
 )
@@ -28,7 +27,6 @@ class FakeRequest:
     async def is_disconnected(self) -> bool:
         return not self._connected
 from web.schemas import AnalyzeRequest
-
 
 pytestmark = [pytest.mark.anyio]
 

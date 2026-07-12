@@ -23,13 +23,12 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile, Form, Query
-from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
-from platforms.base import ContentInfo
 from core import (
     SubtitleLine,
     VideoSummaryError,
@@ -37,48 +36,78 @@ from core import (
 )
 from core.export import to_markdown, to_srt, to_text, to_vtt
 from platforms import resolve_content
+from platforms.base import ContentInfo
+from web.agent import router as agent_router
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
+from web.library import (
+    AnalysisNotFound,
+)
+from web.library import (
+    clear_all_analyses as repo_clear_all_analyses,
+)
+from web.library import (
+    delete_analyses as repo_delete_analyses,
+)
+from web.library import (
+    delete_analysis as repo_delete_analysis,
+)
+from web.library import (
+    infer_platform as repo_infer_platform,
+)
+from web.library import (
+    init_db as repo_init_db,
+)
+from web.library import (
+    list_analyses as repo_list_analyses,
+)
+from web.library import (
+    load_analysis_detail as repo_load_analysis_detail,
+)
+from web.library import (
+    load_analysis_record as repo_load_analysis_record,
+)
+from web.library import (
+    merge_legacy_archive_item as repo_merge_legacy_archive_item,
+)
+from web.library import (
+    prepare_archive_dir as repo_prepare_archive_dir,
+)
+from web.library import (
+    save_analysis as repo_save_analysis,
+)
+from web.library import (
+    update_analysis_pic as repo_update_analysis_pic,
+)
+from web.library import (
+    update_analysis_summary as repo_update_analysis_summary,
+)
+from web.library import (
+    update_analysis_transcript as repo_update_analysis_transcript,
+)
+from web.library import (
+    update_archive as repo_update_archive,
+)
 from web.schemas import (
-    AnalyzeRequest,
-    AskRequest,
-    DeleteRequest,
     DEFAULT_API_BASE,
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
     DEFAULT_MODEL,
-    SyncRequest,
-    RewriteRequest,
-    ProofreadRequest,
+    AnalyzeRequest,
+    AskRequest,
+    DeleteRequest,
     ModelListRequest,
-)
-from web.library import (
-    AnalysisNotFound,
-    clear_all_analyses as repo_clear_all_analyses,
-    delete_analysis as repo_delete_analysis,
-    delete_analyses as repo_delete_analyses,
-    infer_platform as repo_infer_platform,
-    init_db as repo_init_db,
-    list_analyses as repo_list_analyses,
-    load_analysis_record as repo_load_analysis_record,
-    load_analysis_detail as repo_load_analysis_detail,
-    merge_legacy_archive_item as repo_merge_legacy_archive_item,
-    prepare_archive_dir as repo_prepare_archive_dir,
-    save_analysis as repo_save_analysis,
-    update_analysis_pic as repo_update_analysis_pic,
-    update_analysis_summary as repo_update_analysis_summary,
-    update_analysis_transcript as repo_update_analysis_transcript,
-    update_archive as repo_update_archive,
+    ProofreadRequest,
+    RewriteRequest,
+    SyncRequest,
 )
 from web.summarization import (
     answer_question,
+    list_openai_models,
+    proofread_subtitles,
+    rewrite_summary,
     summarize_locally,
     summarize_with_llm,
-    rewrite_summary,
-    proofread_subtitles,
-    list_openai_models,
 )
-from web.agent import router as agent_router
-
 
 logging.basicConfig(
     level=os.environ.get("VIDSIGHT_LOG_LEVEL", "INFO").upper(),
@@ -310,7 +339,11 @@ async def proofread_record_subtitles(id: str, request: ProofreadRequest):
             request
         )
 
-        from core import SubtitleLine, transcript_lines_to_text, transcript_lines_to_timestamped_text
+        from core import (
+            SubtitleLine,
+            transcript_lines_to_text,
+            transcript_lines_to_timestamped_text,
+        )
         subtitle_objects = [
             SubtitleLine(start=line["start"], end=line["end"], text=line["text"])
             for line in corrected_lines
@@ -599,8 +632,8 @@ async def resolve_playlist(request: Request):
     if not url:
         raise HTTPException(status_code=400, detail="请提供播放列表链接")
 
-    from platforms.resolver import resolve_content
     from platforms.extractors.ytdlp import extract_playlist
+    from platforms.resolver import resolve_content
 
     try:
         items = await run_in_threadpool(extract_playlist, url)

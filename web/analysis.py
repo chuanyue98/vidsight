@@ -29,7 +29,7 @@ from core import (
     transcript_lines_to_timestamped_text,
 )
 from platforms.base import ContentInfo, ContentItem
-from web.schemas import AnalyzeRequest
+from web.schemas import AnalyzeRequest, SyncRequest
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,6 @@ class AnalysisDependencies:
 
 def _sync_request_from_config(config: AnalyzeRequest) -> "SyncRequest":
     """Extract sync-related fields from an AnalyzeRequest into a SyncRequest."""
-    from web.schemas import SyncRequest
     return SyncRequest(
         notion_api_key=config.notion_api_key,
         notion_parent_id=config.notion_parent_id,

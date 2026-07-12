@@ -1,15 +1,16 @@
-import time
-import os
-import pytest
 import asyncio
+import os
+import time
+from unittest.mock import MagicMock, patch
+
 import httpx
-from unittest.mock import patch, MagicMock
-from pathlib import Path
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from web.agent import JobManager, verify_agent_token, router, job_manager, build_analysis_service
-from web.app import app as real_app, project_path_from_env
+from web.agent import JobManager, build_analysis_service, job_manager, router, verify_agent_token
+from web.app import app as real_app
+from web.app import project_path_from_env
 from web.schemas import AnalyzeRequest
 
 

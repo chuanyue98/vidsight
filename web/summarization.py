@@ -10,8 +10,7 @@ from typing import Any
 
 from core import VideoSummaryError, build_document_outline, summarize
 from platforms.base import ContentInfo
-from web.schemas import AnalyzeRequest, DEFAULT_API_BASE
-
+from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +154,7 @@ def openai_chat_completion(
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)
             continue
-        except TimeoutError as exc:
+        except TimeoutError:
             last_err = VideoSummaryError("模型接口请求超时")
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)

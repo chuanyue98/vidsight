@@ -4,11 +4,11 @@ import json
 
 import pytest
 
+import web.summarization as summarization
 from core import VideoSummaryError, transcript_lines_to_prompt_text
 from core.models import SubtitleLine
 from platforms.base import ContentInfo
 from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
-import web.summarization as summarization
 from web.summarization import (
     chunk_text,
     extract_json_object,
@@ -229,8 +229,8 @@ def test_list_openai_models_returns_sorted_ids(monkeypatch):
 
 
 def test_list_openai_models_raises_on_malformed_response(monkeypatch):
-    from web.summarization import list_openai_models
     from core import VideoSummaryError
+    from web.summarization import list_openai_models
 
     class FakeResponse:
         def __init__(self, body):
@@ -273,9 +273,10 @@ def test_list_openai_models_skips_non_dict_data_items_instead_of_crashing(monkey
 
 
 def test_list_openai_models_raises_on_http_error(monkeypatch):
-    from web.summarization import list_openai_models
-    from core import VideoSummaryError
     import urllib.error
+
+    from core import VideoSummaryError
+    from web.summarization import list_openai_models
 
     def raise_http_error(req, timeout=None):
         raise urllib.error.HTTPError("url", 401, "Unauthorized", {}, None)

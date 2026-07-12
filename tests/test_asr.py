@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import builtins
-import os
-import tempfile
-import threading
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -11,7 +8,6 @@ import pytest
 
 from core.asr import (
     _WHISPER_MODELS,
-    _WHISPER_MODELS_LOCK,
     get_whisper_model,
     normalize_asr_language,
     transcribe_audio,
@@ -340,7 +336,7 @@ class TestTranscribeVideoUrl:
             return audio_path
 
         with (
-            patch("core.asr.download_audio", side_effect=_download_side_effect) as mock_download,
+            patch("core.asr.download_audio", side_effect=_download_side_effect),
             patch("core.asr.get_whisper_model", return_value=mock_whisper),
         ):
             result = transcribe_video_url(
@@ -377,7 +373,7 @@ class TestTranscribeVideoUrl:
         type(mock_audio).stem = PropertyMock(return_value="audio")
 
         with (
-            patch("core.asr.download_audio", return_value=mock_audio) as mock_download,
+            patch("core.asr.download_audio", return_value=mock_audio),
             patch("core.asr.get_whisper_model", return_value=mock_whisper),
             patch("core.asr.tempfile.TemporaryDirectory") as mock_tempdir,
             patch("core.asr.Path.iterdir", return_value=iter(temp_files)),

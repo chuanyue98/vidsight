@@ -4,8 +4,8 @@ import sqlite3
 import zipfile
 from unittest.mock import patch
 
-import pytest
 import httpx
+import pytest
 
 import web.app
 from web.app import app, init_db
@@ -48,14 +48,6 @@ def _insert_analysis(conn, id, **overrides):
 
 def _make_detail(title, record_id="BV1", fmt="markdown"):
     lines = [{"start": 0, "end": 1, "text": "hello"}]
-    if fmt == "srt":
-        content = "1\n00:00:00,000 --> 00:00:01,000\nhello\n"
-    elif fmt == "vtt":
-        content = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nhello\n"
-    elif fmt == "text":
-        content = f"{title}\n\nhello\n"
-    else:
-        content = f"# {title}\n\n**Author:** Tester\n\n---\n\n## Overview\nTest\n"
 
     return {
         "video": {"title": title, "owner": "Tester", "source": "bilibili", "source_url": None},

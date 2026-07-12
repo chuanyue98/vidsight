@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 from typing import Any
+
 
 def _format_time(seconds: float, sep: str = ",") -> str:
     """Format a second offset as HH:MM:SS<sep>mmm (sep is ',' for SRT, '.' for VTT).

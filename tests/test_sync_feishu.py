@@ -8,7 +8,6 @@ import pytest
 
 from web.sync.feishu import sync_to_feishu
 
-
 SAMPLE_DATA = {
     "video": {"title": "My Video"},
     "summary": {

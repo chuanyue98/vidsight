@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, nextTick, onMounted } from "vue";
+import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
 import { createAnalyzePayload, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis, getAnalysisConfig } from "../lib/api.js";
 import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
 import { formatDuration } from "../lib/content.js";
@@ -42,6 +42,11 @@ const hasLastAction = ref(false);
 const tracker = createRunTracker();
 let startTime = 0;
 let intervalHandle = null;
+// Clear the elapsed-time ticker if the component is torn down mid-run
+// (e.g. user navigates away while the hidden stream is still going).
+onUnmounted(() => {
+  if (intervalHandle) clearInterval(intervalHandle);
+});
 let lastAction = null;
 let finalData = null;
 let finalDuration = "0.0";

@@ -6,7 +6,6 @@ import textwrap
 from cli.download import main as download_main
 from cli.summarize import main as summarize_main
 
-
 HELP = """\
 usage: vidsight <command> [options]
 

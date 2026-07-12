@@ -3,7 +3,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -168,7 +168,6 @@ class TestYtDlpCommand:
         assert cmd == ["/usr/bin/python3", "-m", "yt_dlp"]
 
     def test_falls_back_to_binary_when_module_missing(self, monkeypatch):
-        import builtins
         original_import = builtins.__import__
         def mock_import(name, *args, **kwargs):
             if name == "yt_dlp":

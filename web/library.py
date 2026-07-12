@@ -4,8 +4,8 @@ import contextlib
 import json
 import logging
 import re
-import sqlite3
 import shutil
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -566,7 +566,7 @@ def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
             if item.is_dir():
                 try:
                     shutil.rmtree(item)
-                except Exception as e:
+                except Exception:
                     logger.exception("Failed to clear archive %s", item)
 
     with _connect(db_path) as conn:
@@ -679,7 +679,7 @@ def delete_archive(entry_id: str, archive_dir: Path) -> None:
     if path.exists() and path.is_dir():
         try:
             shutil.rmtree(path)
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to delete archive %s", path)
 
 

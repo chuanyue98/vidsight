@@ -7,10 +7,10 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from . import ytdlp
-from ..base import ContentInfo, ContentItem
 from core import SubtitleLine, VideoSummaryError, clean_text
 
+from ..base import ContentInfo, ContentItem
+from . import ytdlp
 
 TWITTER_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"}
 

@@ -6,8 +6,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from ..base import ContentInfo, ContentItem
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
+
+from ..base import ContentInfo, ContentItem
 
 API_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

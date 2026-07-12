@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import inspect
 
-from .extractors import bilibili, douyin, netease, twitter, weixin, xiaohongshu, ytdlp, zhihu
-from .base import ContentItem
 from core import VideoSummaryError, normalize_url
 
+from .base import ContentItem
+from .extractors import bilibili, douyin, netease, twitter, weixin, xiaohongshu, ytdlp, zhihu
 
 EXTRACTORS = [douyin, bilibili, xiaohongshu, weixin, zhihu, netease, twitter, ytdlp]
 

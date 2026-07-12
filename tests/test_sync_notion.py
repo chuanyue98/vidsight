@@ -9,7 +9,6 @@ import pytest
 
 from web.sync.notion import sync_to_notion
 
-
 SAMPLE_DATA = {
     "video": {
         "title": "My Video",

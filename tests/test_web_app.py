@@ -1,16 +1,14 @@
-import os
 import json
 import sqlite3
-import pytest
+from unittest.mock import MagicMock, patch
+
 import httpx
-from unittest.mock import patch, MagicMock
-from dataclasses import asdict
+import pytest
 
 import web.app
+from core import VideoSummaryError
 from web.app import app, init_db
 from web.library import AnalysisNotFound
-from platforms.base import ContentInfo, ContentItem
-from core import SubtitleLine, VideoSummaryError
 
 
 @pytest.fixture

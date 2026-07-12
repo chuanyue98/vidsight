@@ -1,20 +1,23 @@
-import pytest
 import importlib
-from platforms.extractors.bilibili import parse_bilibili_url
+
+import pytest
+
 from core import (
-    archive_content,
-    normalize_url,
-    is_douyin_url,
-    format_time,
-    clean_text,
-    transcript_lines_to_text,
-    transcript_lines_to_timestamped_text,
-    split_sentences,
-    tokenize,
-    summarize,
     SubtitleLine,
     VideoSummaryError,
+    archive_content,
+    clean_text,
+    format_time,
+    is_douyin_url,
+    normalize_url,
+    split_sentences,
+    summarize,
+    tokenize,
+    transcript_lines_to_text,
+    transcript_lines_to_timestamped_text,
 )
+from platforms.extractors.bilibili import parse_bilibili_url
+
 
 def test_normalize_url():
     assert normalize_url("https://www.bilibili.com/video/BV1xK4y1A7Wz\\?p=1") == "https://www.bilibili.com/video/BV1xK4y1A7Wz?p=1"
