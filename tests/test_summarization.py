@@ -61,6 +61,15 @@ def test_is_document_by_content_type():
     assert is_document(ContentInfo(title="x", content_type="video")) is False
 
 
+def test_chunk_text_hard_splits_oversized_sentence():
+    # A single sentence far longer than the budget must be split, not left whole.
+    text = "短句一。" + ("字" * 50) + "。短句二。"
+    chunks = chunk_text(text, chunk_chars=10)
+    assert all(len(c) <= 10 for c in chunks)
+    # Round-trips the original characters.
+    assert "".join(chunks).replace(" ", "") == text.replace(" ", "")
+
+
 def test_transcript_lines_to_prompt_text_prefixes_start_timestamp():
     lines = [
         SubtitleLine(start=0, end=2, text="开场"),
@@ -125,6 +134,78 @@ def test_summary_knobs_wire_into_prompt(monkeypatch):
     prompt = captured["messages"][1]["content"]
     assert "6 个" in prompt
     assert "emoji" in prompt
+
+
+def _count_calls(monkeypatch) -> list:
+    calls: list = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs["messages"])
+        return VALID_SUMMARY_JSON
+
+    monkeypatch.setattr(summarization, "openai_chat_completion", fake_completion)
+    return calls
+
+
+def test_short_transcript_uses_single_call(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(url="https://example.com/v", api_key="k")
+    result = summarization.summarize_with_llm(
+        ContentInfo(title="演示视频"), "[00:00] 开场介绍\n[02:35] 核心论点", config
+    )
+    assert len(calls) == 1
+    assert result == json.loads(VALID_SUMMARY_JSON)
+
+
+def test_long_transcript_uses_map_reduce(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v",
+        api_key="k",
+        max_input_chars=20000,
+        chunk_chars=7000,
+    )
+    # ~60k chars => many chunks, each summarized then merged (>= 2 LLM calls).
+    long_text = " ".join(f"[00:{i:02d}] 这是第{i}段转写内容。" for i in range(4000))
+    assert len(long_text) > config.max_input_chars
+    result = summarization.summarize_with_llm(
+        ContentInfo(title="长视频"), long_text, config
+    )
+    assert len(calls) >= 2
+    assert result == json.loads(VALID_SUMMARY_JSON)
+    # The final (merge) call must consolidate the partial summaries.
+    merge_prompt = calls[-1][1]["content"]
+    assert "合并" in merge_prompt
+    assert "按时间顺序" in merge_prompt
+
+
+def test_long_transcript_keeps_all_content_in_partials(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v", api_key="k", max_input_chars=20000, chunk_chars=7000
+    )
+    long_text = " ".join(f"[00:{i:02d}] 内容片段编号{i}。" for i in range(4000))
+    summarization.summarize_with_llm(ContentInfo(title="长视频"), long_text, config)
+    # Every chunk is passed to an LLM call (no transcript tail dropped).
+    all_content = "".join(m[1]["content"] for m in calls)
+    for i in (0, 1000, 3999):
+        assert f"编号{i}" in all_content
+
+
+def test_extremely_long_transcript_is_chunk_capped(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v", api_key="k", max_input_chars=20000, chunk_chars=7000
+    )
+    # Far more than MAX_SUMMARY_CHUNKS (60) chunks of ~7k chars each.
+    big_text = " ".join(f"[00:{i:02d}] 内容片段编号{i}。" for i in range(50000))
+    summarization.summarize_with_llm(ContentInfo(title="超长视频"), big_text, config)
+    # Capped at 60 partials + 1 merge call.
+    assert len(calls) == summarization.MAX_SUMMARY_CHUNKS + 1
+    # Only the first 60 chunks' content reaches the LLM, bounding the call count.
+    all_content = "".join(m[1]["content"] for m in calls[:-1])
+    assert "编号0" in all_content
+    assert "编号49999" not in all_content
 
 
 def test_list_openai_models_returns_sorted_ids(monkeypatch):

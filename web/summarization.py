@@ -160,6 +160,16 @@ def chunk_text(text: str, chunk_chars: int) -> list[str]:
         sentence = sentence.strip()
         if not sentence:
             continue
+        if len(sentence) > chunk_chars:
+            # A single sentence longer than the budget can't be merged, so
+            # hard-split it on character boundaries to keep every chunk bounded.
+            if current:
+                chunks.append(" ".join(current))
+                current = []
+                current_len = 0
+            for i in range(0, len(sentence), chunk_chars):
+                chunks.append(sentence[i : i + chunk_chars])
+            continue
         if current_len + len(sentence) > chunk_chars and current:
             chunks.append(" ".join(current))
             current = []
@@ -175,9 +185,70 @@ def is_document(info: ContentInfo) -> bool:
     return (info.content_type or "video") in DOCUMENT_TYPES
 
 
-def prompt_input_text(transcript_text: str, config: AnalyzeRequest) -> str:
-    chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
-    return "\n\n".join(chunks)[: config.max_input_chars]
+def _summarize_long(
+    info: ContentInfo,
+    chunks: list[str],
+    config: AnalyzeRequest,
+) -> dict[str, Any]:
+    """Map-reduce for transcripts longer than ``max_input_chars``.
+
+    Each chunk is summarized independently, then a final merge call consolidates
+    the partial summaries into one structured result so no content past the first
+    ~``max_input_chars`` is silently dropped.
+    """
+    partials: list[dict[str, Any]] = []
+    for chunk in chunks:
+        prompt, kind_label = _build_summary_prompt(info, chunk, config)
+        partials.append(_call_llm_and_parse(prompt, kind_label, config, info))
+
+    merge_prompt, kind_label = _build_merge_prompt(info, partials, config)
+    return _call_llm_and_parse(merge_prompt, kind_label, config, info)
+
+
+def _build_merge_prompt(
+    info: ContentInfo,
+    partials: list[dict[str, Any]],
+    config: AnalyzeRequest,
+) -> tuple[str, str]:
+    additional_req = (
+        f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
+    )
+    count_text = f"{config.key_point_count} 个" if config.key_point_count > 0 else "5-10 个"
+    emoji_rule = "每条要点中加入一个贴切的 emoji。" if config.show_emoji else ""
+    kind_label = "图文内容" if is_document(info) else "视频"
+    kind_word = "图文" if is_document(info) else "视频"
+
+    parts = [
+        f"【第 {i} 段总结】\n{json.dumps(p, ensure_ascii=False, indent=2)}"
+        for i, p in enumerate(partials, 1)
+    ]
+    combined = "\n\n".join(parts)
+
+    prompt = f"""以下是同一{kind_word}内容按时间顺序分多段分别生成的总结，请合并为一份统一、去重、连贯的结构化总结。
+标题：{info.title}
+作者：{info.author or info.owner or "未知"}
+
+{combined}
+
+请严格按以下 JSON 格式输出，不要包含任何额外文字：
+{{
+  "title": "内容标题",
+  "overview": "500字以内的核心内容综述，整合各段要点",
+  "key_points": ["核心要点1", "核心要点2", ...],
+  "chapter_outline": [{{ "timestamp": "mm:ss", "title": "章节标题", "summary": "章节简述" }}],
+  "keywords": ["关键词1", "关键词2", ...],
+  "action_items": ["建议1", "建议2", ...]
+}}
+
+要求：
+1. 语言必须为中文。
+2. `overview` 整合各段核心内容，给出主旨、背景与结论。
+3. `key_points` 提取 {count_text}关键细节，去重合并。{emoji_rule}
+4. `chapter_outline` 整合各段章节并按时间顺序合并，保留原始时间戳。
+5. `keywords` 提供 5-8 个标签。
+6. `action_items` 基于全部内容给出 3-5 条建议。{additional_req}
+"""
+    return prompt, kind_label
 
 
 def _build_summary_prompt(
@@ -307,14 +378,30 @@ def _call_llm_and_parse(
         }
 
 
+# Cap on partial summaries so an extremely long transcript (e.g. a multi-hour
+# lecture) can't trigger an unbounded number of LLM calls. 60 chunks of the
+# default 7000 chars covers ~420k chars before the safety net kicks in.
+MAX_SUMMARY_CHUNKS = 60
+
+
 def summarize_with_llm(
     info: ContentInfo,
     transcript_text: str,
     config: AnalyzeRequest,
 ) -> dict[str, Any]:
-    full_transcript = prompt_input_text(transcript_text, config)
-    merged_prompt, kind_label = _build_summary_prompt(info, full_transcript, config)
-    return _call_llm_and_parse(merged_prompt, kind_label, config, info)
+    chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
+    if len(chunks) > MAX_SUMMARY_CHUNKS:
+        logger.warning(
+            "Transcript produced %d chunks; summarizing the first %d to bound LLM calls.",
+            len(chunks),
+            MAX_SUMMARY_CHUNKS,
+        )
+        chunks = chunks[:MAX_SUMMARY_CHUNKS]
+    joined = "\n\n".join(chunks)
+    if len(joined) <= config.max_input_chars:
+        merged_prompt, kind_label = _build_summary_prompt(info, joined, config)
+        return _call_llm_and_parse(merged_prompt, kind_label, config, info)
+    return _summarize_long(info, chunks, config)
 
 
 def answer_question(
