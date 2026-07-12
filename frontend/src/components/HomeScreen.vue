@@ -35,10 +35,24 @@ const SOURCE_CHIPS = [
 
 const recentItems = computed(() => props.items.slice(0, 3));
 
+const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
+// 分享文案常在链接后带中文标点或紧跟中文文字，需从提取出的链接尾部剔除。
+const TRAILING_PUNCT = /[。）、！!？?，,；;：:」』「『~～…\s\u4e00-\u9fff\uff00-\uffef]+$/;
+
+// 抖音/小红书等分享文案常常在链接前后夹带一堆文字，
+// 先从中抠出第一个 http(s) 链接，再交给校验与解析。
+function firstUrlIn(text) {
+  const m = text.trim().match(URL_PATTERN);
+  if (!m) return null;
+  return m[0].replace(TRAILING_PUNCT, "");
+}
+
 function validateUrl(val) {
   if (!val || !val.trim()) return "请输入链接";
+  const found = firstUrlIn(val);
+  if (!found) return "链接格式不正确";
   try {
-    const parsed = new URL(val.trim());
+    const parsed = new URL(found);
     if (!["http:", "https:"].includes(parsed.protocol)) return "仅支持 http/https 链接";
     return null;
   } catch {
@@ -53,13 +67,14 @@ function onParseClick() {
     return;
   }
   urlError.value = "";
-  emit("parse", url.value.trim());
+  emit("parse", firstUrlIn(url.value));
 }
 
 function onUrlKeydown(e) {
   if (e.key === "Enter") {
+    const target = firstUrlIn(url.value) || url.value.trim();
     urlError.value = "";
-    emit("parse", url.value.trim());
+    emit("parse", target);
   }
 }
 
@@ -94,7 +109,7 @@ async function onResolvePlaylist() {
   playlistItems.value = [];
   selectedPlaylistItems.value = new Set();
   try {
-    const data = await resolvePlaylist(url.value.trim());
+    const data = await resolvePlaylist(firstUrlIn(url.value));
     playlistItems.value = data.items || [];
   } catch (e) {
     urlError.value = e.message || "解析播放列表失败";
