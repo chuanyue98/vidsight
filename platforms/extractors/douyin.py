@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -150,6 +151,29 @@ def resolve_aweme(url: str) -> tuple[str, str]:
         raise VideoSummaryError("未能从抖音链接中解析作品 ID。")
     aweme_id = match_obj.group(1)
     return aweme_id, f"https://www.douyin.com/video/{aweme_id}"
+
+
+# Douyin's signed play URLs expire within minutes, so the address stored at
+# analysis time is often dead by the time the user hits play. Re-resolve a
+# fresh one on demand and cache it briefly to avoid hammering the API.
+_PLAY_URL_CACHE: dict[str, tuple[float, str]] = {}
+_PLAY_URL_TTL = 300
+
+
+def fresh_play_url(aweme_id: str, now: float | None = None) -> str:
+    """Return a current, playable ``play_addr`` URL for an aweme."""
+    now = time.time() if now is None else now
+    cached = _PLAY_URL_CACHE.get(aweme_id)
+    if cached and now - cached[0] < _PLAY_URL_TTL:
+        return cached[1]
+    detail = fetch_detail(aweme_id)
+    video = detail.get("video") or {}
+    url_list = (video.get("play_addr") or {}).get("url_list") or []
+    if not url_list:
+        raise VideoSummaryError("未能获取抖音视频播放地址。")
+    play_url = url_list[0].replace("http://", "https://", 1)
+    _PLAY_URL_CACHE[aweme_id] = (now, play_url)
+    return play_url
 
 
 def follow_short_link(url: str) -> str:

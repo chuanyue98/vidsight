@@ -23,6 +23,7 @@ if os.path.exists(".env"):
                 k, v = line.strip().split("=", 1)
                 os.environ[k] = v
 
+import httpx
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,6 +38,8 @@ from core import (
 from core.export import to_markdown, to_srt, to_text, to_vtt
 from platforms import resolve_content
 from platforms.base import ContentInfo
+from platforms.cookies import cookie_header
+from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
 from web.agent import router as agent_router
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.library import (
@@ -651,6 +654,70 @@ async def resolve_playlist(request: Request):
         "platform": content.platform,
     }
     return {"items": [item], "platform": content.platform}
+
+
+@app.get("/api/media-proxy")
+async def media_proxy(request: Request, platform: str, id: str):
+    """Stream a platform's media through Vidsight so the browser plays a
+    same-origin resource, bypassing Douyin's third-party hotlink block.
+
+    The upstream URL is obtained from our own resolver (never arbitrary user
+    input), and we only proxy platforms we explicitly support, so this is not
+    an open proxy.
+    """
+    if platform != "douyin":
+        raise HTTPException(status_code=400, detail="不支持的代理平台")
+    if not re.fullmatch(r"[0-9]+", id):
+        raise HTTPException(status_code=400, detail="无效的抖音作品 ID")
+
+    try:
+        play_url = await run_in_threadpool(fresh_play_url, id)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=502, detail=f"获取播放地址失败: {exc}")
+
+    headers = {
+        "User-Agent": MOBILE_UA,
+        "Referer": "https://www.douyin.com/",
+    }
+    cookie = cookie_header("douyin")
+    if cookie:
+        headers["Cookie"] = cookie
+    range_header = request.headers.get("Range")
+    if range_header:
+        headers["Range"] = range_header
+
+    client = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
+    try:
+        upstream = await client.send(
+            client.build_request("GET", play_url, headers=headers), stream=True
+        )
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"拉取视频失败: {exc}")
+
+    out_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    content_type = upstream.headers.get("content-type")
+    if content_type:
+        out_headers["Content-Type"] = content_type
+    content_length = upstream.headers.get("content-length")
+    if content_length:
+        out_headers["Content-Length"] = content_length
+    content_range = upstream.headers.get("content-range")
+    if content_range:
+        out_headers["Content-Range"] = content_range
+
+    async def _stream():
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(_stream(), status_code=upstream.status_code, headers=out_headers)
 
 
 app.include_router(agent_router)

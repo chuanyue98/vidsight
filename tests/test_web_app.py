@@ -493,3 +493,117 @@ async def test_export_text_no_transcript(client):
         resp = await client.get("/api/analyses/nonexistent/export/text")
     assert resp.status_code == 404
     assert "未找到" in resp.json()["detail"]
+
+
+# ---- GET /api/media-proxy (Douyin same-origin streaming proxy) ----
+
+_LAST_REQUEST_HEADERS: dict = {}
+
+
+class _FakeUpstream:
+    def __init__(self, data: bytes, headers: dict, status: int = 200):
+        self._data = data
+        self.headers = headers
+        self.status_code = status
+
+    async def aiter_bytes(self, chunk_size: int = 65536):
+        for i in range(0, len(self._data), chunk_size):
+            yield self._data[i : i + chunk_size]
+
+    async def aclose(self):
+        pass
+
+
+class _FakeAsyncClient:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def build_request(self, method, url, headers=None):
+        _LAST_REQUEST_HEADERS.clear()
+        _LAST_REQUEST_HEADERS.update(headers or {})
+        return object()
+
+    async def send(self, request, stream=True):
+        return _FakeUpstream(
+            b"fake-video-bytes",
+            {"content-type": "video/mp4", "content-length": "16"},
+            status=200,
+        )
+
+    async def aclose(self):
+        pass
+
+
+@pytest.mark.anyio
+async def test_media_proxy_rejects_unsupported_platform(client):
+    resp = await client.get("/api/media-proxy?platform=youtube&id=1")
+    assert resp.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_media_proxy_rejects_non_numeric_id(client):
+    resp = await client.get("/api/media-proxy?platform=douyin&id=abc")
+    assert resp.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_media_proxy_rejects_non_ascii_digit_id(client):
+    # 全角数字 "１２３"（U+FF11..FF13）在 Python 的 \d 中会匹配，但 [0-9] 不会。
+    resp = await client.get(
+        "/api/media-proxy?platform=douyin&id=%EF%BC%91%EF%BC%92%EF%BC%93"
+    )
+    assert resp.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_media_proxy_detail_failure_returns_502(client):
+    with patch("web.app.fresh_play_url", side_effect=VideoSummaryError("nope")), patch(
+        "web.app.httpx.AsyncClient", _FakeAsyncClient
+    ):
+        resp = await client.get("/api/media-proxy?platform=douyin&id=1")
+    assert resp.status_code == 502
+
+
+@pytest.mark.anyio
+async def test_media_proxy_streams_and_passes_headers(client):
+    _LAST_REQUEST_HEADERS.clear()
+    with patch("web.app.fresh_play_url", return_value="https://cdn.douyin.com/x.mp4"), patch(
+        "web.app.httpx.AsyncClient", _FakeAsyncClient
+    ):
+        resp = await client.get(
+            "/api/media-proxy?platform=douyin&id=123",
+            headers={"Range": "bytes=0-3"},
+        )
+    assert resp.status_code == 200
+    assert resp.content == b"fake-video-bytes"
+    assert resp.headers["content-type"] == "video/mp4"
+    assert resp.headers["accept-ranges"] == "bytes"
+    # Upstream request must carry Douyin context + forwarded Range.
+    assert _LAST_REQUEST_HEADERS.get("Referer") == "https://www.douyin.com/"
+    assert _LAST_REQUEST_HEADERS.get("Range") == "bytes=0-3"
+
+
+# ---- external_id persistence (so the media proxy works for reopened records) ----
+
+@pytest.mark.anyio
+async def test_external_id_persisted_and_loaded(client):
+    from web.library import load_analysis_detail
+
+    web.app.save_analysis({
+        "video": {
+            "id": "rec1",
+            "title": "T",
+            "owner": "O",
+            "description": "d",
+            "source_url": "https://v.douyin.com/abc",
+            "embed_url": "",
+            "source": "douyin",
+            "platform": "douyin",
+            "external_id": "7312345678",
+            "media_url": "https://x/1.mp4",
+        },
+        "transcript": {"plain_text": "hi", "timestamped_text": "hi", "lines": [], "line_count": 1},
+        "summary": {"overview": "o", "key_points": [], "chapter_outline": [], "keywords": [], "action_items": []},
+    })
+    detail = load_analysis_detail("rec1", web.app.DB_PATH)
+    assert detail["video"]["external_id"] == "7312345678"
