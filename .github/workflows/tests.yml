@@ -44,7 +44,7 @@ jobs:
     - name: Set up Node
       uses: actions/setup-node@v4
       with:
-        node-version: 22
+        node-version: 24
         cache: npm
 
     - name: Install frontend dependencies
@@ -60,7 +60,4 @@ jobs:
       run: npm run build
 
     - name: Verify committed build is up to date
-      # web/static/ is committed so `./serve` runs without a node build step.
-      # Fail if the source no longer matches the committed bundle (i.e. someone
-      # changed frontend/src without running `npm run build`).
       run: git diff --exit-code -- web/static
