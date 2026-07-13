@@ -24,9 +24,13 @@ if os.path.exists(".env"):
                 continue
             if "=" not in line:
                 continue
+            if line.startswith("export "):
+                line = line[len("export ") :]
             k, v = line.split("=", 1)
             k = k.strip()
             v = v.strip()
+            if not k:
+                continue
             if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
                 v = v[1:-1]
             os.environ[k] = v

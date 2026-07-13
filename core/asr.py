@@ -282,7 +282,7 @@ def get_whisper_model(model: str) -> Any:
         new_whisper = WhisperModel(model, device=device, compute_type=compute_type)
         _WHISPER_MODELS[key] = new_whisper
         if len(_WHISPER_MODELS) > _MAX_CACHED_WHISPER_MODELS:
-            oldest_key, _oldest_model = next(iter(_WHISPER_MODELS.items()))
+            oldest_key = next(iter(_WHISPER_MODELS))
             del _WHISPER_MODELS[oldest_key]
         return new_whisper
 
