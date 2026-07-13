@@ -9,7 +9,6 @@ DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_ASR_MODEL = "base"
 DEFAULT_ASR_LANGUAGE = "Chinese"
-DEFAULT_ASR_BACKEND = "faster-whisper"
 DEFAULT_MAX_INPUT_CHARS = 20000
 DEFAULT_CHUNK_CHARS = 7000
 
@@ -38,7 +37,6 @@ class AnalyzeRequest(BaseModel):
     request_timeout: float = 60.0
     asr_model: str = DEFAULT_ASR_MODEL
     asr_language: str = DEFAULT_ASR_LANGUAGE
-    asr_backend: str = DEFAULT_ASR_BACKEND
     work_dir: str = ""
     keep_files: bool = False
     allow_asr: bool = True
