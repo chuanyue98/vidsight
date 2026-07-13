@@ -226,6 +226,11 @@ function onCopyOverview() {
   copyToClipboard(summary.value?.overview || "");
 }
 
+function openSource() {
+  const url = video.value?.source_url || video.value?.embed_url;
+  if (url) window.open(url, "_blank");
+}
+
 async function onProofread() {
   if (!props.videoId) return;
   moreMenuOpen.value = false;
@@ -387,6 +392,13 @@ defineExpose({
           @click="onCopyOverview"
         >
           <span class="material-symbols-outlined mi-sm">content_copy</span>复制
+        </button>
+        <button
+          id="btn-wb-source"
+          class="vs-btn"
+          @click="openSource"
+        >
+          <span class="material-symbols-outlined mi-sm">open_in_new</span>原文
         </button>
         <button
           id="btn-wb-chat"

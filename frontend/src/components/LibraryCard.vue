@@ -42,6 +42,11 @@ function onCardClick() {
 function openExport(format) {
   window.open(`/api/analyses/${encodeURIComponent(props.item.id)}/export/${format}`, "_blank");
 }
+
+function openSource() {
+  const url = props.item.source_url || props.item.embed_url;
+  if (url) window.open(url, "_blank");
+}
 </script>
 
 <template>
@@ -87,6 +92,16 @@ function openExport(format) {
         v-else
         class="lib-card-actions"
       >
+        <button
+          class="lib-action-btn"
+          title="原文"
+          @click.stop="openSource"
+        >
+          <span
+            class="material-symbols-outlined"
+            style="font-size:16px;"
+          >open_in_new</span>
+        </button>
         <button
           class="lib-action-btn"
           title="导出 Markdown"
