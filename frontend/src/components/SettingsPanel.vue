@@ -1,170 +1,3 @@
-<template>
-  <div class="settings-panel">
-    <section id="sec-appearance" v-show="activeSection === 'sec-appearance'">
-      <h3>界面外观</h3>
-
-      <div class="form-group">
-        <label class="switch">
-          <input type="checkbox" v-model="theme" @change="onThemeChange" />
-          <span class="slider round"></span>
-        </label>
-        <span>深色主题</span>
-      </div>
-    </section>
-
-    <section id="sec-llm" v-show="activeSection === 'sec-llm'">
-      <h3>模型服务</h3>
-
-      <div class="form-group">
-        <label>API 地址</label>
-        <input type="text" v-model="form.api_base" placeholder="https://api.openai.com/v1" />
-      </div>
-
-      <div class="form-group">
-        <label>API 密钥</label>
-        <input type="password" v-model="form.api_key" placeholder="sk-..." />
-      </div>
-
-      <div class="form-group">
-        <label>模型名称</label>
-        <select v-model="form.model">
-          <option value="">请选择模型</option>
-          <option v-for="m in availableModels" :key="m" :value="m">{{ m }}</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label>温度</label>
-        <input type="range" min="0" max="2" step="0.1" v-model="form.temperature" />
-        <span>{{ form.temperature }}</span>
-      </div>
-
-      <button class="btn-primary" @click="onFetchModels" :disabled="fetchingModels">
-        {{ fetchingModels ? '获取中...' : '获取模型' }}
-      </button>
-    </section>
-
-    <section id="sec-asr" v-show="activeSection === 'sec-asr'">
-      <h3>转写 (ASR)</h3>
-
-      <div class="form-group">
-        <label>设备</label>
-        <select v-model="form.asr_device">
-          <option :value="'cpu'" selected>CPU</option>
-          <option value="cuda">CUDA</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label>计算类型</label>
-        <select v-model="form.asr_compute_type">
-          <option value="int8">int8</option>
-          <option value="int16">int16</option>
-        </select>
-      </div>
-    </section>
-
-    <section id="sec-summary" v-show="activeSection === 'sec-summary'">
-      <h3>总结偏好</h3>
-
-      <div class="form-group">
-        <label class="switch">
-          <input type="checkbox" v-model="form.enable_llm_summary" />
-          <span class="slider round"></span>
-        </label>
-        <span>启用 LLM 总结</span>
-      </div>
-
-      <div class="form-group">
-        <label>要点数量 (0 表示自动)</label>
-        <input type="number" v-model="form.key_point_count" min="0" />
-      </div>
-
-      <div class="form-group">
-        <label class="switch">
-          <input type="checkbox" v-model="form.enable_emoji" />
-          <span class="slider round"></span>
-        </label>
-        <span>添加 Emoji</span>
-      </div>
-
-      <div class="form-group">
-        <label>自定义总结要求</label>
-        <textarea v-model="form.custom_summary_instruction" placeholder="请输入自定义总结要求..." rows="3"></textarea>
-      </div>
-    </section>
-
-    <section id="sec-cookies" v-show="activeSection === 'sec-cookies'">
-      <h3>平台 Cookie</h3>
-
-      <div class="form-group">
-        <label>Cookie 数据 (Netscape 格式或 name=value; 分号分隔)</label>
-        <textarea v-model="form.cookie_text" placeholder="key1=value1; key2=value2" rows="4" @input="saveCookies"></textarea>
-      </div>
-
-      <div class="form-group">
-        <label>Cookie 文件 (可选)</label>
-        <input type="file" @change="onCookieFileUpload" accept=".txt" />
-      </div>
-
-      <div class="form-group">
-        <label>Cookie 预览</label>
-        <div class="cookie-preview">
-          <div v-for="(value, key) in parsedCookies" :key="key" class="cookie-item">
-            <span class="cookie-key">{{ key }}</span>
-            <span class="cookie-value">{{ value }}</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="sec-sync" v-show="activeSection === 'sec-sync'">
-      <h3>归档与同步</h3>
-
-      <div class="form-group">
-        <label class="switch">
-          <input type="checkbox" v-model="form.enable_archiving" />
-          <span class="slider round"></span>
-        </label>
-        <span>启用归档</span>
-      </div>
-
-      <div class="form-group">
-        <label>Notion API 密钥</label>
-        <input type="password" v-model="form.notion_api_key" placeholder="Secret key..." />
-      </div>
-
-      <div class="form-group">
-        <label>Notion 数据库 ID</label>
-        <input type="text" v-model="form.notion_database_id" placeholder="Database ID..." />
-      </div>
-
-      <div class="form-group">
-        <label>Obsidian 存储路径</label>
-        <input type="text" v-model="form.obsidian_path" placeholder="/path/to/obsidian" />
-      </div>
-
-      <div class="form-group">
-        <label>飞书 应用凭证 ID</label>
-        <input type="text" v-model="form.feishu_app_id" placeholder="App ID..." />
-      </div>
-
-      <div class="form-group">
-        <label>飞书 应用秘钥</label>
-        <input type="password" v-model="form.feishu_app_secret" placeholder="App Secret..." />
-      </div>
-
-      <div class="form-group">
-        <label class="switch">
-          <input type="checkbox" v-model="form.sync_on_completion" />
-          <span class="slider round"></span>
-        </label>
-        <span>完成时自动同步</span>
-      </div>
-    </section>
-  </div>
-</template>
-
 <script setup>
 import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
 import { useAppStore } from "../stores/app.js";
@@ -182,7 +15,8 @@ function onThemeChange() {
 }
 
 const props = defineProps({
-  active: { type: Boolean, default: false }, });
+  active: { type: Boolean, default: false },
+});
 
 const FIELD_DEFAULTS = Object.fromEntries(
   CONFIG_FIELDS.map((f) => [f.key, f.type === "bool" ? f.default : ""])
@@ -207,7 +41,7 @@ let observer = null;
 
 watch(form, () => {
   if (!suppressDirty.value) store.settingsDirty = true;
-}, { deep: true, flush: 'sync' });
+}, { deep: true });
 
 function onBeforeUnload(e) {
   if (store.settingsDirty) {
@@ -268,132 +102,556 @@ function onSwitchProvider() {
     form.api_key = provider.api_key || "";
     form.model = provider.model || "";
     form.temperature = String(provider.temperature ?? "");
-    store.settingsDirty = true;
   }
 }
+
+function onAddProvider() {
+  const name = prompt("请输入新 provider 名称：");
+  if (!name || !name.trim()) return;
+  const provider = saveProvider({
+    id: "",
+    name: name.trim(),
+    api_base: DEFAULT_CONFIG.api_base,
+    api_key: "",
+    model: DEFAULT_CONFIG.model,
+    temperature: DEFAULT_CONFIG.temperature,
+  });
+  loadProviders();
+  activeProviderId.value = provider.id;
+  onSwitchProvider();
+}
+
+function onDeleteProvider() {
+  const provider = providers.value.find((p) => p.id === activeProviderId.value);
+  if (!provider) return;
+  if (providers.value.length <= 1) {
+    notify("至少保留一个 provider", "error");
+    return;
+  }
+  deleteProvider(provider.id);
+  loadProviders();
+  notify(`Provider「${provider.name}」已删除`, "success");
+}
+
+function load() {
+  suppressDirty.value = true;
+  const skipKeys = ["api_base", "api_key", "model", "temperature"];
+  for (const k of Object.keys(FIELD_DEFAULTS)) {
+    if (skipKeys.includes(k)) continue;
+    if (CHECKBOX_KEYS.includes(k)) {
+      form[k] = getConfigBool(k, FIELD_DEFAULTS[k]);
+    } else {
+      form[k] = localStorage.getItem(k) || FIELD_DEFAULTS[k];
+    }
+  }
+  loadProviders();
+  suppressDirty.value = false;
+  store.settingsDirty = false;
+}
+
+watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
+
+function onSaveAll() {
+  const active = getActiveProvider();
+  if (active) {
+    const temp = parseFloat(form.temperature);
+    saveProvider({
+      ...active,
+      api_base: form.api_base,
+      api_key: form.api_key,
+      model: form.model,
+      temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
+    });
+  }
+  for (const k of Object.keys(FIELD_DEFAULTS)) {
+    if (PROVIDER_FIELDS.includes(k)) continue;
+    if (CHECKBOX_KEYS.includes(k)) {
+      localStorage.setItem(k, String(form[k]));
+    } else if (String(form[k]).trim() === "") {
+      localStorage.removeItem(k);
+    } else {
+      localStorage.setItem(k, form[k]);
+    }
+  }
+  store.settingsDirty = false;
+  notify("配置已保存", "success");
+}
+
+function goTo(id) {
+  activeSection.value = id;
+  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// 滚动联动高亮为纯增强：测试环境（jsdom）无 IntersectionObserver 时跳过
+onMounted(() => {
+  if (typeof IntersectionObserver === "undefined") return;
+  observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) {
+        activeSection.value = entry.target.id;
+        break;
+      }
+    }
+  }, { root: contentRef.value, rootMargin: "0px 0px -70% 0px", threshold: 0 });
+  for (const s of SECTIONS) {
+    const el = document.getElementById(s.id);
+    if (el) observer.observe(el);
+  }
+});
+onBeforeUnmount(() => observer?.disconnect());
 </script>
 
-<style scoped>
-.settings-panel {
-  max-height: 70vh;
-  overflow-y: auto;
-  padding: 20px;
-}
+<template>
+  <div class="vs-settings-layout">
+    <!-- 左侧锚点导航 -->
+    <nav class="vs-settings-nav">
+      <div class="vs-settings-nav-inner">
+        <button
+          v-for="s in SECTIONS"
+          :key="s.id"
+          type="button"
+          class="vs-btn ghost vs-settings-anchor"
+          :class="{ active: activeSection === s.id }"
+          style="justify-content: flex-start; font-size: 13px;"
+          @click="goTo(s.id)"
+        >
+          {{ s.label }}
+        </button>
+      </div>
+    </nav>
 
-section {
-  margin-bottom: 30px;
-  padding: 20px;
-  background: var(--bg-color);
-  border-radius: 8px;
-}
+    <!-- 右侧内容区 -->
+    <div
+      ref="contentRef"
+      style="flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 8px 6px 0 0;"
+    >
+      <div
+        id="sec-appearance"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          界面外观
+        </h3>
+        <div style="display: flex; align-items: center; gap: 16px;">
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input
+              v-model="theme"
+              type="radio"
+              :value="'light'"
+              @change="() => onThemeChange()"
+            >
+            <span style="font-size: 13px; color: var(--fg);">浅色</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input
+              v-model="theme"
+              type="radio"
+              :value="'dark'"
+              @change="() => onThemeChange()"
+            >
+            <span style="font-size: 13px; color: var(--fg);">深色</span>
+          </label>
+        </div>
+      </div>
 
-h3 {
-  margin-top: 0;
-  margin-bottom: 20px;
-  color: var(--text-color);
-}
+      <div
+        id="sec-llm"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          模型服务
+        </h3>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <select
+            v-model="activeProviderId"
+            class="vs-url"
+            style="flex: 1; min-width: 120px; padding: 6px 10px; background: var(--ink-2); color: var(--fg);"
+            @change="onSwitchProvider"
+          >
+            <option
+              value=""
+              disabled
+            >
+              选择 provider
+            </option>
+            <option
+              v-for="p in providers"
+              :key="p.id"
+              :value="p.id"
+            >
+              {{ p.name }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="vs-btn sm"
+            @click="onAddProvider"
+          >
+            新增
+          </button>
 
-.form-group {
-  margin-bottom: 15px;
-  display: flex;
-  align-items: center;
-}
+          <button
+            type="button"
+            class="vs-btn sm"
+            style="color: var(--danger, #e74c3c);"
+            @click="onDeleteProvider"
+          >
+            删除
+          </button>
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >LLM API Base</label>
+          <input
+            id="api_base"
+            v-model="form.api_base"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 8px 12px;"
+            placeholder="https://api.deepseek.com/v1"
+          >
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >LLM API Key</label>
+          <input
+            id="api_key"
+            v-model="form.api_key"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 8px 12px;"
+            placeholder="保存在浏览器本地"
+          >
+        </div>
+        <button
+          id="btn-fetch-models"
+          type="button"
+          class="vs-btn sm"
+          :disabled="fetchingModels"
+          style="align-self: flex-start;"
+          @click="onFetchModels"
+        >
+          <span
+            v-if="fetchingModels"
+            class="vs-spin"
+            style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+          />
+          {{ fetchingModels ? '获取中...' : '获取模型列表' }}
+        </button>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >模型名称</label>
+            <input
+              id="model"
+              v-model="form.model"
+              type="text"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="deepseek-chat"
+              list="model-suggestions"
+            >
+            <datalist id="model-suggestions">
+              <option
+                v-for="m in availableModels"
+                :key="m"
+                :value="m"
+              />
+            </datalist>
+          </div>
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >温度 (Temp)</label>
+            <input
+              id="temperature"
+              v-model="form.temperature"
+              type="number"
+              step="0.1"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="0.2"
+            >
+          </div>
+        </div>
+      </div>
 
-.form-group label {
-  min-width: 100px;
-  margin-right: 10px;
-}
+      <div
+        id="sec-asr"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          转写 (ASR)
+        </h3>
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+          <input
+            id="allow_asr"
+            v-model="form.allow_asr"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
+        </label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >ASR 模型 (Whisper)</label>
+            <select
+              id="asr_model"
+              v-model="form.asr_model"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
+            >
+              <option value="tiny">
+                tiny
+              </option>
+              <option value="base">
+                base
+              </option>
+              <option value="small">
+                small
+              </option>
+              <option value="medium">
+                medium
+              </option>
+            </select>
+          </div>
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >ASR 语言</label>
+            <input
+              id="asr_language"
+              v-model="form.asr_language"
+              type="text"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="Chinese"
+            >
+          </div>
+        </div>
+      </div>
 
-.form-group input[type="text"],
-.form-group input[type="password"],
-.form-group select,
-.form-group textarea {
-  flex: 1;
-  padding: 8px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-}
+      <div
+        id="sec-summary"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          总结偏好
+        </h3>
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+          <input
+            id="use_llm"
+            v-model="form.use_llm"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span style="font-size: 13px; color: var(--fg);">启用 LLM 智能总结</span>
+        </label>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end;">
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >要点条数（0 = 自动 5-10 条）</label>
+            <input
+              id="key_point_count"
+              v-model="form.key_point_count"
+              type="number"
+              min="0"
+              step="1"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="0"
+            >
+          </div>
+          <label style="display: flex; align-items: center; gap: 10px; cursor: pointer; padding-bottom: 8px;">
+            <input
+              id="show_emoji"
+              v-model="form.show_emoji"
+              type="checkbox"
+              style="accent-color: var(--accent);"
+            >
+            <span style="font-size: 13px; color: var(--fg);">要点中加入 emoji</span>
+          </label>
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >自定义总结要求 (可选)</label>
+          <textarea
+            id="custom_prompt"
+            v-model="form.custom_prompt"
+            class="vs-url"
+            rows="3"
+            style="width: 100%; padding: 8px 12px; resize: vertical; font-size: 12px;"
+            placeholder="例如: 突出技术架构细节，使用 Markdown 表格..."
+          />
+        </div>
+      </div>
 
-.switch {
-  position: relative;
-  display: inline-block;
-  width: 50px;
-  height: 24px;
-  margin: 0 10px;
-}
+      <div
+        id="sec-cookies"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          平台 Cookie
+        </h3>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >Zhihu Cookies (可选)</label>
+          <textarea
+            id="zhihu_cookies"
+            v-model="form.zhihu_cookies"
+            class="vs-url"
+            rows="4"
+            style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;"
+            placeholder="粘贴浏览器导出的 Cookie：支持 Netscape 文件格式，或 name=value; name2=value2 字符串"
+          />
+        </div>
+      </div>
 
-.switch input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
+      <div
+        id="sec-sync"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          归档与同步
+        </h3>
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+          <input
+            id="allow_archive"
+            v-model="form.allow_archive"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span style="font-size: 13px; font-weight: 600; color: var(--accent);">开启原始数据归档 (视频/图片/弹幕)</span>
+        </label>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >Notion API Key</label>
+          <input
+            id="notion_api_key"
+            v-model="form.notion_api_key"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="secret_..."
+          >
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >Notion Database/Page ID</label>
+          <input
+            id="notion_parent_id"
+            v-model="form.notion_parent_id"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="输入 32 位 Notion ID"
+          >
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >Obsidian Vault 路径</label>
+          <input
+            id="obsidian_vault_path"
+            v-model="form.obsidian_vault_path"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="例如: /Users/username/Obsidian/Vault"
+          >
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >飞书 App ID</label>
+          <input
+            id="feishu_app_id"
+            v-model="form.feishu_app_id"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="cli_..."
+          >
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >飞书 App Secret</label>
+          <input
+            id="feishu_app_secret"
+            v-model="form.feishu_app_secret"
+            type="password"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="App 密钥"
+          >
+        </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 4px;"
+          >飞书 文件夹 Token (可选)</label>
+          <input
+            id="feishu_folder_token"
+            v-model="form.feishu_folder_token"
+            type="text"
+            class="vs-url"
+            style="width: 100%; padding: 6px 10px;"
+            placeholder="新建文档所在的文件夹 Token"
+          >
+        </div>
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+          <input
+            id="sync_on_complete"
+            v-model="form.sync_on_complete"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span style="font-size: 13px; color: var(--accent); font-weight: 600;">解析完成后自动同步笔记</span>
+        </label>
+      </div>
 
-.slider {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: #ccc;
-  transition: .4s;
-  border-radius: 24px;
-}
-
-.slider:before {
-  position: absolute;
-  content: "";
-  height: 16px;
-  width: 16px;
-  left: 4px;
-  bottom: 4px;
-  background-color: white;
-  transition: .4s;
-  border-radius: 50%;
-}
-
-input:checked + .slider {
-  background-color: #2196F3;
-}
-
-input:checked + .slider:before {
-  transform: translateX(26px);
-}
-
-.btn-primary {
-  padding: 10px 20px;
-  background-color: #2196F3;
-  color: white;
- ões border: none;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.btn-primary:hover {
-  background-color: #1976D2;
-}
-
-.btn-primary:disabled {
-  background-color: #ccc;
-  cursor: not-allowed;
-}
-
-.cookie-preview {
-  max-height: 200px;
-  overflow-y: auto;
-  padding: 10px;
-  background-color: var(--bg-light);
-  border-radius: 4px;
-}
-
-.cookie-item {
-  display: flex;
-  align-items: center;
-  margin-bottom: 5px;
-}
-
-.cookie-key {
-  font-weight: bold;
-  margin-right: 10px;
-  min-width: 100px;
-}
-</style>
+      <!-- 底部固定保存栏 -->
+      <div style="position: sticky; bottom: 0; padding: 12px 0; background: var(--ink-1); border-top: 1px solid var(--line);">
+        <button
+          id="btn-settings-save"
+          class="vs-btn primary"
+          style="width: 100%; justify-content: center;"
+          @click="onSaveAll"
+        >
+          保存配置
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
