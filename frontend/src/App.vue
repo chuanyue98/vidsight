@@ -84,7 +84,7 @@ async function viewDetail(id) {
     showScreen("workbench");
   } catch (e) {
     reportError("View detail failed:", e);
-    notify("无法加载记录: " + e.message, "error");
+    notify("无法加载记录: " + (e?.message ?? String(e)), "error");
     const fallbackScreen = ["home", "processing", "library"].find((s) => store.activeScreen === s) || "home";
     router.push({ name: fallbackScreen }).catch(() => {});
   } finally {

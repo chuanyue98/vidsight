@@ -187,7 +187,7 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
   }
 }
 
-export const fetchJson = async (url, options = {}, fallback = "API Error", timeoutMs) => {
+export const fetchJson = async (url, options = {}, fallback = "API Error", timeoutMs = 30000) => {
   const response = await checkedFetch(url, options, fallback, timeoutMs);
   return response.json();
 };
