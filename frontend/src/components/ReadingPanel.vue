@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, nextTick, watch, Teleport, onMounted, onUnmounted } from "vue";
-import { formatDuration, isDocument } from "../lib/content.js";
+import { formatDuration } from "../lib/content.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
@@ -182,12 +182,17 @@ const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b
 
 const blockRefs = [];
 watch(renderableBlocks, () => { blockRefs.length = 0; });
+watch([splitLayout, splitTextBlocks], () => { blockRefs.length = 0; });
 
 const matchPositions = computed(() => {
   const q = debouncedQuery.value;
   const positions = [];
   if (!q) return positions;
-  if (hasBlocks.value) {
+  if (splitLayout.value) {
+    splitTextBlocks.value.forEach((b, i) => {
+      if (b.text.toLowerCase().includes(q)) positions.push(i);
+    });
+  } else if (hasBlocks.value) {
     renderableBlocks.value.forEach((b, i) => {
       if (b.kind === "text" && b.text.toLowerCase().includes(q)) positions.push(i);
     });
@@ -306,6 +311,7 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
           >
             <component
               :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+              :ref="el => { if (el) blockRefs[i] = el.$el || el; else delete blockRefs[i]; }"
               class="vs-searchable-block"
               :class="searchClass(item.text)"
               :style="item.type === 'heading'

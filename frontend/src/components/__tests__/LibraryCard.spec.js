@@ -22,11 +22,11 @@ describe("LibraryCard", () => {
     expect(wrapper.find(".rm").text()).toContain("B站");
   });
 
-  it("renders content-type pill for document items", () => {
+  it("renders category pill for document items", () => {
     const wrapper = mount(LibraryCard, {
       props: { item: { ...baseItem, content_type: "article" } },
     });
-    expect(wrapper.find(".pill").text()).toBe("文章");
+    expect(wrapper.find(".pill").text()).toBe("B站文章");
   });
 
   it("emits open on card click when not in batch mode", async () => {
@@ -61,6 +61,16 @@ describe("LibraryCard", () => {
     const wrapper = mount(LibraryCard, { props: { item: baseItem } });
     await wrapper.find('button[title="导出 Markdown"]').trigger("click");
     expect(openSpy).toHaveBeenCalledWith("/api/analyses/id-1/export/markdown", "_blank");
+    expect(wrapper.emitted("open")).toBeUndefined();
+  });
+
+  it("source button opens original URL and does not emit open", async () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const wrapper = mount(LibraryCard, {
+      props: { item: { ...baseItem, source_url: "https://example.com/original" } },
+    });
+    await wrapper.find('button[title="原文"]').trigger("click");
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/original", "_blank");
     expect(wrapper.emitted("open")).toBeUndefined();
   });
 

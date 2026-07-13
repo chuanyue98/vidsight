@@ -75,6 +75,10 @@ function fallbackCopy(text) {
     }
 }
 
+export function openUrl(url) {
+    if (url) window.open(url, "_blank");
+}
+
 export async function copyToClipboard(text) {
     try {
         if (navigator.clipboard?.writeText) {

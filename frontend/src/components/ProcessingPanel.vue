@@ -132,6 +132,13 @@ function finish(newPhase, message) {
   footerMsg.value = message;
   statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
   statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
+  if (newPhase === "done") {
+    nextTick(() => {
+      if (store.activeScreen === "processing") {
+        onActionBtnClick();
+      }
+    });
+  }
 }
 
 async function runJobPipeline(url, resumeJobId = null) {

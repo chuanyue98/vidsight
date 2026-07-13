@@ -36,6 +36,7 @@ store.registerOnProcessingComplete((finalData, finalDuration) => {
   store.workbenchData = { ...finalData, procTime: finalDuration };
   store.currentVideoId = finalData?.video?.id || finalData?.video?.bvid;
   showScreen("workbench");
+  loadLibrary();
 });
 store.registerOnProcessingExit(() => showScreen("home"));
 

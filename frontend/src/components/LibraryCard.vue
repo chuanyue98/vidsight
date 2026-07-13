@@ -11,6 +11,8 @@ import {
   platformLabel,
 } from "../lib/content.js";
 
+import { notify, confirmDialog, openUrl } from "../lib/ui.js";
+
 const props = defineProps({
   item: { type: Object, required: true },
   batchMode: { type: Boolean, default: false },
@@ -21,9 +23,11 @@ const emit = defineEmits(["open", "toggle-select", "filter-keyword", "delete"]);
 const imageUrl = computed(() => firstImage(props.item));
 const sourceLabel = computed(() => platformLabel(props.item));
 const ownerLabel = computed(() => props.item.owner || platformLabel(props.item));
-const pillLabel = computed(() =>
-  isDocumentItem(props.item) ? contentTypeLabel(props.item) : formatDuration(props.item.duration),
-);
+const pillLabel = computed(() => {
+  if (isDocumentItem(props.item)) return categoryLabel(props.item);
+  return formatDuration(props.item.duration);
+});
+const showCategory = computed(() => !isDocumentItem(props.item));
 const category = computed(() => categoryLabel(props.item));
 const overview = computed(() => props.item.overview || "");
 const tags = computed(() => (props.item.keywords || []).slice(0, 3));
@@ -41,11 +45,6 @@ function onCardClick() {
 
 function openExport(format) {
   window.open(`/api/analyses/${encodeURIComponent(props.item.id)}/export/${format}`, "_blank");
-}
-
-function openSource() {
-  const url = props.item.source_url || props.item.embed_url;
-  if (url) window.open(url, "_blank");
 }
 </script>
 
@@ -95,7 +94,7 @@ function openSource() {
         <button
           class="lib-action-btn"
           title="原文"
-          @click.stop="openSource"
+          @click.stop="() => openUrl(props.item.source_url || props.item.embed_url)"
         >
           <span
             class="material-symbols-outlined"
@@ -148,7 +147,7 @@ function openSource() {
       {{ displayTitle(item) }}
     </div>
     <div
-      v-if="category"
+      v-if="showCategory"
       class="rct"
       style="font-size:11px; color:var(--fg-muted); margin-top:2px;"
     >

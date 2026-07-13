@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { formatDate, formatDuration, isDocument } from "../lib/content.js";
 import { debugLog } from "../lib/debug.js";
-import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
+import { notify, copyToClipboard, confirmDialog, openUrl } from "../lib/ui.js";
 import { syncAnalysis, getAnalysisConfig, deleteAnalyses } from "../lib/api.js";
 import { useAppStore } from "../stores/app.js";
 
@@ -226,11 +226,6 @@ function onCopyOverview() {
   copyToClipboard(summary.value?.overview || "");
 }
 
-function openSource() {
-  const url = video.value?.source_url || video.value?.embed_url;
-  if (url) window.open(url, "_blank");
-}
-
 async function onProofread() {
   if (!props.videoId) return;
   moreMenuOpen.value = false;
@@ -396,7 +391,7 @@ defineExpose({
         <button
           id="btn-wb-source"
           class="vs-btn"
-          @click="openSource"
+          @click="() => openUrl(video?.source_url || video?.embed_url)"
         >
           <span class="material-symbols-outlined mi-sm">open_in_new</span>原文
         </button>
