@@ -89,6 +89,7 @@ def init_db(db_path: Path) -> None:
             "sync_error TEXT",
             "sync_platforms TEXT",
             "external_id TEXT",
+            "category TEXT",
         ):
             try:
                 conn.execute(f"ALTER TABLE analyses ADD COLUMN {column}")
@@ -237,6 +238,34 @@ def infer_platform(source_url: str | None, stored_source: str | None = None) -> 
     return stored_source or "unknown"
 
 
+_PLATFORM_LABELS = {
+    "bilibili": "B站",
+    "douyin": "抖音",
+    "xiaohongshu": "小红书",
+    "twitter": "X",
+    "zhihu": "知乎",
+    "weixin": "微信",
+    "local": "本地",
+    "unknown": "未知",
+}
+
+
+def _compute_category(platform: str | None, content_type: str | None, source: str | None) -> str:
+    platform_label = _PLATFORM_LABELS.get(platform or source or "unknown", platform or source or "未知")
+    ct = (content_type or "video").lower()
+    if ct == "video":
+        return f"{platform_label}视频"
+    if ct == "note":
+        return f"{platform_label}图文"
+    if ct == "article":
+        return f"{platform_label}文章"
+    if ct == "answer":
+        return f"{platform_label}回答"
+    if ct == "post":
+        return f"{platform_label}动态"
+    return f"{platform_label}内容"
+
+
 def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
     video = payload["video"]
     transcript = payload["transcript"]
@@ -248,8 +277,8 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
             INSERT INTO analyses (
                 id, title, owner, owner_pic, description, pic, duration, source_url, embed_url, source,
                 platform, external_id, media_url, images_json, plain_text, timestamped_text, lines_json,
-                summary, archive_json, blocks_json, content_type
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                summary, archive_json, blocks_json, content_type, category
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -271,6 +300,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
                 archive_json=COALESCE(excluded.archive_json, analyses.archive_json),
                 blocks_json=excluded.blocks_json,
                 content_type=excluded.content_type,
+                category=excluded.category,
                 created_at=CURRENT_TIMESTAMP
         """, (
             video.get("id") or video.get("bvid"),
@@ -294,6 +324,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
             json.dumps(archive, ensure_ascii=False) if archive else None,
             json.dumps(transcript.get("blocks"), ensure_ascii=False) if transcript.get("blocks") else None,
             video.get("content_type"),
+            _compute_category(video.get("platform"), video.get("content_type"), video.get("source")),
         ))
 
 
@@ -354,6 +385,7 @@ def list_analyses(
     q: str = "",
     source: str = "",
     date_range: str = "",
+    category: str = "",
     limit: int = 24,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -367,7 +399,7 @@ def list_analyses(
         use_fts = len(q_stripped) >= 3
         if use_fts:
             result = _list_analyses_fts(
-                conn, q_stripped, source, date_range, limit, offset
+                conn, q_stripped, source, date_range, category, limit, offset
             )
             if result is not None:
                 return result
@@ -394,6 +426,11 @@ def list_analyses(
         if dr_clause:
             conditions.append(dr_clause)
 
+        cat_clause, cat_params = _category_filter("analyses", category)
+        if cat_clause:
+            conditions.append(cat_clause)
+            params.extend(cat_params)
+
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
 
@@ -411,7 +448,7 @@ def list_analyses(
 _LIST_SELECT_COLS = (
     "id", "title", "owner", "owner_pic", "description", "pic", "duration", "source_url",
     "embed_url", "source", "platform", "media_url", "images_json", "summary",
-    "content_type", "created_at", "archive_json",
+    "content_type", "created_at", "archive_json", "category",
 )
 
 
@@ -435,6 +472,12 @@ def _source_filter(alias: str, source: str) -> tuple[str, list[Any]]:
     if source_lower == "asr":
         return f"{alias}.source = 'asr'", []
     return f"({alias}.platform = ? OR {alias}.source = ?)", [source, source]
+
+
+def _category_filter(alias: str, category: str) -> tuple[str, list[Any]]:
+    if not category:
+        return "", []
+    return f"{alias}.category = ?", [category]
 
 
 def _date_range_filter(alias: str, date_range: str) -> str:
@@ -496,6 +539,7 @@ def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
         "created_at": r["created_at"],
         "keywords": summary_data.get("keywords") or [],
         "overview": (summary_data.get("overview") or "").strip(),
+        "category": (r["category"] if "category" in r.keys() else None) or _compute_category(platform, r["content_type"], r["source"]),
     }
 
 
@@ -504,6 +548,7 @@ def _list_analyses_fts(
     q: str,
     source: str,
     date_range: str,
+    category: str,
     limit: int,
     offset: int,
 ) -> dict[str, Any] | None:
@@ -525,6 +570,11 @@ def _list_analyses_fts(
     dr_clause = _date_range_filter("a", date_range)
     if dr_clause:
         conditions.append(dr_clause)
+
+    cat_clause, cat_params = _category_filter("a", category)
+    if cat_clause:
+        conditions.append(cat_clause)
+        params.extend(cat_params)
 
     where = " WHERE " + " AND ".join(conditions)
     base = "FROM analyses_fts JOIN analyses a ON a.rowid = analyses_fts.rowid" + where

@@ -186,7 +186,7 @@ def test_item_shape_unchanged(db):
     assert set(item.keys()) == {
         "id", "title", "owner", "owner_pic", "description", "pic", "duration",
         "source_url", "embed_url", "source", "platform", "media_url",
-        "images", "content_type", "created_at", "keywords", "overview",
+        "images", "content_type", "created_at", "keywords", "overview", "category",
     }
     assert item["platform"] == "twitter"
     assert item["content_type"] == "article"

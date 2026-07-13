@@ -904,3 +904,35 @@
 .vs-tab-content.vs-tab-enter {
   opacity: 0;
 }
+
+/* ── 小红书图文左右分栏 ─────────────────────────────────────────────── */
+.xhs-split-layout {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.xhs-split-left {
+  flex: 0 0 320px;
+  position: sticky;
+  top: 0;
+}
+.xhs-split-right {
+  flex: 1 1 auto;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+@media (max-width: 720px) {
+  .xhs-split-layout {
+    flex-direction: column;
+  }
+  .xhs-split-left {
+    flex: 0 0 auto;
+    position: static;
+    width: 100%;
+  }
+  .xhs-split-right {
+    max-height: none;
+    overflow-y: visible;
+  }
+}

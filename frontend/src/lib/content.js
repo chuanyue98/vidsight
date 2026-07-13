@@ -19,6 +19,41 @@ export const CONTENT_TYPE_LABELS = {
   video: "视频",
 };
 
+export const CATEGORY_OPTIONS = [
+  "",
+  "B站视频",
+  "B站图文",
+  "抖音视频",
+  "抖音图文",
+  "小红书视频",
+  "小红书图文",
+  "X视频",
+  "X动态",
+  "知乎文章",
+  "知乎回答",
+  "微信文章",
+  "微信动态",
+  "本地视频",
+  "本地图文",
+  "本地文章",
+];
+
+export function computeCategory(platform, contentType, source) {
+  const label = PLATFORM_LABELS[platform] || PLATFORM_LABELS[source] || platform || source || "未知";
+  const ct = (contentType || "video").toLowerCase();
+  if (ct === "video") return `${label}视频`;
+  if (ct === "note") return `${label}图文`;
+  if (ct === "article") return `${label}文章`;
+  if (ct === "answer") return `${label}回答`;
+  if (ct === "post") return `${label}动态`;
+  return `${label}内容`;
+}
+
+export function categoryLabel(item) {
+  if (item?.category) return item.category;
+  return computeCategory(item?.platform, item?.content_type, item?.source);
+}
+
 export const escapeHtml = (t) =>
   !t
     ? ""

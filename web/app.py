@@ -490,13 +490,14 @@ async def analyze_local(
 
 
 @app.get("/api/analyses")
-async def get_analyses(q: str = "", source: str = "", date_range: str = "", limit: int = 24, offset: int = 0) -> dict[str, Any]:
+async def get_analyses(q: str = "", source: str = "", date_range: str = "", category: str = "", limit: int = 24, offset: int = 0) -> dict[str, Any]:
     return await run_in_threadpool(
         repo_list_analyses,
         DB_PATH,
         q,
         source,
         date_range,
+        category,
         limit,
         offset,
     )
