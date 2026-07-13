@@ -41,7 +41,6 @@ def _resolve_funasr_python() -> str:
     candidates = [
         shutil.which("python3"),
         shutil.which("python"),
-        "/home/cy/funasr/.venv/bin/python",
     ]
     for candidate in candidates:
         if candidate and _check_funasr_available(candidate):

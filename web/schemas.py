@@ -106,6 +106,8 @@ class ProofreadRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
+    temperature: float = 0.1
+    max_tokens: int = 4096
     request_timeout: float = 120.0
 
     def effective_api_key(self) -> str:

@@ -676,8 +676,8 @@ def proofread_subtitles(
             api_key=config.effective_api_key(),
             model=config.model,
             messages=messages,
-            temperature=0.1,
-            max_tokens=4096,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
             timeout=config.request_timeout,
         )
         
