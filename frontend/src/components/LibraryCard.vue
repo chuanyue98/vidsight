@@ -2,7 +2,6 @@
 import { computed, ref } from "vue";
 import {
   categoryLabel,
-  contentTypeLabel,
   displayTitle,
   firstImage,
   formatDate,
@@ -11,7 +10,7 @@ import {
   platformLabel,
 } from "../lib/content.js";
 
-import { notify, confirmDialog, openUrl } from "../lib/ui.js";
+import { openUrl } from "../lib/ui.js";
 
 const props = defineProps({
   item: { type: Object, required: true },

@@ -3,7 +3,6 @@ import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
 import {
   CATEGORY_OPTIONS,
-  categoryLabel,
 } from "../lib/content.js";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses, exportBatch } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
