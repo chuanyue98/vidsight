@@ -19,9 +19,21 @@ from typing import Any
 if os.path.exists(".env"):
     with open(".env", "r") as f:
         for line in f:
-            if "=" in line:
-                k, v = line.strip().split("=", 1)
-                os.environ[k] = v
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export ") :]
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if not k:
+                continue
+            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
+                v = v[1:-1]
+            os.environ[k] = v
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
