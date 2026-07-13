@@ -1,11 +1,15 @@
-"""Local speech-to-text via faster-whisper, plus the URL/file transcribe flows."""
+"""Local speech-to-text via faster-whisper / funasr, plus URL/file transcribe flows."""
 
 from __future__ import annotations
 
+import atexit
+import json
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +18,214 @@ from core.net import download_audio
 
 _WHISPER_MODELS: dict[tuple[str, str, str], Any] = {}
 _WHISPER_MODELS_LOCK = threading.Lock()
-# Each loaded Whisper model can be 100s of MB to several GB, so never keep more
-# than this many resident; the least-recently-used one is evicted on overflow.
 _MAX_CACHED_WHISPER_MODELS = 2
+
+_FUNASR_BACKENDS = {"funasr"}
+_FUNASR_PYTHON_ENV = "VIDSIGHT_FUNASR_PYTHON"
+_WHISPER_BACKENDS = {"faster-whisper", "whisper", "openai-whisper"}
+_FUNASR_MODEL_ALIASES = {
+    "sensevoicesmall": "iic/SenseVoiceSmall",
+    "sense-voice": "iic/SenseVoiceSmall",
+    "paraformer-zh": "paraformer-zh",
+    "paraformer-zh-spk": "paraformer-zh-spk",
+}
+_FUNASR_FALLBACK_MODEL = "paraformer-zh"
+_FUNASR_IDLE_TIMEOUT = 300
+_FUNASR_STARTUP_TIMEOUT = 10
+
+
+def _resolve_funasr_python() -> str:
+    env_path = os.environ.get(_FUNASR_PYTHON_ENV)
+    if env_path:
+        return env_path
+    candidates = [
+        shutil.which("python3"),
+        shutil.which("python"),
+        "/home/cy/funasr/.venv/bin/python",
+    ]
+    for candidate in candidates:
+        if candidate and _check_funasr_available(candidate):
+            return candidate
+    return "python3"
+
+
+def _check_funasr_available(python: str) -> bool:
+    try:
+        result = subprocess.run(
+            [python, "-c", "import funasr"],
+            capture_output=True,
+            timeout=5,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+_FUNASR_PYTHON = _resolve_funasr_python()
+
+
+class _FunASRWorker:
+    def __init__(self, python: str) -> None:
+        self._python = python
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._last_used = 0.0
+
+    def _ensure_alive(self) -> None:
+        with self._lock:
+            if self._proc and self._proc.poll() is not None:
+                self._proc = None
+            if self._proc is None:
+                script = '''
+import sys, json
+from pathlib import Path
+from funasr import AutoModel
+
+model_cache = {}
+model = None
+
+def get_model(model_id):
+    global model
+    if model_id not in model_cache:
+        model_cache[model_id] = AutoModel(
+            model=model_id,
+            vad_model="fsmn-vad",
+            punc_model="ct-punc",
+            spk_model="cam++",
+            disable_update=True,
+        )
+    model = model_cache[model_id]
+    return model
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if req.get("quit"):
+        break
+    audio = req["audio"]
+    model_id = req.get("model", "paraformer-zh")
+    get_model(model_id)
+    res = model.generate(input=audio, batch_size_s=300)
+    out = []
+    for seg in res[0].get("sentence_info", []):
+        out.append({
+            "start": seg.get("start", 0) / 1000.0,
+            "end": seg.get("end", 0) / 1000.0,
+            "text": (seg.get("text") or "").strip(),
+            "speaker": seg.get("spk", 0),
+        })
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\\n")
+    sys.stdout.flush()
+'''
+                self._proc = subprocess.Popen(
+                    [self._python, "-c", script],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                )
+                self._last_used = time.time()
+
+    def transcribe(self, audio_path: Path, model_id: str) -> list[dict[str, Any]]:
+        self._ensure_alive()
+        assert self._proc is not None
+        assert self._proc.stdin is not None
+        assert self._proc.stdout is not None
+        payload = json.dumps({"audio": str(audio_path), "model": model_id}) + "\n"
+        try:
+            self._proc.stdin.write(payload)
+            self._proc.stdin.flush()
+        except (OSError, BrokenPipeError):
+            self._proc = None
+            raise VideoSummaryError("FunASR 子进程已终止，请重试。") from None
+        self._last_used = time.time()
+        line = self._proc.stdout.readline()
+        if not line:
+            stderr = ""
+            if self._proc.stderr:
+                try:
+                    stderr = self._proc.stderr.read()
+                except Exception:
+                    pass
+            self._proc = None
+            raise VideoSummaryError(f"FunASR 输出为空。{stderr[:200]}")
+        try:
+            data = json.loads(line)
+            if not isinstance(data, list):
+                raise ValueError("expected list")
+            return data
+        except json.JSONDecodeError as exc:
+            raise VideoSummaryError(f"FunASR 输出解析失败: {exc}") from exc
+
+    def close(self) -> None:
+        with self._lock:
+            if self._proc and self._proc.poll() is None:
+                try:
+                    self._proc.stdin.write(json.dumps({"quit": True}) + "\n")
+                    self._proc.stdin.flush()
+                    self._proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        self._proc.kill()
+                    except Exception:
+                        pass
+            self._proc = None
+
+
+_FUNASR_WORKER = _FunASRWorker(_FUNASR_PYTHON)
+
+
+def _get_funasr_worker() -> _FunASRWorker:
+    return _FUNASR_WORKER
+
+
+def close_funasr_worker() -> None:
+    _FUNASR_WORKER.close()
+
+
+atexit.register(close_funasr_worker)
+
+
+def normalize_backend(value: str) -> str:
+    backend = (value or "").strip().lower()
+    if not backend:
+        return "faster-whisper"
+    if backend in _FUNASR_BACKENDS:
+        return "funasr"
+    if backend in _WHISPER_BACKENDS:
+        return "faster-whisper"
+    return "faster-whisper"
+
+
+def select_asr_model(
+    duration: float | None,
+    language: str,
+    backend: str = "faster-whisper",
+    model: str | None = None,
+) -> str:
+    if model:
+        if backend == "funasr" and model in {"tiny", "base", "small", "medium", "large", "large-v3", "large-v2"}:
+            return _FUNASR_FALLBACK_MODEL
+        return model
+    if backend == "funasr":
+        return "paraformer-zh"
+    if duration is None:
+        return "base"
+    if duration < 120:
+        return "tiny"
+    if duration < 600:
+        return "base"
+    if duration < 1800:
+        return "small"
+    if duration < 3600:
+        return "medium"
+    return "large-v3-turbo"
 
 
 def transcribe_audio(
@@ -25,30 +234,29 @@ def transcribe_audio(
     model: str,
     language: str,
     progress_callback=None,
+    backend: str = "faster-whisper",
 ) -> list[SubtitleLine]:
+    backend = normalize_backend(backend)
+    if backend == "funasr":
+        return transcribe_with_funasr(audio_path, work_dir, language, progress_callback, model)
     whisper = get_whisper_model(model)
-
     segments, info = whisper.transcribe(
         str(audio_path),
         language=normalize_asr_language(language),
         condition_on_previous_text=False,
         vad_filter=True,
     )
-
     total_duration = float(getattr(info, "duration", 0) or 0)
     lines = []
     transcript_parts = []
-
     for segment in segments:
         text = segment.text.strip()
         if not text:
             continue
         lines.append(SubtitleLine(start=segment.start, end=segment.end, text=text))
         transcript_parts.append(text)
-
         if progress_callback is not None and total_duration > 0:
             progress_callback(segment.end, total_duration)
-
     transcript = "\n".join(transcript_parts).strip()
     transcript_path = work_dir / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
@@ -62,16 +270,12 @@ def get_whisper_model(model: str) -> Any:
         raise VideoSummaryError(
             "缺少 Python 包 `faster-whisper`。\n安装参考:\n  ./install_local_deps.sh\n或手动执行: uv sync"
         ) from exc
-
     device = os.environ.get("VIDSIGHT_ASR_DEVICE", "cpu")
     compute_type = os.environ.get("VIDSIGHT_ASR_COMPUTE_TYPE", "int8")
     key = (model, device, compute_type)
-    # Hold the lock across the load: a Whisper model is heavy, so letting two
-    # threads load the same one concurrently risks transient OOM.
     with _WHISPER_MODELS_LOCK:
         whisper = _WHISPER_MODELS.get(key)
         if whisper is not None:
-            # Mark as most-recently-used so eviction keeps the hot models.
             _WHISPER_MODELS.pop(key)
             _WHISPER_MODELS[key] = whisper
             return whisper
@@ -82,6 +286,37 @@ def get_whisper_model(model: str) -> Any:
             del _WHISPER_MODELS[oldest_key]
             del oldest_model
         return new_whisper
+
+
+def resolve_funasr_model(model: str) -> str:
+    key = (model or "").strip().lower()
+    return _FUNASR_MODEL_ALIASES.get(key, model)
+
+
+def transcribe_with_funasr(
+    audio_path: Path,
+    work_dir: Path,
+    language: str,
+    progress_callback=None,
+    model: str = "paraformer-zh",
+) -> list[SubtitleLine]:
+    worker = _get_funasr_worker()
+    model_id = resolve_funasr_model(model)
+    try:
+        payload = worker.transcribe(audio_path, model_id)
+    except VideoSummaryError:
+        raise
+    except Exception as exc:
+        raise VideoSummaryError(f"FunASR 转写失败: {exc}") from exc
+    lines = [
+        SubtitleLine(start=item["start"], end=item["end"], text=item["text"])
+        for item in payload
+        if item.get("text")
+    ]
+    transcript = "\n".join(item["text"] for item in payload)
+    transcript_path = work_dir / f"{audio_path.stem}.txt"
+    transcript_path.write_text(transcript, encoding="utf-8")
+    return lines
 
 
 def normalize_asr_language(language: str) -> str | None:
@@ -99,23 +334,23 @@ def transcribe_video_url(
     model: str,
     language: str,
     progress_callback=None,
+    backend: str = "faster-whisper",
 ) -> list[SubtitleLine]:
     if work_dir:
         directory = Path(work_dir)
         directory.mkdir(parents=True, exist_ok=True)
         audio_path = download_audio(url, directory)
-        transcript = transcribe_audio(audio_path, directory, model, language, progress_callback)
+        transcript = transcribe_audio(audio_path, directory, model, language, progress_callback, backend)
     else:
         with tempfile.TemporaryDirectory(prefix="video-summarizer-") as temp_dir:
             directory = Path(temp_dir)
             audio_path = download_audio(url, directory)
-            transcript = transcribe_audio(audio_path, directory, model, language, progress_callback)
+            transcript = transcribe_audio(audio_path, directory, model, language, progress_callback, backend)
             if keep_files:
                 keep_dir = Path("video-summarizer-work")
                 keep_dir.mkdir(exist_ok=True)
                 for path in directory.iterdir():
                     shutil.copy2(path, keep_dir / path.name)
-
     if not transcript:
         raise VideoSummaryError("转写结果为空。")
     return transcript
@@ -127,10 +362,8 @@ def transcribe_local_file(
     model: str,
     language: str,
     progress_callback=None,
+    backend: str = "faster-whisper",
 ) -> list[SubtitleLine]:
-    """Transcribe a local audio/video file directly."""
     if not file_path.is_file():
         raise VideoSummaryError(f"文件不存在或不是有效文件: {file_path}")
-
-    # transcribe_audio handles both audio and video files supported by ffmpeg/whisper
-    return transcribe_audio(file_path, work_dir, model, language, progress_callback)
+    return transcribe_audio(file_path, work_dir, model, language, progress_callback, backend)
