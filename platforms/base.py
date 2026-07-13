@@ -2,21 +2,18 @@ from __future__ import annotations
 
 import json
 import re
-import time
 import threading
-
+import time
 from dataclasses import dataclass, field
 from typing import Any
-
 from urllib import error as urllib_error
-from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 from core import VideoSummaryError
 from core.models import SubtitleLine
 
 from .cookies import cookie_header
-from .htmlblocks import blocks_to_text, images_from_blocks
+from .htmlblocks import blocks_to_text
 
 
 @dataclass

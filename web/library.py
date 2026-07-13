@@ -251,7 +251,7 @@ _PLATFORM_LABELS = {
 
 
 def _compute_category(platform: str | None, content_type: str | None, source: str | None) -> str:
-    platform_label = _PLATFORM_LABELS.get(platform or "unknown", platform or "未知")
+    platform_label = _PLATFORM_LABELS.get(platform or source or "unknown", platform or source or "未知")
     ct = (content_type or "video").lower()
     if ct == "video":
         return f"{platform_label}视频"

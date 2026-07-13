@@ -134,7 +134,7 @@ function openExport(format) {
     </div>
     <div
       v-if="category"
-      class="rp"
+      class="rct"
       style="font-size:11px; color:var(--fg-muted); margin-top:2px;"
     >
       {{ category }}

@@ -171,13 +171,14 @@ const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
 
 const splitLayout = computed(() => {
   if (!props.transcript) return false;
-  const imgs = (props.transcript.blocks || []).filter(b => b.type === "image" && b.src).map(b => b.src);
-  const txt = (props.transcript.blocks || []).filter(b => b.type === "text");
+  const blocks = props.transcript.blocks || [];
+  const imgs = blocks.filter(b => b && b.type === "image" && b.src).map(b => b.src);
+  const txt = blocks.filter(b => b && (b.type === "text" || b.type === "heading"));
   return imgs.length > 0 && txt.length > 0;
 });
 
-const splitImages = computed(() => (props.transcript?.blocks || []).filter(b => b.type === "image" && b.src).map(b => b.src));
-const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b => b.type === "text"));
+const splitImages = computed(() => (props.transcript?.blocks || []).filter(b => b && b.type === "image" && b.src).map(b => b.src));
+const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b => b && (b.type === "text" || b.type === "heading")));
 
 const blockRefs = [];
 watch(renderableBlocks, () => { blockRefs.length = 0; });
