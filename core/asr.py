@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -15,8 +15,6 @@ from typing import Any
 
 from core.models import SubtitleLine, VideoSummaryError
 from core.net import download_audio
-
-import atexit
 
 _WHISPER_MODELS: dict[tuple[str, str, str], Any] = {}
 _WHISPER_MODELS_LOCK = threading.Lock()
