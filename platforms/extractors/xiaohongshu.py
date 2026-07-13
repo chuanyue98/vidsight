@@ -70,7 +70,7 @@ def extract(url: str) -> ContentItem:
             try:
                 image_paths = [download_image(url, Path(temp_dir)) for url in images]
                 ocr_text = ocr_images(image_paths)
-            except Exception as exc:
+            except Exception:
                 ocr_text = ""
 
     text_parts: list[str] = []
