@@ -17,6 +17,7 @@ vi.mock("../../lib/api.js", () => ({
     show_emoji: false,
     asr_model: "base",
     asr_language: "Chinese",
+    asr_backend: "faster-whisper",
     notion_api_key: "",
     notion_parent_id: "",
     obsidian_vault_path: "",

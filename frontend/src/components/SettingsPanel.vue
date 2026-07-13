@@ -39,6 +39,36 @@ const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
 
+const ASR_BACKENDS = {
+  "faster-whisper": [
+    { value: "tiny", label: "tiny" },
+    { value: "base", label: "base" },
+    { value: "small", label: "small" },
+    { value: "medium", label: "medium" },
+    { value: "large", label: "large" },
+    { value: "large-v3-turbo", label: "large-v3-turbo" },
+  ],
+  funasr: [
+    { value: "paraformer-zh", label: "paraformer-zh" },
+    { value: "SenseVoiceSmall", label: "SenseVoiceSmall (多语言)" },
+  ],
+};
+
+const ASR_BACKEND_DEFAULTS = {
+  "faster-whisper": "base",
+  funasr: "paraformer-zh",
+};
+
+watch(
+  () => form.asr_backend,
+  (backend) => {
+    const allowed = (ASR_BACKENDS[backend] || []).map((o) => o.value);
+    if (!allowed.includes(form.asr_model)) {
+      form.asr_model = ASR_BACKEND_DEFAULTS[backend] || allowed[0] || "";
+    }
+  }
+);
+
 watch(form, () => {
   if (!suppressDirty.value) store.settingsDirty = true;
 }, { deep: true });
@@ -407,6 +437,25 @@ onBeforeUnmount(() => observer?.disconnect());
             <label
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
+            >ASR 后端</label>
+            <select
+              id="asr_backend"
+              v-model="form.asr_backend"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
+            >
+              <option value="faster-whisper">
+                faster-whisper
+              </option>
+              <option value="funasr">
+                funasr (paraformer-zh)
+              </option>
+            </select>
+          </div>
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
             >ASR 模型 (Whisper)</label>
             <select
               id="asr_model"
@@ -414,20 +463,17 @@ onBeforeUnmount(() => observer?.disconnect());
               class="vs-url"
               style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
             >
-              <option value="tiny">
-                tiny
-              </option>
-              <option value="base">
-                base
-              </option>
-              <option value="small">
-                small
-              </option>
-              <option value="medium">
-                medium
+              <option
+                v-for="option in ASR_BACKENDS[form.asr_backend] || []"
+                :key="option.value"
+                :value="option.value"
+              >
+                {{ option.label }}
               </option>
             </select>
           </div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label
               class="vs-eyebrow"
