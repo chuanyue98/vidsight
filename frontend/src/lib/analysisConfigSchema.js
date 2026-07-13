@@ -5,6 +5,7 @@ export const CONFIG_FIELDS = [
   { key: "temperature", default: 0.2, type: "float" },
   { key: "asr_model", default: "base", type: "string", nonEmpty: true },
   { key: "asr_language", default: "Chinese", type: "string", nonEmpty: true },
+  { key: "asr_backend", default: "faster-whisper", type: "string", nonEmpty: true },
   { key: "zhihu_cookies", default: "", type: "string", formField: false },
   { key: "custom_prompt", default: "", type: "string" },
   { key: "key_point_count", default: 0, type: "int" },

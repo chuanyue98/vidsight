@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Uploa
 from web.analysis import AnalysisService
 from web.schemas import (
     DEFAULT_API_BASE,
+    DEFAULT_ASR_BACKEND,
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
     DEFAULT_MODEL,
@@ -250,6 +251,7 @@ async def analyze_local_file_endpoint(
     show_emoji: bool = Form(False),
     asr_model: str = Form(DEFAULT_ASR_MODEL),
     asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
+    asr_backend: str = Form(DEFAULT_ASR_BACKEND),
     notion_api_key: str = Form(""),
     notion_parent_id: str = Form(""),
     obsidian_vault_path: str = Form(""),
@@ -275,6 +277,7 @@ async def analyze_local_file_endpoint(
         show_emoji=show_emoji,
         asr_model=asr_model,
         asr_language=asr_language,
+        asr_backend=asr_backend,
         notion_api_key=notion_api_key,
         notion_parent_id=notion_parent_id,
         obsidian_vault_path=obsidian_vault_path,
