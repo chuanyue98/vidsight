@@ -166,3 +166,19 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
 
     # Extract audio from video if needed or use video as audio source (Faster-Whisper supports this)
     return video_path, video_path
+
+
+def download_image(url: str, work_dir: Path, filename: str | None = None) -> Path:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if filename is None:
+        suffix = Path(urllib.parse.urlparse(url).path).suffix or ".jpg"
+        filename = f"image{suffix}"
+    dest = work_dir / filename
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            data = response.read()
+            dest.write_bytes(data)
+            return dest
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"下载图片失败: {exc}") from exc

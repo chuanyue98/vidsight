@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 import urllib.parse
+from pathlib import Path
 
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
+from core.net import download_image
+from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
@@ -59,8 +63,26 @@ def extract(url: str) -> ContentItem:
     blocks = build_blocks(desc, images)
     transcript = None
     transcript_source = None
+
+    ocr_text = ""
+    if images:
+        with tempfile.TemporaryDirectory(prefix="vidsight-xhs-ocr-") as temp_dir:
+            try:
+                image_paths = [download_image(url, Path(temp_dir)) for url in images]
+                ocr_text = ocr_images(image_paths)
+            except Exception as exc:
+                ocr_text = ""
+
+    text_parts: list[str] = []
     if desc:
-        text = f"{title}\n\n{desc}" if title else desc
+        if title:
+            text_parts.append(title)
+        text_parts.append(desc)
+    if ocr_text:
+        text_parts.append(ocr_text)
+
+    if text_parts:
+        text = "\n\n".join(text_parts).strip()
         transcript = [SubtitleLine(start=0, end=0, text=text)]
         transcript_source = "text"
 
