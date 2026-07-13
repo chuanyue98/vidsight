@@ -5,15 +5,49 @@ import re
 import time
 import threading
 
+from dataclasses import dataclass, field
+from typing import Any
+
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 from core import VideoSummaryError
+from core.models import SubtitleLine
 
-from ..base import ContentInfo, ContentItem
-from ..cookies import cookie_header
-from ..htmlblocks import blocks_to_text, images_from_blocks
+from .cookies import cookie_header
+from .htmlblocks import blocks_to_text, images_from_blocks
+
+
+@dataclass
+class ContentInfo:
+    title: str
+    content_type: str = "video"
+    external_id: str | None = None
+    author: str | None = None
+    owner: str | None = None
+    description: str | None = None
+    pic: str | None = None
+    owner_pic: str | None = None
+    duration: int | None = None
+    embed_url: str | None = None
+    # Platform-specific extras (e.g. bilibili bvid/cid/page, zhihu sections) go
+    # here so the model stays platform-agnostic.
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ContentItem:
+    platform: str
+    info: ContentInfo
+    source_url: str
+    media_url: str | None = None
+    embed_url: str | None = None
+    images: list[str] | None = None
+    blocks: list[dict[str, Any]] | None = None
+    transcript: list[SubtitleLine] | None = None
+    transcript_source: str | None = None
+    requires_asr: bool = False
 
 
 class BasePlatformExtractor:

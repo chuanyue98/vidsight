@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, nextTick, watch, Teleport, onMounted, onUnmounted } from "vue";
-import { formatDuration } from "../lib/content.js";
+import { formatDuration, isDocument } from "../lib/content.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
@@ -169,6 +169,16 @@ defineExpose({ updatePlaybackTime, requestProofread, isProofreading, proofreadin
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
 
+const splitLayout = computed(() => {
+  if (!props.transcript) return false;
+  const imgs = (props.transcript.blocks || []).filter(b => b.type === "image" && b.src).map(b => b.src);
+  const txt = (props.transcript.blocks || []).filter(b => b.type === "text");
+  return imgs.length > 0 && txt.length > 0;
+});
+
+const splitImages = computed(() => (props.transcript?.blocks || []).filter(b => b.type === "image" && b.src).map(b => b.src));
+const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b => b.type === "text"));
+
 const blockRefs = [];
 watch(renderableBlocks, () => { blockRefs.length = 0; });
 
@@ -279,26 +289,57 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
       </div>
     </div>
     <template v-if="hasBlocks">
-      <template
-        v-for="(item, i) in renderableBlocks"
-        :key="i"
+      <div
+        v-if="splitLayout"
+        class="xhs-split-layout"
       >
-        <ImageCarousel
-          v-if="item.kind === 'carousel'"
-          :srcs="item.srcs"
-        />
-        <component
-          :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
-          v-else
-          :ref="el => { if (el) blockRefs[i] = el.$el || el; else delete blockRefs[i]; }"
-          class="vs-searchable-block"
-          :class="searchClass(item.text)"
-          :style="item.type === 'heading'
-            ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
-            : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"
+        <div class="xhs-split-left">
+          <ImageCarousel
+            :srcs="splitImages"
+          />
+        </div>
+        <div class="xhs-split-right">
+          <template
+            v-for="(item, i) in splitTextBlocks"
+            :key="i"
+          >
+            <component
+              :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+              class="vs-searchable-block"
+              :class="searchClass(item.text)"
+              :style="item.type === 'heading'
+                ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
+                : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"
+            >
+              {{ item.text }}
+            </component>
+          </template>
+        </div>
+      </div>
+      <template
+        v-else
+      >
+        <template
+          v-for="(item, i) in renderableBlocks"
+          :key="i"
         >
-          {{ item.text }}
-        </component>
+          <ImageCarousel
+            v-if="item.kind === 'carousel'"
+            :srcs="item.srcs"
+          />
+          <component
+            :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+            v-else
+            :ref="el => { if (el) blockRefs[i] = el.$el || el; else delete blockRefs[i]; }"
+            class="vs-searchable-block"
+            :class="searchClass(item.text)"
+            :style="item.type === 'heading'
+              ? 'font-weight:600; color:var(--fg); margin:20px 0 8px; line-height:1.4;'
+              : 'color:var(--fg-2); line-height:1.8; margin:0 0 14px;'"
+          >
+            {{ item.text }}
+          </component>
+        </template>
       </template>
     </template>
 

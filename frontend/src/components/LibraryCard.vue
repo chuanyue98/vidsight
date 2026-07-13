@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from "vue";
 import {
+  categoryLabel,
   contentTypeLabel,
   displayTitle,
   firstImage,
@@ -23,6 +24,7 @@ const ownerLabel = computed(() => props.item.owner || platformLabel(props.item))
 const pillLabel = computed(() =>
   isDocumentItem(props.item) ? contentTypeLabel(props.item) : formatDuration(props.item.duration),
 );
+const category = computed(() => categoryLabel(props.item));
 const overview = computed(() => props.item.overview || "");
 const tags = computed(() => (props.item.keywords || []).slice(0, 3));
 const expanded = ref(false);
@@ -129,6 +131,13 @@ function openExport(format) {
     </div>
     <div class="rt">
       {{ displayTitle(item) }}
+    </div>
+    <div
+      v-if="category"
+      class="rp"
+      style="font-size:11px; color:var(--fg-muted); margin-top:2px;"
+    >
+      {{ category }}
     </div>
     <div
       v-if="overview"

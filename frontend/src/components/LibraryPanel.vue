@@ -1,6 +1,10 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
+import {
+  CATEGORY_OPTIONS,
+  categoryLabel,
+} from "../lib/content.js";
 import { listAnalyses, deleteAnalyses, clearAllAnalyses, exportBatch } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { reportError } from "../lib/debug.js";
@@ -13,6 +17,7 @@ const searchInputRef = ref(null);
 const items = ref([]);
 const query = ref("");
 const platform = ref("");
+const category = ref("");
 const dateRange = ref("");
 const sortOrder = ref("newest");
 const batchMode = ref(false);
@@ -26,7 +31,7 @@ const loadingMore = ref(false);
 const PAGE_SIZE = 60;
 let requestSeq = 0;
 
-const hasActiveFilter = computed(() => query.value.trim() !== "" || platform.value !== "" || dateRange.value !== "");
+const hasActiveFilter = computed(() => query.value.trim() !== "" || platform.value !== "" || category.value !== "" || dateRange.value !== "");
 
 async function load() {
   const seq = ++requestSeq;
@@ -34,14 +39,15 @@ async function load() {
   loadingMore.value = false;
   selectedIds.value = new Set();
   try {
-    const data = await listAnalyses({
-      q: query.value,
-      source: platform.value,
-      date_range: dateRange.value,
-      sort_order: sortOrder.value,
-      limit: PAGE_SIZE,
-      offset: 0,
-    });
+      const data = await listAnalyses({
+        q: query.value,
+        source: platform.value,
+        category: category.value,
+        date_range: dateRange.value,
+        sort_order: sortOrder.value,
+        limit: PAGE_SIZE,
+        offset: 0,
+      });
     if (seq !== requestSeq) return;
     items.value = data.items || [];
     total.value = data.total || 0;
@@ -61,14 +67,15 @@ async function loadMore() {
   loadingMore.value = true;
   loading.value = false;
   try {
-    const data = await listAnalyses({
-      q: query.value,
-      source: platform.value,
-      date_range: dateRange.value,
-      sort_order: sortOrder.value,
-      limit: PAGE_SIZE,
-      offset: offset.value,
-    });
+      const data = await listAnalyses({
+        q: query.value,
+        source: platform.value,
+        category: category.value,
+        date_range: dateRange.value,
+        sort_order: sortOrder.value,
+        limit: PAGE_SIZE,
+        offset: offset.value,
+      });
     if (seq !== requestSeq) return;
     items.value = [...items.value, ...(data.items || [])];
     total.value = data.total || total.value;
@@ -83,7 +90,7 @@ async function loadMore() {
 }
 
 watch(() => store.libraryRefreshTick, load);
-watch([platform, dateRange], load);
+watch([platform, category, dateRange], load);
 
 const debouncedLoad = debounce(load, 300);
 watch(query, (_newVal, _oldVal, onCleanup) => {
@@ -319,6 +326,18 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
       </option>
       <option value="asr">
         本地转写
+      </option>
+    </select>
+    <select
+      v-model="category"
+      class="vs-url lib-select"
+    >
+      <option
+        v-for="opt in CATEGORY_OPTIONS"
+        :key="opt"
+        :value="opt"
+      >
+        {{ opt || "所有分类" }}
       </option>
     </select>
     <select

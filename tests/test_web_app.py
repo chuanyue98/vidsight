@@ -16,6 +16,8 @@ def test_db(tmp_path):
     db_file = tmp_path / "test_library.db"
     with patch("web.app.DB_PATH", db_file):
         init_db()
+        # Keep the patch active for the whole test so save_analysis /
+        # lifespan re-inits hit the same file.
         yield str(db_file)
 
 
