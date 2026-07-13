@@ -195,50 +195,6 @@ class BasePlatformExtractor:
         """Validate URL pattern. Override in subclasses if needed."""
         return bool(url and len(url) > 0)
 
-    def create_content_info(
-        self,
-        title: str,
-        external_id: str,
-        author: str | None = None,
-        description: str | None = None,
-        images: list[str] | None = None,
-        video_url: str | None = None,
-        duration_ms: int | None = None,
-        **kwargs,
-    ) -> ContentInfo:
-        """Create ContentInfo object with common fields."""
-        info = ContentInfo(
-            platform=self.platform_name,
-            external_id=external_id,
-            title=title,
-            author=author,
-            description=description,
-            images=images,
-            duration_ms=duration_ms,
-            **kwargs,
-        )
-        if video_url:
-            info.media_url = video_url
-        return info
-
-    def create_content_item(
-        self,
-        info: ContentInfo,
-        source_url: str,
-        media_url: str | None = None,
-        images: list[str] | None = None,
-        **kwargs,
-    ) -> ContentItem:
-        """Create ContentItem object with common fields."""
-        return ContentItem(
-            platform=self.platform_name,
-            info=info,
-            source_url=source_url,
-            media_url=media_url,
-            images=images,
-            **kwargs,
-        )
-
 
 def register_match_extract(match_func, extract_func):
     """Helper decorator to register match and extract functions."""
