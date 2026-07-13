@@ -172,7 +172,7 @@ def download_image(url: str, work_dir: Path, filename: str | None = None) -> Pat
     work_dir.mkdir(parents=True, exist_ok=True)
     if filename is None:
         suffix = Path(urllib.parse.urlparse(url).path).suffix or ".jpg"
-        filename = f"image{suffix}"
+        filename = f"image_{hash(url) & 0xFFFFFFFFFFFFFFFF}{suffix}"
     dest = work_dir / filename
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
