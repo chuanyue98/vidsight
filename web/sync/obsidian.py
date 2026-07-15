@@ -8,7 +8,11 @@ from typing import Any
 
 
 def sanitize_filename(name: str) -> str:
-    return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
+    name = re.sub(r'[\\/*?:"<>|]', "_", name).strip()
+    if len(name.encode("utf-8")) > 200:
+        while len(name.encode("utf-8")) > 200:
+            name = name[:-1]
+    return name.strip("_. ") or "summary"
 
 
 def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:

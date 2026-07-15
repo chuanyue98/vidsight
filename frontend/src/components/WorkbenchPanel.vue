@@ -13,7 +13,7 @@ const props = defineProps({
   videoId: { type: [String, Number], default: null },
   data: { type: Object, default: null },
 });
-const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted"]);
+const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted", "reanalyze", "retranscribe"]);
 
 const activeTab = ref("summary");
 const readingPanelRef = ref(null);
@@ -285,6 +285,17 @@ const highlights = computed(() => {
 const keywords = computed(() => summary.value?.keywords || []);
 const thoughts = computed(() => summary.value?.action_items || summary.value?.thoughts || []);
 const parsedAtLabel = computed(() => formatDate(summary.value?.created_at || new Date()));
+const modelLabel = computed(() => {
+  const m = summary.value;
+  if (!m) return "";
+  const parts = [];
+  if (m.mode === "llm" && m.llm_model) parts.push(`LLM: ${m.llm_model}`);
+  if (m.asr_model) {
+    const label = m.asr_backend ? `${m.asr_model} (${m.asr_backend})` : m.asr_model;
+    parts.push(`ASR: ${label}`);
+  }
+  return parts.join(" | ");
+});
 
 defineExpose({
   requestProofread: () => readingPanelRef.value?.requestProofread(),
@@ -454,6 +465,21 @@ defineExpose({
             </button>
             <div style="height: 1px; background: var(--line); margin: 4px 0;" />
             <button
+              id="btn-wb-reanalyze"
+              type="button"
+              @click="emit('reanalyze', props.data.video?.id || props.videoId)"
+            >
+              <span class="material-symbols-outlined mi-sm">refresh</span>重新解析
+            </button>
+            <button
+              id="btn-wb-retranscribe"
+              type="button"
+              @click="emit('retranscribe', props.data.video?.id || props.videoId)"
+            >
+              <span class="material-symbols-outlined mi-sm">mic</span>重新 ASR
+            </button>
+            <div style="height: 1px; background: var(--line); margin: 4px 0;" />
+            <button
               id="btn-wb-rewrite-menu"
               type="button"
               @click="onOpenRewrite"
@@ -580,7 +606,7 @@ defineExpose({
                 class="vs-mono"
                 style="font-size: 10.5px; color: var(--fg-subtle);"
               >
-                @{{ video?.source || 'unknown' }}
+                @{{ (video?.author || video?.owner || 'unknown').replace(/^@/, '') }}
               </div>
             </div>
           </div>
@@ -679,6 +705,10 @@ defineExpose({
               <span class="vs-tag ok dot">总结完成</span>
               <span class="seq">
                 <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s
+                <span
+                  v-if="modelLabel"
+                  style="margin-left: 10px; font-size: 10px; color: var(--fg-muted);"
+                >{{ modelLabel }}</span>
               </span>
             </div>
             <div

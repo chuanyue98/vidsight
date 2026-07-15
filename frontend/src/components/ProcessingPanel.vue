@@ -294,6 +294,12 @@ function startParse(url) {
   runJobPipeline(url);
 }
 
+function startJob(jobId) {
+  lastAction = null;
+  hasLastAction.value = false;
+  runJobPipeline("", jobId);
+}
+
 async function handleFileUpload(file) {
   if (!file) return;
   lastAction = () => handleFileUpload(file);
@@ -453,7 +459,7 @@ onMounted(() => {
   }
 });
 
-defineExpose({ startParse, handleFileUpload, startBatchParse });
+defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
 </script>
 
 <template>

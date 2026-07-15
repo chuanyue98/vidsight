@@ -20,6 +20,10 @@ const props = defineProps({
 const emit = defineEmits(["open", "toggle-select", "filter-keyword", "delete"]);
 
 const imageUrl = computed(() => firstImage(props.item));
+const imgError = ref(false);
+function onImgError() {
+  imgError.value = true;
+}
 const sourceLabel = computed(() => platformLabel(props.item));
 const ownerLabel = computed(() => props.item.owner || platformLabel(props.item));
 const pillLabel = computed(() => {
@@ -59,12 +63,13 @@ function openExport(format) {
   >
     <div class="thumb">
       <img
-        v-if="imageUrl"
+        v-if="imageUrl && !imgError"
         class="lib-thumb-img"
         :src="imageUrl"
         alt=""
         loading="lazy"
         referrerpolicy="no-referrer"
+        @error="onImgError"
       >
       <div
         v-else

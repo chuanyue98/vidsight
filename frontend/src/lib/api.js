@@ -339,6 +339,20 @@ export const submitLocalAnalysis = (formData, signal) =>
 export const getAgentJobStatus = (jobId, signal) =>
   fetchJson(`/api/agent/jobs/${jobId}`, { signal });
 
+export const reanalyzeAnalysis = (id) =>
+  fetchJson(`/api/analyses/${id}/reanalyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(getAnalysisConfig()),
+  }, "重新解析失败");
+
+export const retranscribeAnalysis = (id) =>
+  fetchJson(`/api/analyses/${id}/retranscribe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(getAnalysisConfig()),
+  }, "重新 ASR 失败");
+
 export async function exportBatch(ids, format = "markdown") {
   const response = await fetch("/api/analyses/export/batch", {
     method: "POST",
