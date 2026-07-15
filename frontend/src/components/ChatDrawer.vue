@@ -3,6 +3,9 @@ import { ref, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { askQuestion } from "../lib/api.js";
 import { escapeHtml, renderInlineMarkdown } from "../lib/content.js";
 import { reportError } from "../lib/debug.js";
+import { useAppStore } from "../stores/app.js";
+
+const store = useAppStore();
 
 const props = defineProps({
   videoId: { type: [String, Number], default: null },

@@ -1,13 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
+import { createPinia, setActivePinia } from "pinia";
+import { useAppStore } from "../../stores/app.js";
 import ChatDrawer from "../ChatDrawer.vue";
 
 vi.mock("../../lib/api.js", () => ({ askQuestion: vi.fn() }));
 import { askQuestion } from "../../lib/api.js";
 
 describe("ChatDrawer", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    setActivePinia(createPinia());
+  });
 
   it("shows the greeting bubble on initial mount", () => {
     const wrapper = mount(ChatDrawer, { props: { open: false, videoId: null } });
@@ -154,5 +160,18 @@ describe("ChatDrawer", () => {
     resolveAsk({ answer: "done" });
     await flushPromises();
     expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeUndefined();
+  });
+
+  it("ChatDrawer imports useAppStore so `store` is defined in component setup and template can access it", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mount(ChatDrawer, {
+      props: { videoId: "v1", open: true },
+      global: { plugins: [pinia] },
+    });
+    // Without `import { useAppStore }`, `store` is undefined in the
+    // template; any expression like `store.currentVideoId` throws a
+    // TypeError the moment the v-if branch is evaluated.
+    expect(wrapper.vm.store).toBeDefined();
   });
 });
