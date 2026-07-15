@@ -105,6 +105,17 @@ class AnalysisService:
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
             await _ensure_connected()
 
+            if info.pic and info.pic.startswith(("http://", "https://")):
+                local = await run_in_threadpool(
+                    archive_cover, info.pic, entry_id, content.source_url, self.archive_dir
+                )
+                if local:
+                    info.pic = local
+
+            if config.force_asr:
+                content.requires_asr = True
+                content.transcript = None
+
             lines = content.transcript
             source = content.transcript_source
             if content.requires_asr:
@@ -172,9 +183,6 @@ class AnalysisService:
                 transcript_extra={"blocks": content.blocks or []},
             )
             yield {"step": 4, "msg": "摘要生成完成"}
-
-            if info.pic and info.pic.startswith(("http://", "https://")):
-                background_tasks.add_task(self.cover_task, info.pic, content.source_url, entry_id, entry_id)
 
             if config.allow_archive:
                 background_tasks.add_task(
@@ -431,7 +439,13 @@ class AnalysisService:
                 "lines": [asdict(line) if is_dataclass(line) else line for line in lines],
                 **transcript_extra,
             },
-            "summary": {**summary, "mode": mode},
+            "summary": {
+                **summary,
+                "mode": mode,
+                "llm_model": config.model if mode == "llm" else None,
+                "asr_model": config.asr_model if source == "asr" else None,
+                "asr_backend": config.asr_backend if source == "asr" else None,
+            },
         }
         await run_in_threadpool(self.deps.save_analysis, payload)
         return payload

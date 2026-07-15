@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from "vue";
+import { reactive, ref, computed, watch } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getConfigBool, DEFAULT_CONFIG, resolvePlaylist } from "../lib/api.js";
 
@@ -34,6 +34,10 @@ const SOURCE_CHIPS = [
 ];
 
 const recentItems = computed(() => props.items.slice(0, 3));
+const failedImages = reactive(new Set());
+function onImgError(id) {
+  failedImages.add(id);
+}
 
 const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
 // 分享文案常在链接后带中文标点或紧跟中文文字，需从提取出的链接尾部剔除。
@@ -350,10 +354,11 @@ function parseSelectedPlaylist() {
         >
           <div class="thumb">
             <img
-              v-if="firstImage(item)"
+              v-if="firstImage(item) && !failedImages.has(item.id)"
               :src="firstImage(item)"
               referrerpolicy="no-referrer"
               style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
+              @error="onImgError(item.id)"
             >
             <div
               v-else

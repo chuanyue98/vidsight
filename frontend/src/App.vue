@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from "vue";
+import { reactive, ref, onMounted, onUnmounted } from "vue";
 import { router } from "./router.js";
 import { getAnalysisDetail } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
@@ -13,10 +13,16 @@ import SettingsPanel from "./components/SettingsPanel.vue";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog } from "./lib/debug.js";
 import { notify } from "./lib/ui.js";
+import { reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 
 const store = useAppStore();
 
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
+
+const failedImages = reactive(new Set());
+function onImgError(id) {
+  failedImages.add(id);
+}
 
 const processingPanelRef = ref(null);
 const workbenchPanelRef = ref(null);
@@ -99,6 +105,28 @@ function onWorkbenchRefresh() {
 function onWorkbenchDeleted() {
   store.refreshLibrary();
   showScreen("library");
+}
+
+async function onReanalyze(id) {
+  try {
+    const { job_id } = await reanalyzeAnalysis(id);
+    store.onProcessingStart();
+    showScreen("processing");
+    processingPanelRef.value?.startJob(job_id);
+  } catch (e) {
+    notify("重新解析失败: " + (e?.message ?? String(e)), "error");
+  }
+}
+
+async function onRetranscribe(id) {
+  try {
+    const { job_id } = await retranscribeAnalysis(id);
+    store.onProcessingStart();
+    showScreen("processing");
+    processingPanelRef.value?.startJob(job_id);
+  } catch (e) {
+    notify("重新 ASR 失败: " + (e?.message ?? String(e)), "error");
+  }
 }
 
 function onRewriteSuccess() {
@@ -211,10 +239,11 @@ defineExpose({
           >
             <div class="thumb">
               <img
-                v-if="firstImage(item)"
+                v-if="firstImage(item) && !failedImages.has(item.id)"
                 :src="firstImage(item)"
                 referrerpolicy="no-referrer"
                 style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
+                @error="onImgError(item.id)"
               >
               <div
                 v-else
@@ -323,6 +352,8 @@ defineExpose({
           @open-rewrite="store.rewriteOpen = true"
           @refresh="onWorkbenchRefresh"
           @deleted="onWorkbenchDeleted"
+          @reanalyze="onReanalyze"
+          @retranscribe="onRetranscribe"
         />
       </section>
 

@@ -19,9 +19,8 @@ const props = defineProps({
 });
 
 const FIELD_DEFAULTS = Object.fromEntries(
-  CONFIG_FIELDS.map((f) => [f.key, f.type === "bool" ? f.default : ""])
+  CONFIG_FIELDS.map((f) => [f.key, f.type === "bool" ? f.default : String(f.default ?? "")])
 );
-FIELD_DEFAULTS.key_point_count = "0";
 const CHECKBOX_KEYS = CONFIG_FIELDS.filter((f) => f.type === "bool").map((f) => f.key);
 
 const SECTIONS = [
@@ -350,14 +349,20 @@ onBeforeUnmount(() => observer?.disconnect());
             class="vs-eyebrow"
             style="display: block; margin-bottom: 6px;"
           >LLM API Key</label>
-          <input
-            id="api_key"
-            v-model="form.api_key"
-            type="password"
-            class="vs-url"
-            style="width: 100%; padding: 8px 12px;"
-            placeholder="保存在浏览器本地"
-          >
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <input
+              id="api_key"
+              v-model="form.api_key"
+              type="password"
+              class="vs-url"
+              style="flex: 1; padding: 8px 12px;"
+              placeholder="保存在浏览器本地"
+            >
+            <span
+              v-if="form.api_key"
+              style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+            >✓ 已配置</span>
+          </div>
         </div>
         <button
           id="btn-fetch-models"
@@ -597,14 +602,20 @@ onBeforeUnmount(() => observer?.disconnect());
             class="vs-eyebrow"
             style="display: block; margin-bottom: 4px;"
           >Notion API Key</label>
-          <input
-            id="notion_api_key"
-            v-model="form.notion_api_key"
-            type="password"
-            class="vs-url"
-            style="width: 100%; padding: 6px 10px;"
-            placeholder="secret_..."
-          >
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <input
+              id="notion_api_key"
+              v-model="form.notion_api_key"
+              type="password"
+              class="vs-url"
+              style="flex: 1; padding: 6px 10px;"
+              placeholder="secret_..."
+            >
+            <span
+              v-if="form.notion_api_key"
+              style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+            >✓ 已配置</span>
+          </div>
         </div>
         <div>
           <label
@@ -639,28 +650,40 @@ onBeforeUnmount(() => observer?.disconnect());
             class="vs-eyebrow"
             style="display: block; margin-bottom: 4px;"
           >飞书 App ID</label>
-          <input
-            id="feishu_app_id"
-            v-model="form.feishu_app_id"
-            type="password"
-            class="vs-url"
-            style="width: 100%; padding: 6px 10px;"
-            placeholder="cli_..."
-          >
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <input
+              id="feishu_app_id"
+              v-model="form.feishu_app_id"
+              type="password"
+              class="vs-url"
+              style="flex: 1; padding: 6px 10px;"
+              placeholder="cli_..."
+            >
+            <span
+              v-if="form.feishu_app_id"
+              style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+            >✓ 已配置</span>
+          </div>
         </div>
         <div>
           <label
             class="vs-eyebrow"
             style="display: block; margin-bottom: 4px;"
           >飞书 App Secret</label>
-          <input
-            id="feishu_app_secret"
-            v-model="form.feishu_app_secret"
-            type="password"
-            class="vs-url"
-            style="width: 100%; padding: 6px 10px;"
-            placeholder="App 密钥"
-          >
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <input
+              id="feishu_app_secret"
+              v-model="form.feishu_app_secret"
+              type="password"
+              class="vs-url"
+              style="flex: 1; padding: 6px 10px;"
+              placeholder="App 密钥"
+            >
+            <span
+              v-if="form.feishu_app_secret"
+              style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+            >✓ 已配置</span>
+          </div>
         </div>
         <div>
           <label

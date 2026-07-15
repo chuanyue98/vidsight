@@ -338,21 +338,37 @@ def update_archive(entry_id: str, archive_data: dict[str, Any], db_path: Path) -
         if not image_map:
             return
 
-        row = conn.execute("SELECT blocks_json FROM analyses WHERE id = ?", (entry_id,)).fetchone()
-        if not row or not row[0]:
+        row = conn.execute(
+            "SELECT blocks_json, images_json FROM analyses WHERE id = ?", (entry_id,)
+        ).fetchone()
+        if not row:
             return
 
-        blocks = json.loads(row[0])
-        changed = False
-        for block in blocks:
-            if block.get("type") == "image" and block.get("src") in image_map:
-                block["src"] = image_map[block["src"]]
-                changed = True
-        if changed:
-            conn.execute(
-                "UPDATE analyses SET blocks_json = ? WHERE id = ?",
-                (json.dumps(blocks, ensure_ascii=False), entry_id),
-            )
+        # Rewrite blocks_json image srcs to local paths
+        blocks_json = row[0]
+        if blocks_json:
+            blocks = json.loads(blocks_json)
+            changed = False
+            for block in blocks:
+                if block.get("type") == "image" and block.get("src") in image_map:
+                    block["src"] = image_map[block["src"]]
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE analyses SET blocks_json = ? WHERE id = ?",
+                    (json.dumps(blocks, ensure_ascii=False), entry_id),
+                )
+
+        # Rewrite images_json URLs to local paths
+        images_json = row[1]
+        if images_json:
+            images = json.loads(images_json)
+            replaced = [image_map.get(u, u) for u in images]
+            if replaced != images:
+                conn.execute(
+                    "UPDATE analyses SET images_json = ? WHERE id = ?",
+                    (json.dumps(replaced, ensure_ascii=False), entry_id),
+                )
 
 
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:

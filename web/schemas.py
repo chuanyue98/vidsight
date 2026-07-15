@@ -45,6 +45,8 @@ class AnalyzeRequest(BaseModel):
     allow_archive: bool = False
     custom_prompt: str = ""
     zhihu_cookies: str = ""
+    force_asr: bool = False
+
     # Summary knobs: 0 lets the model pick (5-10 key points).
     key_point_count: int = 0
     show_emoji: bool = False

@@ -36,7 +36,7 @@ if os.path.exists(".env"):
             os.environ[k] = v
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -52,6 +52,7 @@ from platforms import resolve_content
 from platforms.base import ContentInfo
 from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
+from web.agent import job_manager
 from web.agent import router as agent_router
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.library import (
@@ -271,6 +272,30 @@ async def resummarize(
         DB_PATH,
     )
     return {"status": "ok", "summary": summary}
+
+
+@app.post("/api/analyses/{id}/reanalyze")
+async def reanalyze_analysis(id: str, body: dict = Body(None)):
+    try:
+        row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+    merged = {k: v for k, v in (body or {}).items() if v is not None}
+    config = AnalyzeRequest(url=row["source_url"], **merged)
+    job_id = job_manager.submit_job(config)
+    return {"job_id": job_id}
+
+
+@app.post("/api/analyses/{id}/retranscribe")
+async def retranscribe_analysis(id: str, body: dict = Body(None)):
+    try:
+        row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+    merged = {**{k: v for k, v in (body or {}).items() if v is not None}, "force_asr": True}
+    config = AnalyzeRequest(url=row["source_url"], **merged)
+    job_id = job_manager.submit_job(config)
+    return {"job_id": job_id}
 
 
 @app.post("/api/analyses/{id}/ask")

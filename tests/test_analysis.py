@@ -201,7 +201,7 @@ class TestAnalyzeUrl:
             async for _ in service.analyze_url(config, background):
                 pass
 
-        assert background.add_task.call_count == 2
+        assert background.add_task.call_count == 1
 
     async def test_sync_on_complete_scheduled(self, service, deps, config):
         config.sync_on_complete = True
