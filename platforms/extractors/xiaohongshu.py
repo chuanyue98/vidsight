@@ -73,6 +73,9 @@ def extract(url: str) -> ContentItem:
             except Exception:
                 ocr_text = ""
 
+    if ocr_text:
+        blocks.append({"type": "ocr_text", "text": ocr_text})
+
     text_parts: list[str] = []
     if desc:
         if title:

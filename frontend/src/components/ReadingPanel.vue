@@ -37,6 +37,8 @@ function searchClass(text) {
 
 const blocks = computed(() => props.transcript?.blocks || []);
 
+const ocrBlock = computed(() => blocks.value.find(b => b && b.type === "ocr_text"));
+
 // Groups consecutive "image" blocks into one carousel entry so the template
 // stays a flat v-for instead of a manual imperative DOM loop.
 const renderableBlocks = computed(() => {
@@ -55,6 +57,7 @@ const renderableBlocks = computed(() => {
       if (srcs.length > 0) out.push({ kind: "carousel", srcs });
       continue;
     }
+    if (b.type === "ocr_text") continue;
     out.push({ kind: "text", type: b.type, level: b.level, text: b.text });
   }
   return out;
@@ -399,6 +402,19 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
       style="padding:40px; text-align:center; color:var(--fg-muted);"
     >
       无转写数据
+    </div>
+
+    <div
+      v-if="ocrBlock"
+      class="vs-ocr-section"
+    >
+      <div class="vs-ocr-header">
+        <span class="material-symbols-outlined">text_snippet</span>
+        OCR 识别结果
+      </div>
+      <p class="vs-ocr-text">
+        {{ ocrBlock.text }}
+      </p>
     </div>
 
     <Teleport to="body">

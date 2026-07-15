@@ -640,3 +640,31 @@
   opacity: 0;
 }
 
+/* --- OCR section in ReadingPanel --- */
+.vs-ocr-section {
+  margin-top: 28px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ink-2);
+}
+.vs-ocr-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 10px;
+}
+.vs-ocr-header .material-symbols-outlined {
+  font-size: 18px;
+}
+.vs-ocr-text {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  margin: 0;
+}
+
