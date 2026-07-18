@@ -106,6 +106,102 @@ def init_db(db_path: Path) -> None:
         )
 
         _init_fts(conn)
+        _init_jobs(conn)
+
+
+def _init_jobs(conn: sqlite3.Connection) -> None:
+    """Create the durable, credential-free state store for analysis jobs."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS analysis_jobs (
+            id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            message TEXT NOT NULL,
+            step INTEGER,
+            video_json TEXT,
+            record_id TEXT,
+            error TEXT,
+            created_at REAL NOT NULL,
+            completed_at REAL
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_analysis_jobs_completed_at"
+        " ON analysis_jobs (completed_at)"
+    )
+
+
+def save_job(job: dict[str, Any], db_path: Path) -> None:
+    with _connect(db_path) as conn:
+        conn.execute("""
+            INSERT INTO analysis_jobs (
+                id, status, message, step, video_json, record_id, error,
+                created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                status=excluded.status,
+                message=excluded.message,
+                step=excluded.step,
+                video_json=excluded.video_json,
+                record_id=excluded.record_id,
+                error=excluded.error,
+                completed_at=excluded.completed_at
+        """, (
+            job["id"],
+            job["status"],
+            job["message"],
+            job.get("step"),
+            json.dumps(job.get("video"), ensure_ascii=False) if job.get("video") else None,
+            job.get("record_id"),
+            job.get("error"),
+            job["created_at"],
+            job.get("completed_at"),
+        ))
+
+
+def load_job(job_id: str, db_path: Path) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM analysis_jobs WHERE id = ?", (job_id,)).fetchone()
+    if row is None:
+        return None
+    return {
+        "id": row["id"],
+        "status": row["status"],
+        "message": row["message"],
+        "step": row["step"],
+        "video": _loads_json(row["video_json"], None),
+        "record_id": row["record_id"],
+        "error": row["error"],
+        "created_at": row["created_at"],
+        "completed_at": row["completed_at"],
+    }
+
+
+def delete_expired_jobs(cutoff: float, db_path: Path) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "DELETE FROM analysis_jobs WHERE completed_at IS NOT NULL AND completed_at < ?",
+            (cutoff,),
+        )
+
+
+def mark_incomplete_jobs_interrupted(db_path: Path, now: float) -> None:
+    """Tasks cannot safely resume without retaining client credentials.
+
+    Keep the durable status and make the interrupted task explicitly retryable
+    instead of presenting a stale in-progress job after a server restart.
+    """
+    try:
+        with _connect(db_path) as conn:
+            conn.execute("""
+                UPDATE analysis_jobs
+                SET status = 'error', message = ?, error = ?, completed_at = ?
+                WHERE status IN ('queued', 'running')
+            """, ("服务已重启，任务已停止，请重试", "服务重启导致任务中断", now))
+    except sqlite3.OperationalError:
+        # The table is created by init_db. Gracefully skip recovery for an old
+        # database (or an integration test that replaces init_db).
+        return
 
 
 # Columns mirrored into the FTS index (in column order). `summary` is included

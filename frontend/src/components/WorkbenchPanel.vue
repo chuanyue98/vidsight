@@ -24,7 +24,10 @@ const video = computed(() => props.data?.video || null);
 const summary = computed(() => props.data?.summary || null);
 const transcript = computed(() => props.data?.transcript || null);
 const archive = computed(() => props.data?.archive || null);
-const procTime = computed(() => props.data?.procTime ?? "0.0");
+const procTime = computed(() => {
+  const raw = props.data?.procTime ?? summary.value?.elapsed_seconds;
+  return raw != null ? String(raw) : "0.0";
+});
 const docMode = computed(() => (video.value ? isDocument(video.value) : false));
 
 const ownerPic = computed(() => video.value?.owner_pic || "");
@@ -73,7 +76,7 @@ function seekTo(seconds) {
   }
 }
 
-store.registerSeekTo(seekTo);
+
 
 function parseTimestamp(ts) {
   if (!ts) return 0;
@@ -843,6 +846,7 @@ defineExpose({
             ref="readingPanelRef"
             :transcript="transcript"
             :active-tab="activeTab"
+            @seek="seekTo"
           />
         </div>
       </div>

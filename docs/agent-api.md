@@ -111,7 +111,7 @@ Retrieves the current state and progress messages of a queued or running job.
 - **Body Structure**:
   ```json
   {
-    "status": "queued" | "running" | "done" | "error",
+    "status": "queued" | "running" | "done" | "cancelled" | "error",
     "message": "Current progress description string",
     "record_id": "Optional string (only present when status is done)",
     "error": "Optional string (only present when status is error)"
@@ -122,6 +122,7 @@ Retrieves the current state and progress messages of a queued or running job.
   - `queued`: The job has been submitted and is waiting for an execution slot.
   - `running`: The job is active (downloading, transcribing, or summarizing).
   - `done`: The job completed successfully. Use the `record_id` to fetch the result.
+  - `cancelled`: The job was cancelled before a result was saved.
   - `error`: The job failed. Look at the `error` field for details.
 
 *Example - Job Running:*
@@ -152,11 +153,18 @@ Retrieves the current state and progress messages of a queued or running job.
 
 #### Error Statuses
 - `401 Unauthorized`: Token verification failed.
-- `404 Not Found`: Job ID does not exist, has expired, or the server was restarted. (Jobs in completed or error states are retained in memory for **1 hour** before being garbage-collected. Since jobs are kept in memory, server restarts will clear all active and finished job statuses).
+- `404 Not Found`: Job ID does not exist or has expired. Completed jobs are retained for **1 hour** before garbage collection. Jobs are persisted in SQLite; jobs interrupted by a restart are retained as `error` with a retryable interruption message.
 
 ---
 
-### 3. Retrieve Results (Existing Endpoints)
+### 3. Cancel Job
+`DELETE /api/agent/jobs/{job_id}`
+
+Requests cancellation of a queued or running job. Cancellation prevents later LLM, save, and archive stages from running; a currently executing ASR worker may take a short time to release because local model threads cannot be force-killed safely.
+
+---
+
+### 4. Retrieve Results (Existing Endpoints)
 
 Once a job's status is `done`, use the returned `record_id` (which matches the video/content unique identifier, e.g., `BV1xx411c7Xz`) to pull the results.
 
@@ -218,7 +226,7 @@ Autonomous agents often need to process lists of URLs concurrently. The Agent AP
    - Instead of immediately fetching the full raw transcript, agents should first call `GET /api/analyses/{record_id}` and inspect the metadata, `chapters`, and `overview`.
    - Based on this overview, the agent can decide whether it needs to fetch the full raw transcript (`/export/text`) or if the high-level summary is sufficient.
 2. **Handle Job Expiration and Restarts**:
-   - Because job states are stored in-memory, a server restart or container recreation will erase all active/history jobs.
-   - If polling returns a `404 Not Found`, the agent should simply re-submit the `POST /api/agent/analyze` request.
+   - A restart marks queued/running jobs as interrupted because request credentials are never persisted.
+   - Re-submit an interrupted job to retry it; if polling returns `404`, the retained status has expired.
 3. **Respect Throttling**:
    - Polling a job status should be done with a delay of at least **5 seconds** between requests. Faster polling offers no benefit and adds unnecessary load to the server.

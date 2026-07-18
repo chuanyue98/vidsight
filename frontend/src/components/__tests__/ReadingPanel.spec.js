@@ -65,23 +65,17 @@ describe("ReadingPanel transcript parsing", () => {
     expect(paragraphs[1].text()).toBe("第二段");
   });
 
-  it("calls store.seekTo when a time-anchor is clicked", async () => {
-    const store = useAppStore();
-    const seekTo = vi.fn();
-    store.registerSeekTo(seekTo);
+  it("emits seek when a time-anchor is clicked", async () => {
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     await wrapper.find(".vs-paragraph .time-anchor").trigger("click");
-    expect(seekTo).toHaveBeenCalledWith(0);
+    expect(wrapper.emitted("seek")[0]).toEqual([0]);
   });
 
-  it("calls store.seekTo when a line span is clicked", async () => {
-    const store = useAppStore();
-    const seekTo = vi.fn();
-    store.registerSeekTo(seekTo);
+  it("emits seek when a line span is clicked", async () => {
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     const secondLine = wrapper.findAll(".rline")[1];
     await secondLine.trigger("click");
-    expect(seekTo).toHaveBeenCalledWith(2);
+    expect(wrapper.emitted("seek")[0]).toEqual([2]);
   });
 });
 

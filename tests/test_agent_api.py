@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import time
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+import web.agent as agent_module
 from web.agent import JobManager, build_analysis_service, job_manager, router, verify_agent_token
 from web.app import app as real_app
 from web.app import project_path_from_env
@@ -94,9 +96,9 @@ def test_job_manager_cleanup():
     assert "job_running" in jm._jobs
 
 @pytest.mark.anyio
-async def test_job_manager_submit_and_run(clean_env):
+async def test_job_manager_submit_and_run(clean_env, tmp_path):
     req = AnalyzeRequest(url="https://example.com/video")
-    
+
     # Mock AnalysisService.analyze_url
     async def mock_analyze_url(config, bg_tasks):
         yield {"step": 0, "msg": "loading"}
@@ -106,7 +108,14 @@ async def test_job_manager_submit_and_run(clean_env):
     mock_service = MagicMock()
     mock_service.analyze_url = mock_analyze_url
 
-    with patch("web.agent.build_analysis_service", return_value=mock_service):
+    # _run_job's completion path persists elapsed time via web.app.DB_PATH
+    # (a separate concern from JobManager's own job-persistence db), so that
+    # table needs to exist even though this test never touches the app.
+    test_db = tmp_path / "test_library.db"
+    with patch("web.agent.build_analysis_service", return_value=mock_service), \
+         patch("web.app.DB_PATH", test_db):
+        from web.app import init_db
+        init_db()
         jm = JobManager()
         job_id = jm.submit_job(req)
         assert job_id is not None
@@ -121,6 +130,89 @@ async def test_job_manager_submit_and_run(clean_env):
         assert job["status"] == "done"
         assert job["record_id"] == "test_vid_id"
         assert job["completed_at"] is not None
+
+
+def test_analyze_local_file_endpoint_cleans_up_temp_file_when_submit_job_fails(clean_env, sync_client, tmp_path):
+    fake_temp = tmp_path / "upload.mp3"
+    fake_temp.write_bytes(b"fake-audio")
+    fake_digest = hashlib.sha256(b"fake-audio")
+
+    async def fake_stream_upload_to_tempfile(file, limit, suffix=""):
+        return fake_temp, fake_digest
+
+    with patch.object(agent_module, "stream_upload_to_tempfile", side_effect=fake_stream_upload_to_tempfile), \
+         patch.object(agent_module.job_manager, "submit_job", side_effect=RuntimeError("boom")):
+        with pytest.raises(RuntimeError, match="boom"):
+            sync_client.post(
+                "/api/agent/analyze/local",
+                files={"file": ("a.mp3", b"fake-audio", "audio/mpeg")},
+            )
+
+    assert not fake_temp.exists()
+
+
+@pytest.mark.anyio
+async def test_job_manager_persist_offloads_to_threadpool_without_losing_writes(clean_env, tmp_path):
+    from web.library import load_job
+
+    req = AnalyzeRequest(url="https://example.com/video")
+
+    async def mock_analyze_url(config, bg_tasks):
+        yield {"done": True, "payload": {"video": {"id": "test_vid_id"}}}
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = mock_analyze_url
+
+    # analysis_jobs and analyses share the same db file/schema (see
+    # web.library._init_jobs, called from init_db()), matching how the real
+    # app wires job_manager.configure_persistence(DB_PATH) at startup.
+    test_db = tmp_path / "library.db"
+    with patch("web.agent.build_analysis_service", return_value=mock_service), \
+         patch("web.app.DB_PATH", test_db):
+        from web.app import init_db
+        init_db()
+
+        jm = JobManager()
+        jm.configure_persistence(test_db)
+        job_id = jm.submit_job(req)
+
+        task = jm._active_tasks.get(job_id)
+        if task:
+            await task
+        # _persist is now a fire-and-forget background task (offloaded to a
+        # thread so the sync sqlite3 write doesn't block the event loop);
+        # give it a tick to actually land before checking the on-disk state.
+        for _ in range(50):
+            row = load_job(job_id, test_db)
+            if row is not None and row["status"] == "done":
+                break
+            await asyncio.sleep(0.02)
+
+    persisted = load_job(job_id, test_db)
+    assert persisted is not None
+    assert persisted["status"] == "done"
+    assert persisted["record_id"] == "test_vid_id"
+
+
+@pytest.mark.anyio
+async def test_job_manager_cancel_marks_running_job_cancelled(clean_env):
+    req = AnalyzeRequest(url="https://example.com/video")
+
+    async def slow_analyze_url(config, bg_tasks):
+        yield {"step": 0, "msg": "loading"}
+        await asyncio.sleep(60)
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = slow_analyze_url
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        jm = JobManager()
+        job_id = jm.submit_job(req)
+        await asyncio.sleep(0)
+        job = jm.cancel_job(job_id)
+        assert job is not None
+        assert job["status"] == "cancelled"
+        with pytest.raises(asyncio.CancelledError):
+            await jm._active_tasks[job_id]
 
 def test_api_endpoints_no_auth(clean_env, sync_client):
     # Mock submit_job and get_job
@@ -693,7 +785,7 @@ async def test_handle_task_result_exception():
 
 
 @pytest.mark.anyio
-async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch):
+async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch, tmp_path):
     from web.agent import JobManager
     from web.schemas import AnalyzeRequest
 
@@ -707,6 +799,14 @@ async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch
             return fake_analyze_url(config, background_tasks)
 
     monkeypatch.setattr("web.agent.build_analysis_service", lambda: FakeService())
+
+    # _run_job's completion path persists elapsed time via web.app.DB_PATH
+    # (a separate concern from JobManager's own job-persistence db), so that
+    # table needs to exist even though this test never touches the app.
+    test_db = tmp_path / "test_library.db"
+    monkeypatch.setattr("web.app.DB_PATH", test_db)
+    from web.app import init_db
+    init_db()
 
     manager = JobManager()
     job_id = manager.submit_job(AnalyzeRequest(url="https://example.com/x"))

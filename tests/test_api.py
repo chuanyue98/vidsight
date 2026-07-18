@@ -432,12 +432,41 @@ async def test_rewrite_summary_api(client):
         )
     assert resp.status_code == 200
     assert resp.json()["summary"] == new_mock_summary
+    assert resp.json()["preview"] is True
     assert mock_rewrite.called
 
-    # Check database was updated
+    # A preview must never alter the saved record before confirmation.
     get_resp = await client.get("/api/analyses/BVrewrite")
     assert get_resp.status_code == 200
+    assert get_resp.json()["summary"]["overview"] == "old summary"
+
+    commit_resp = await client.post(
+        "/api/analyses/BVrewrite/rewrite/commit",
+        json={"summary": new_mock_summary},
+    )
+    assert commit_resp.status_code == 200
+    get_resp = await client.get("/api/analyses/BVrewrite")
     assert get_resp.json()["summary"]["overview"] == "new summary"
+
+
+@pytest.mark.anyio
+async def test_rewrite_commit_rejects_summary_missing_overview(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVrewrite2", "Rewrite Test 2", json.dumps({"overview": "old summary"})))
+
+    for bad_summary in ({}, {"key_points": ["pt"]}, {"overview": "  "}, {"overview": 123}):
+        commit_resp = await client.post(
+            "/api/analyses/BVrewrite2/rewrite/commit",
+            json={"summary": bad_summary},
+        )
+        assert commit_resp.status_code == 400
+
+    # The malformed attempts must not have touched the saved record.
+    get_resp = await client.get("/api/analyses/BVrewrite2")
+    assert get_resp.json()["summary"]["overview"] == "old summary"
 
 
 @pytest.mark.anyio
@@ -534,4 +563,3 @@ async def test_list_models_api_upstream_error(client):
         )
     assert resp.status_code == 400
     assert "HTTP 401" in resp.json()["detail"]
-

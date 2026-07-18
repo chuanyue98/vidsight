@@ -289,6 +289,17 @@ export const rewriteSummary = (id, payload) => {
   );
 };
 
+export const commitRewriteSummary = (id, summary) =>
+  fetchJson(
+    `/api/analyses/${id}/rewrite/commit`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ summary }),
+    },
+    "保存改写失败",
+  );
+
 
 export const proofreadSubtitles = (id) => {
   const config = getAnalysisConfig();
@@ -338,6 +349,9 @@ export const submitLocalAnalysis = (formData, signal) =>
 
 export const getAgentJobStatus = (jobId, signal) =>
   fetchJson(`/api/agent/jobs/${jobId}`, { signal });
+
+export const cancelAgentJob = (jobId) =>
+  fetchJson(`/api/agent/jobs/${jobId}`, { method: "DELETE" }, "取消任务失败");
 
 export const reanalyzeAnalysis = (id) =>
   fetchJson(`/api/analyses/${id}/reanalyze`, {

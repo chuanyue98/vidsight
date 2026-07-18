@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -104,6 +104,12 @@ class RewriteRequest(BaseModel):
         return resolve_api_key(self.api_key)
 
 
+class RewriteCommitRequest(BaseModel):
+    """A user-approved rewrite preview ready to be saved to a record."""
+
+    summary: dict[str, Any]
+
+
 class ProofreadRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
@@ -134,4 +140,3 @@ class PlaylistItem(BaseModel):
     duration: int | None = None
     thumbnail: str | None = None
     platform: str | None = None
-

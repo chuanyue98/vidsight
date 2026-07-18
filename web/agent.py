@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
+from starlette.concurrency import run_in_threadpool
 
 from web.analysis import AnalysisService
 from web.schemas import (
@@ -25,11 +27,70 @@ from web.schemas import (
 
 logger = logging.getLogger(__name__)
 
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def max_upload_bytes() -> int:
+    try:
+        value = int(os.environ.get("VIDSIGHT_MAX_UPLOAD_BYTES", str(2 * 1024**3)))
+        return value if value > 0 else 2 * 1024**3
+    except ValueError:
+        return 2 * 1024**3
+
+
+class UploadTooLargeError(Exception):
+    def __init__(self, limit: int):
+        self.limit = limit
+        super().__init__(f"上传文件不能超过 {limit // 1024 // 1024} MB")
+
+
+async def stream_upload_to_tempfile(
+    file: UploadFile, limit: int, suffix: str = ""
+) -> tuple[Path, "hashlib._Hash"]:
+    """Stream an upload to a temp file in chunks, hashing it as it goes.
+
+    The temp path is assigned before the read loop starts, so a caller's
+    `finally` cleanup can always find and remove it. Raises
+    UploadTooLargeError (unlinking the partial file first) once the running
+    total exceeds `limit`.
+    """
+    digest = hashlib.sha256()
+    written = 0
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        temp_file_path = Path(tmp.name)
+        try:
+            while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
+                written += len(chunk)
+                if written > limit:
+                    raise UploadTooLargeError(limit)
+                digest.update(chunk)
+                tmp.write(chunk)
+        except Exception:
+            temp_file_path.unlink(missing_ok=True)
+            raise
+    return temp_file_path, digest
+
 router = APIRouter(prefix="/api/agent", tags=["Agent API"])
 
 def build_analysis_service() -> AnalysisService:
     from web.app import build_analysis_service as app_build_service
     return app_build_service()
+
+async def _delayed_unlink(path: Path, delay: float = 5.0) -> None:
+    await asyncio.sleep(delay)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Failed to clean up temp file after cancellation: %s", path)
+
+
+def _hash_file(path: Path) -> "hashlib._Hash":
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest
+
 
 def _handle_task_result(task: asyncio.Task[Any]) -> None:
     try:
@@ -58,7 +119,7 @@ class JobManager:
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._active_tasks: Dict[str, asyncio.Task[None]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
-        self._local_file_bytes: Dict[str, bytes] = {}
+        self._db_path: Path | None = None
         try:
             max_jobs = int(os.environ.get("VIDSIGHT_AGENT_MAX_JOBS", "2"))
             if max_jobs <= 0:
@@ -66,26 +127,82 @@ class JobManager:
         except ValueError:
             max_jobs = 2
         self._semaphore = asyncio.Semaphore(max_jobs)
+        self._last_progress_persist: Dict[str, float] = {}
+        self._progress_persist_interval = 2.0
+        self._last_clean_at = 0.0
+        self._clean_interval = 30.0
+
+    def configure_persistence(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def recover_after_restart(self) -> None:
+        if self._db_path is None:
+            return
+        from web.library import mark_incomplete_jobs_interrupted
+        mark_incomplete_jobs_interrupted(self._db_path, time.time())
+
+    def _spawn_background(self, coro) -> None:
+        t = asyncio.create_task(coro)
+        self._background_tasks.add(t)
+        t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
+
+    def _persist(self, job_id: str) -> None:
+        if self._db_path is None or job_id not in self._jobs:
+            return
+        from web.library import save_job
+        # Snapshot before handing off so the background write isn't racing
+        # this dict's ongoing in-place mutation, and run it in a thread so
+        # the sqlite3 write doesn't block the event loop.
+        job_snapshot = copy.deepcopy(self._jobs[job_id])
+        self._spawn_background(run_in_threadpool(save_job, job_snapshot, self._db_path))
+
+    def _persist_throttled(self, job_id: str) -> None:
+        # Intermediate progress ticks only need to be durable for
+        # resume-after-restart; the in-memory dict already serves live status
+        # polls. Throttling avoids a synchronous sqlite3 write on the event
+        # loop for every single ASR/LLM progress event.
+        now = time.time()
+        last = self._last_progress_persist.get(job_id, 0.0)
+        if now - last < self._progress_persist_interval:
+            return
+        self._last_progress_persist[job_id] = now
+        self._persist(job_id)
+
+    def _delete_expired_persisted_jobs(self, cutoff: float) -> None:
+        if self._db_path is None:
+            return
+        from web.library import delete_expired_jobs
+        self._spawn_background(run_in_threadpool(delete_expired_jobs, cutoff, self._db_path))
 
     def clean_old_jobs(self) -> None:
         now = time.time()
         to_delete = []
         for job_id, job in self._jobs.items():
-            if job["status"] in ("done", "error"):
+            if job["status"] in ("done", "error", "cancelled"):
                 completed_at = job.get("completed_at")
                 if completed_at and now - completed_at > 3600:
                     to_delete.append(job_id)
         for job_id in to_delete:
-            self.cleanup_local_file(job_id)
             del self._jobs[job_id]
+            self._last_progress_persist.pop(job_id, None)
+        # get_job() calls this on every status poll (~every 1.5s per active
+        # job); throttle the sqlite DELETE so frequent polling doesn't put a
+        # synchronous write on the event loop on every request.
+        if now - self._last_clean_at >= self._clean_interval:
+            self._last_clean_at = now
+            self._delete_expired_persisted_jobs(now - 3600)
 
-    def cleanup_local_file(self, job_id: str) -> None:
-        self._local_file_bytes.pop(job_id, None)
-
-    def submit_job(self, config: AnalyzeRequest, local_file_bytes: bytes | None = None) -> str:
+    def submit_job(
+        self,
+        config: AnalyzeRequest,
+        local_file_bytes: bytes | None = None,
+        local_file_path: Path | None = None,
+        digest: "hashlib._Hash | None" = None,
+    ) -> str:
         self.clean_old_jobs()
         job_id = str(uuid.uuid4())
         self._jobs[job_id] = {
+            "id": job_id,
             "status": "queued",
             "message": "已入队，等待调度...",
             "step": None,
@@ -95,40 +212,89 @@ class JobManager:
             "created_at": time.time(),
             "completed_at": None,
         }
-        if local_file_bytes is not None:
-            self._local_file_bytes[job_id] = local_file_bytes
-        task = asyncio.create_task(self._run_job(job_id, config, local_file_bytes))
+        self._persist(job_id)
+        task = asyncio.create_task(
+            self._run_job(job_id, config, local_file_bytes, local_file_path, digest)
+        )
         self._active_tasks[job_id] = task
         task.add_done_callback(lambda t: _handle_active_task_done(t, self._active_tasks, job_id))
         return job_id
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         self.clean_old_jobs()
-        return self._jobs.get(job_id)
+        job = self._jobs.get(job_id)
+        if job is not None:
+            return job
+        if self._db_path is None:
+            return None
+        from web.library import load_job
+        return load_job(job_id, self._db_path)
 
-    async def _run_job(self, job_id: str, config: AnalyzeRequest, local_file_bytes: bytes | None = None) -> None:
+    def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return self.get_job(job_id)
+        if job["status"] not in ("queued", "running"):
+            return job
+        job["status"] = "cancelled"
+        job["message"] = "任务已取消"
+        job["error"] = None
+        job["completed_at"] = time.time()
+        task = self._active_tasks.get(job_id)
+        if task is not None:
+            task.cancel()
+        self._persist(job_id)
+        return job
+
+    async def _persist_elapsed(self, job_id: str, record_id: str, payload: Dict[str, Any]) -> None:
+        from web.app import DB_PATH
+        from web.library import update_analysis_summary
+
+        elapsed_seconds = round(time.time() - self._jobs[job_id]["created_at"], 1)
+        summary = {**(payload.get("summary") or {}), "elapsed_seconds": elapsed_seconds}
+        await run_in_threadpool(update_analysis_summary, record_id, summary, DB_PATH)
+
+    async def _run_job(
+        self,
+        job_id: str,
+        config: AnalyzeRequest,
+        local_file_bytes: bytes | None = None,
+        local_file_path: Path | None = None,
+        digest: "hashlib._Hash | None" = None,
+    ) -> None:
         async with self._semaphore:
             if job_id not in self._jobs:
                 return
             self._jobs[job_id]["status"] = "running"
             self._jobs[job_id]["message"] = "分析任务已启动..."
+            self._persist(job_id)
 
             from starlette.background import BackgroundTasks
             bg_tasks = BackgroundTasks()
             service = build_analysis_service()
+            temp_file_path: Path | None = None
+            was_cancelled = False
 
             try:
-                if local_file_bytes is not None:
-                    with tempfile.NamedTemporaryFile(delete=False) as tmp:
-                        tmp.write(local_file_bytes)
-                        temp_file_path = Path(tmp.name)
+                if local_file_bytes is not None or local_file_path is not None:
+                    temp_file_path = local_file_path
+                    if temp_file_path is None:
+                        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                            tmp.write(local_file_bytes or b"")
+                            temp_file_path = Path(tmp.name)
+                    if digest is None:
+                        # Caller didn't hash the file while streaming it (e.g.
+                        # the local_file_bytes path); fall back to hashing it
+                        # here, off the event loop so a large file doesn't
+                        # stall other requests.
+                        digest = await run_in_threadpool(_hash_file, temp_file_path)
 
                     async def run_local_analysis() -> None:
                         async for event in service.analyze_local_file(
                             file_path=temp_file_path,
                             filename=config.url,
                             config=config,
-                            digest=hashlib.sha256(local_file_bytes),
+                            digest=digest,
                             background_tasks=bg_tasks,
                         ):
                             if job_id not in self._jobs:
@@ -139,20 +305,23 @@ class JobManager:
                                 self._jobs[job_id]["step"] = event["step"]
                             if "video" in event:
                                 self._jobs[job_id]["video"] = event["video"]
+                            terminal = False
                             if event.get("done") and "payload" in event:
                                 payload = event["payload"]
                                 record_id = payload["video"]["id"]
                                 self._jobs[job_id]["status"] = "done"
                                 self._jobs[job_id]["record_id"] = record_id
                                 self._jobs[job_id]["completed_at"] = time.time()
+                                await self._persist_elapsed(job_id, record_id, payload)
+                                terminal = True
                             elif "error" in event:
                                 self._jobs[job_id]["status"] = "error"
                                 self._jobs[job_id]["error"] = event["error"]
                                 self._jobs[job_id]["completed_at"] = time.time()
+                                terminal = True
+                            self._persist(job_id) if terminal else self._persist_throttled(job_id)
 
                     await asyncio.wait_for(run_local_analysis(), timeout=1800.0)
-                    if temp_file_path.exists():
-                        temp_file_path.unlink()
                 else:
                     async def run_analysis() -> None:
                         async for event in service.analyze_url(config, bg_tasks):
@@ -165,22 +334,28 @@ class JobManager:
                             if "video" in event:
                                 self._jobs[job_id]["video"] = event["video"]
 
+                            terminal = False
                             if event.get("done") and "payload" in event:
                                 payload = event["payload"]
                                 record_id = payload["video"]["id"]
                                 self._jobs[job_id]["status"] = "done"
                                 self._jobs[job_id]["record_id"] = record_id
                                 self._jobs[job_id]["completed_at"] = time.time()
+                                await self._persist_elapsed(job_id, record_id, payload)
+                                terminal = True
                             elif "error" in event:
                                 self._jobs[job_id]["status"] = "error"
                                 self._jobs[job_id]["error"] = event["error"]
                                 self._jobs[job_id]["completed_at"] = time.time()
+                                terminal = True
+                            self._persist(job_id) if terminal else self._persist_throttled(job_id)
 
                     await asyncio.wait_for(run_analysis(), timeout=1800.0)
 
                 if job_id in self._jobs and self._jobs[job_id]["status"] == "running":
                     self._jobs[job_id]["status"] = "done"
                     self._jobs[job_id]["completed_at"] = time.time()
+                    self._persist(job_id)
 
             except asyncio.TimeoutError:
                 logger.error("Job %s timed out after 30 minutes", job_id)
@@ -188,18 +363,37 @@ class JobManager:
                     self._jobs[job_id]["status"] = "error"
                     self._jobs[job_id]["error"] = "任务执行超时 (最大限制 30 分钟)"
                     self._jobs[job_id]["completed_at"] = time.time()
+                    self._persist(job_id)
+            except asyncio.CancelledError:
+                # cancel_job has already persisted the terminal state. Let the
+                # task finish quietly; ASR worker threads cannot be forcibly
+                # interrupted, but no later LLM/save/archive work is started.
+                was_cancelled = True
+                raise
             except Exception as e:
                 logger.exception("Error executing background job %s", job_id)
                 if job_id in self._jobs:
                     self._jobs[job_id]["status"] = "error"
                     self._jobs[job_id]["error"] = f"系统错误: {e}"
                     self._jobs[job_id]["completed_at"] = time.time()
+                    self._persist(job_id)
             finally:
                 for task in bg_tasks.tasks:
                     t = asyncio.create_task(task())
                     self._background_tasks.add(t)
                     t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
-                self.cleanup_local_file(job_id)
+                if temp_file_path is not None and temp_file_path.exists():
+                    if was_cancelled:
+                        # The ASR worker thread behind analyze_local_file
+                        # can't be forcibly interrupted and may still be
+                        # reading temp_file_path right after cancellation;
+                        # give it a grace period instead of deleting the
+                        # file out from under it.
+                        t = asyncio.create_task(_delayed_unlink(temp_file_path))
+                        self._background_tasks.add(t)
+                        t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
+                    else:
+                        temp_file_path.unlink(missing_ok=True)
 
 job_manager = JobManager()
 
@@ -261,10 +455,22 @@ async def analyze_local_file_endpoint(
     sync_on_complete: bool = Form(False),
     _ = Depends(verify_agent_token),
 ):
-    file_bytes = await file.read()
-    await file.close()
-
     filename = file.filename or "local_file"
+    limit = max_upload_bytes()
+    declared_size = file.size
+    if declared_size is not None and declared_size > limit:
+        await file.close()
+        raise HTTPException(status_code=413, detail=f"上传文件不能超过 {limit // 1024 // 1024} MB")
+
+    try:
+        temp_file_path, digest = await stream_upload_to_tempfile(
+            file, limit, suffix=Path(filename).suffix
+        )
+    except UploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
+    finally:
+        await file.close()
+
     config = AnalyzeRequest(
         url=filename,
         use_llm=use_llm,
@@ -287,7 +493,11 @@ async def analyze_local_file_endpoint(
         sync_on_complete=sync_on_complete,
     )
 
-    job_id = job_manager.submit_job(config, local_file_bytes=file_bytes)
+    try:
+        job_id = job_manager.submit_job(config, local_file_path=temp_file_path, digest=digest)
+    except Exception:
+        temp_file_path.unlink(missing_ok=True)
+        raise
     return {"job_id": job_id}
 
 @router.get(
@@ -323,3 +533,15 @@ async def get_job_status_endpoint(
     elif job["status"] == "error":
         res["error"] = job["error"]
     return res
+
+
+@router.delete(
+    "/jobs/{job_id}",
+    status_code=202,
+    summary="取消分析任务",
+)
+async def cancel_job_endpoint(job_id: str, _ = Depends(verify_agent_token)):
+    job = job_manager.cancel_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="未找到该任务")
+    return {"status": job["status"], "message": job["message"]}

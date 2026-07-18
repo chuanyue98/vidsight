@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import logging
@@ -8,7 +7,6 @@ import logging
 logger = logging.getLogger(__name__)
 import os
 import re
-import tempfile
 import urllib.parse
 import zipfile
 from contextlib import asynccontextmanager
@@ -52,7 +50,7 @@ from platforms import resolve_content
 from platforms.base import ContentInfo
 from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
-from web.agent import job_manager
+from web.agent import UploadTooLargeError, job_manager, max_upload_bytes, stream_upload_to_tempfile
 from web.agent import router as agent_router
 from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.library import (
@@ -114,6 +112,7 @@ from web.schemas import (
     DeleteRequest,
     ModelListRequest,
     ProofreadRequest,
+    RewriteCommitRequest,
     RewriteRequest,
     SyncRequest,
 )
@@ -140,6 +139,8 @@ _HTTPX_CLIENT: httpx.AsyncClient | None = None
 async def lifespan(_: FastAPI):
     await run_in_threadpool(init_db)
     await run_in_threadpool(prepare_archive_dir)
+    job_manager.configure_persistence(DB_PATH)
+    await run_in_threadpool(job_manager.recover_after_restart)
     global _HTTPX_CLIENT
     _HTTPX_CLIENT = httpx.AsyncClient(follow_redirects=True, timeout=30.0)
     try:
@@ -356,15 +357,30 @@ async def rewrite_record_summary(id: str, request: RewriteRequest):
             request.custom_prompt,
             request
         )
-        await run_in_threadpool(
-            repo_update_analysis_summary,
-            id,
-            {**new_summary, "mode": "llm"},
-            DB_PATH,
-        )
-        return {"status": "ok", "summary": new_summary}
+        # Generating a rewrite is non-destructive. It is only persisted after
+        # the user explicitly confirms the preview.
+        return {"status": "ok", "summary": new_summary, "preview": True}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/api/analyses/{id}/rewrite/commit")
+async def commit_rewrite_record_summary(id: str, request: RewriteCommitRequest):
+    try:
+        await run_in_threadpool(load_analysis_detail, id)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+
+    if not request.summary or not isinstance(request.summary.get("overview"), str) or not request.summary["overview"].strip():
+        raise HTTPException(status_code=400, detail="改写结果缺少 overview 字段，无法保存")
+
+    await run_in_threadpool(
+        repo_update_analysis_summary,
+        id,
+        {**request.summary, "mode": "llm"},
+        DB_PATH,
+    )
+    return {"status": "ok"}
 
 
 @app.post("/api/analyses/{id}/proofread")
@@ -468,7 +484,15 @@ async def analyze_local(
     feishu_folder_token: str = Form(""),
     sync_on_complete: bool = Form(False),
 ):
+    upload_limit = max_upload_bytes()
+    declared_size = request.headers.get("content-length")
+    if declared_size and declared_size.isdigit() and int(declared_size) > upload_limit:
+        raise HTTPException(
+            status_code=413,
+            detail=f"上传文件不能超过 {upload_limit // 1024 // 1024} MB",
+        )
     filename = file.filename or "local_file"
+    upload_suffix = Path(filename).suffix
     # 为上传文件创建临时分析配置
     config = AnalyzeRequest(
         url=filename,
@@ -496,14 +520,14 @@ async def analyze_local(
         temp_file_path = None
         try:
             yield sse_message({"step": 0, "msg": f"正在上传文件: {filename}"})
-            
-            # 使用流式分块写入，防止大文件占用过多内存
-            digest = hashlib.sha256()
-            with tempfile.NamedTemporaryFile(delete=False, suffix=Path(filename).suffix) as tmp:
-                while chunk := await file.read(1024 * 1024): # 1MB chunks
-                    digest.update(chunk)
-                    tmp.write(chunk)
-                temp_file_path = Path(tmp.name)
+
+            # 流式分块写入并顺带计算摘要，防止大文件占用过多内存或被读取两次
+            try:
+                temp_file_path, digest = await stream_upload_to_tempfile(
+                    file, upload_limit, suffix=upload_suffix
+                )
+            except UploadTooLargeError as e:
+                raise VideoSummaryError(str(e)) from e
 
             service = build_analysis_service()
             async for event in service.analyze_local_file(

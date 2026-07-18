@@ -62,23 +62,3 @@ router.beforeEach((to) => {
     }
   }
 });
-
-// Sync router transitions to App.vue's screen state
-router.afterEach((to) => {
-  const store = useAppStore();
-  if (!store.activeScreen || !store.viewDetail) return;
-  if (to.name === 'workbench') {
-    const id = to.params.id;
-    if (id) {
-      if (store.currentVideoId === null || String(store.currentVideoId) !== String(id)) {
-        store.viewDetail(id).catch((err) => {
-          console.error('Failed to load workbench video detail:', err);
-        });
-      } else {
-        store.showScreen('workbench');
-      }
-    }
-  } else if (to.name) {
-    store.showScreen(to.name);
-  }
-});

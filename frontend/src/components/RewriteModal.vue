@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from "vue";
-import { rewriteSummary } from "../lib/api.js";
+import { commitRewriteSummary, rewriteSummary } from "../lib/api.js";
 import { notify } from "../lib/ui.js";
 
 const props = defineProps({
@@ -13,6 +13,7 @@ const style = ref("professional");
 const customPrompt = ref("");
 const submitting = ref(false);
 const previewContent = ref(null);
+const previewSummary = ref(null);
 const showPreview = ref(false);
 const overlayRef = ref(null);
 
@@ -28,15 +29,26 @@ function onEscape(e) {
   if (e.key === "Escape") emit("close");
 }
 
-function onApprove() {
-  showPreview.value = false;
-  notify("改写成功", "success");
-  emit("success");
+async function onApprove() {
+  if (!props.videoId || !previewSummary.value) return;
+  submitting.value = true;
+  try {
+    await commitRewriteSummary(props.videoId, previewSummary.value);
+    showPreview.value = false;
+    previewSummary.value = null;
+    notify("改写成功", "success");
+    emit("success");
+  } catch (err) {
+    notify(`保存改写失败: ${err.message}`, "error");
+  } finally {
+    submitting.value = false;
+  }
 }
 
 function onCancel() {
   showPreview.value = false;
   previewContent.value = null;
+  previewSummary.value = null;
 }
 
 async function onSubmit() {
@@ -45,7 +57,10 @@ async function onSubmit() {
   try {
     const res = await rewriteSummary(props.videoId, { style: style.value, custom_prompt: customPrompt.value });
     if (res.status === "ok") {
-      previewContent.value = res.summary;
+      previewSummary.value = res.summary;
+      previewContent.value = typeof res.summary === "string"
+        ? res.summary
+        : (res.summary?.overview || JSON.stringify(res.summary, null, 2));
       showPreview.value = true;
     } else {
       notify("改写失败", "error");
@@ -169,6 +184,7 @@ async function onSubmit() {
             id="btn-rewrite-approve"
             class="vs-btn primary"
             style="flex: 1; justify-content: center;"
+            :disabled="submitting"
             @click="onApprove"
           >
             确认保存

@@ -28,6 +28,7 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     syncAnalysis: vi.fn(),
     getAnalysisConfig: vi.fn(() => ({})),
     rewriteSummary: vi.fn(),
+    commitRewriteSummary: vi.fn(),
     askQuestion: vi.fn(),
     getProviders: vi.fn(() => []),
     getActiveProvider: vi.fn(() => null),

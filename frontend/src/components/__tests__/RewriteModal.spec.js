@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import RewriteModal from "../RewriteModal.vue";
 
-vi.mock("../../lib/api.js", () => ({ rewriteSummary: vi.fn() }));
+vi.mock("../../lib/api.js", () => ({ rewriteSummary: vi.fn(), commitRewriteSummary: vi.fn() }));
 vi.mock("../../lib/ui.js", () => ({ notify: vi.fn() }));
-import { rewriteSummary } from "../../lib/api.js";
+import { commitRewriteSummary, rewriteSummary } from "../../lib/api.js";
 import { notify } from "../../lib/ui.js";
 
 describe("RewriteModal", () => {
@@ -35,6 +35,8 @@ describe("RewriteModal", () => {
     expect(wrapper.emitted("success")).toBeUndefined();
 
     await wrapper.get("#btn-rewrite-approve").trigger("click");
+    await flushPromises();
+    expect(commitRewriteSummary).toHaveBeenCalledWith("v1", "改写的总结");
     expect(notify).toHaveBeenCalledWith("改写成功", "success");
     expect(wrapper.emitted("success")).toHaveLength(1);
   });
