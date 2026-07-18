@@ -450,6 +450,26 @@ async def test_rewrite_summary_api(client):
 
 
 @pytest.mark.anyio
+async def test_rewrite_commit_rejects_summary_missing_overview(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO analyses (id, title, summary)
+            VALUES (?, ?, ?)
+        """, ("BVrewrite2", "Rewrite Test 2", json.dumps({"overview": "old summary"})))
+
+    for bad_summary in ({}, {"key_points": ["pt"]}, {"overview": "  "}, {"overview": 123}):
+        commit_resp = await client.post(
+            "/api/analyses/BVrewrite2/rewrite/commit",
+            json={"summary": bad_summary},
+        )
+        assert commit_resp.status_code == 400
+
+    # The malformed attempts must not have touched the saved record.
+    get_resp = await client.get("/api/analyses/BVrewrite2")
+    assert get_resp.json()["summary"]["overview"] == "old summary"
+
+
+@pytest.mark.anyio
 async def test_proofread_subtitles_api(client):
     original_lines = [{"start": 0.0, "end": 2.0, "text": "hello raw ASR text"}]
     with sqlite3.connect(web.app.DB_PATH) as conn:

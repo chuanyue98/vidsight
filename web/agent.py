@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 import os
@@ -140,11 +141,20 @@ class JobManager:
         from web.library import mark_incomplete_jobs_interrupted
         mark_incomplete_jobs_interrupted(self._db_path, time.time())
 
+    def _spawn_background(self, coro) -> None:
+        t = asyncio.create_task(coro)
+        self._background_tasks.add(t)
+        t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
+
     def _persist(self, job_id: str) -> None:
         if self._db_path is None or job_id not in self._jobs:
             return
         from web.library import save_job
-        save_job(self._jobs[job_id], self._db_path)
+        # Snapshot before handing off so the background write isn't racing
+        # this dict's ongoing in-place mutation, and run it in a thread so
+        # the sqlite3 write doesn't block the event loop.
+        job_snapshot = copy.deepcopy(self._jobs[job_id])
+        self._spawn_background(run_in_threadpool(save_job, job_snapshot, self._db_path))
 
     def _persist_throttled(self, job_id: str) -> None:
         # Intermediate progress ticks only need to be durable for
@@ -162,7 +172,7 @@ class JobManager:
         if self._db_path is None:
             return
         from web.library import delete_expired_jobs
-        delete_expired_jobs(cutoff, self._db_path)
+        self._spawn_background(run_in_threadpool(delete_expired_jobs, cutoff, self._db_path))
 
     def clean_old_jobs(self) -> None:
         now = time.time()
@@ -483,7 +493,11 @@ async def analyze_local_file_endpoint(
         sync_on_complete=sync_on_complete,
     )
 
-    job_id = job_manager.submit_job(config, local_file_path=temp_file_path, digest=digest)
+    try:
+        job_id = job_manager.submit_job(config, local_file_path=temp_file_path, digest=digest)
+    except Exception:
+        temp_file_path.unlink(missing_ok=True)
+        raise
     return {"job_id": job_id}
 
 @router.get(

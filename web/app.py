@@ -371,8 +371,8 @@ async def commit_rewrite_record_summary(id: str, request: RewriteCommitRequest):
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 
-    if not request.summary:
-        raise HTTPException(status_code=400, detail="没有可保存的改写结果")
+    if not request.summary or not isinstance(request.summary.get("overview"), str) or not request.summary["overview"].strip():
+        raise HTTPException(status_code=400, detail="改写结果缺少 overview 字段，无法保存")
 
     await run_in_threadpool(
         repo_update_analysis_summary,
