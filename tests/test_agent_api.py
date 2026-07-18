@@ -94,9 +94,9 @@ def test_job_manager_cleanup():
     assert "job_running" in jm._jobs
 
 @pytest.mark.anyio
-async def test_job_manager_submit_and_run(clean_env):
+async def test_job_manager_submit_and_run(clean_env, tmp_path):
     req = AnalyzeRequest(url="https://example.com/video")
-    
+
     # Mock AnalysisService.analyze_url
     async def mock_analyze_url(config, bg_tasks):
         yield {"step": 0, "msg": "loading"}
@@ -106,7 +106,14 @@ async def test_job_manager_submit_and_run(clean_env):
     mock_service = MagicMock()
     mock_service.analyze_url = mock_analyze_url
 
-    with patch("web.agent.build_analysis_service", return_value=mock_service):
+    # _run_job's completion path persists elapsed time via web.app.DB_PATH
+    # (a separate concern from JobManager's own job-persistence db), so that
+    # table needs to exist even though this test never touches the app.
+    test_db = tmp_path / "test_library.db"
+    with patch("web.agent.build_analysis_service", return_value=mock_service), \
+         patch("web.app.DB_PATH", test_db):
+        from web.app import init_db
+        init_db()
         jm = JobManager()
         job_id = jm.submit_job(req)
         assert job_id is not None
@@ -714,7 +721,7 @@ async def test_handle_task_result_exception():
 
 
 @pytest.mark.anyio
-async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch):
+async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch, tmp_path):
     from web.agent import JobManager
     from web.schemas import AnalyzeRequest
 
@@ -728,6 +735,14 @@ async def test_job_status_reports_step_and_video_snapshot(clean_env, monkeypatch
             return fake_analyze_url(config, background_tasks)
 
     monkeypatch.setattr("web.agent.build_analysis_service", lambda: FakeService())
+
+    # _run_job's completion path persists elapsed time via web.app.DB_PATH
+    # (a separate concern from JobManager's own job-persistence db), so that
+    # table needs to exist even though this test never touches the app.
+    test_db = tmp_path / "test_library.db"
+    monkeypatch.setattr("web.app.DB_PATH", test_db)
+    from web.app import init_db
+    init_db()
 
     manager = JobManager()
     job_id = manager.submit_job(AnalyzeRequest(url="https://example.com/x"))
