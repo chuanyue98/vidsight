@@ -1,12 +1,13 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
-import { createAnalyzePayload, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis, getAnalysisConfig } from "../lib/api.js";
+import { cancelAgentJob, createAnalyzePayload, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis, getAnalysisConfig } from "../lib/api.js";
 import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
 import { formatDuration } from "../lib/content.js";
 import { abortableSleep, createRunTracker } from "../lib/stream.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
+const emit = defineEmits(["start", "complete", "exit"]);
 
 const STEPS = [
   { label: "拉取视频信息", detail: "正在识别平台并读取标题、作者和封面。" },
@@ -50,6 +51,7 @@ onUnmounted(() => {
 let lastAction = null;
 let finalData = null;
 let finalDuration = "0.0";
+let activeJobId = null;
 
 const ACTIVE_JOB_KEY = "vidsight_active_job";
 
@@ -100,7 +102,7 @@ function addLog(cls, text) {
 }
 
 function resetUi() {
-  store.onProcessingStart();
+  emit("start");
   phase.value = "running";
   logLines.value = [];
   statusTitle.value = "解析中";
@@ -154,7 +156,7 @@ async function runJobPipeline(url, resumeJobId = null) {
       await getAgentJobStatus(resumeJobId);
     } catch {
       clearActiveJob();
-      return;
+      return true;
     }
   }
 
@@ -172,9 +174,16 @@ async function runJobPipeline(url, resumeJobId = null) {
     if (!jobId) {
       addLog("ar", "→ submitting analysis job...");
       const submitted = await submitAgentAnalysis(createAnalyzePayload(url));
-      if (!tracker.isActive(req.runId)) return;
+      if (req.signal.aborted || !tracker.isActive(req.runId)) {
+        // Cancelled (or superseded by a newer run) while the job was being
+        // created server-side: nothing will poll it now, so tell the server
+        // to stop it instead of leaving it running orphaned.
+        cancelAgentJob(submitted.job_id).catch(() => {});
+        return false;
+      }
       jobId = submitted.job_id;
     }
+    activeJobId = jobId;
     persistActiveJob(jobId, url);
 
     let consecutiveFailures = 0;
@@ -185,7 +194,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         err.name = "AbortError";
         throw err;
       }
-      if (!tracker.isActive(req.runId)) return;
+      if (!tracker.isActive(req.runId)) return false;
 
       let status;
       try {
@@ -193,7 +202,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         consecutiveFailures = 0;
       } catch (err) {
         if (err.name === "AbortError") throw err;
-        if (!tracker.isActive(req.runId)) return;
+        if (!tracker.isActive(req.runId)) return false;
         consecutiveFailures++;
         if (consecutiveFailures >= 3) throw err;
         addLog("err", `→ 网络错误 (${consecutiveFailures}/3): ${err.message}，正在重试...`);
@@ -201,7 +210,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         continue;
       }
 
-      if (!tracker.isActive(req.runId)) return;
+      if (!tracker.isActive(req.runId)) return false;
 
       if (typeof status.step === "number" && status.step !== lastSeenStep) {
         lastSeenStep = status.step;
@@ -228,8 +237,9 @@ async function runJobPipeline(url, resumeJobId = null) {
 
       if (status.status === "done") {
         const detail = await getAnalysisDetail(status.record_id);
-        if (!tracker.isActive(req.runId)) return;
+        if (!tracker.isActive(req.runId)) return false;
         clearActiveJob();
+        activeJobId = null;
         finalDuration = String(status.elapsed_seconds ?? ((Date.now() - startTime) / 1000).toFixed(1));
         finalData = detail;
         clearInterval(intervalHandle);
@@ -239,25 +249,34 @@ async function runJobPipeline(url, resumeJobId = null) {
         progressWidth.value = "100%";
         percentText.value = "100%";
         finish("done", "解析完成，可以查看结果。");
-        return;
+        return true;
       }
       if (status.status === "error") {
         clearActiveJob();
+        activeJobId = null;
         throw new Error(status.error || "解析失败");
+      }
+      if (status.status === "cancelled") {
+        clearActiveJob();
+        activeJobId = null;
+        finish("cancelled", "任务已在服务端取消。");
+        return false;
       }
 
       await abortableSleep(req.signal, 1500);
     }
   } catch (e) {
-    if (!tracker.isActive(req.runId)) return;
+    if (!tracker.isActive(req.runId)) return false;
     const aborted = e.name === "AbortError";
     if (!aborted) clearActiveJob();
+    activeJobId = null;
     addLog("err", `Error: ${e.message}`);
     notify(aborted ? "已取消解析" : "解析失败: " + e.message, aborted ? "warning" : "error");
     finish(
       aborted ? "cancelled" : "error",
       aborted ? "解析已取消，可返回首页或重试。" : "解析失败，日志已保留，可复制排查或重试。",
     );
+    return !aborted;
   }
 }
 
@@ -270,8 +289,8 @@ async function runBatchParse() {
   while (parseQueue.value.length > 0) {
     const url = parseQueue.value.shift();
     currentQueueItem.value = url;
-    await runJobPipeline(url);
-    if (!tracker.isActive(tracker.currentRunId)) break;
+    const cont = await runJobPipeline(url);
+    if (cont === false) break;
   }
   currentQueueItem.value = null;
   batchRunning.value = false;
@@ -324,8 +343,15 @@ async function handleFileUpload(file) {
 
   try {
     const submitted = await submitLocalAnalysis(formData, req.signal);
-    if (!tracker.isActive(req.runId)) return;
+    if (req.signal.aborted || !tracker.isActive(req.runId)) {
+      // Cancelled (or superseded by a newer run) while the job was being
+      // created server-side: nothing will poll it now, so tell the server
+      // to stop it instead of leaving it running orphaned.
+      cancelAgentJob(submitted.job_id).catch(() => {});
+      return;
+    }
     persistActiveJob(submitted.job_id, file.name);
+    activeJobId = submitted.job_id;
 
     let consecutiveFailures = 0;
 
@@ -380,6 +406,7 @@ async function handleFileUpload(file) {
         const detail = await getAnalysisDetail(status.record_id);
         if (!tracker.isActive(req.runId)) return;
         clearActiveJob();
+        activeJobId = null;
         finalDuration = String(status.elapsed_seconds ?? ((Date.now() - startTime) / 1000).toFixed(1));
         finalData = detail;
         clearInterval(intervalHandle);
@@ -393,7 +420,14 @@ async function handleFileUpload(file) {
       }
       if (status.status === "error") {
         clearActiveJob();
+        activeJobId = null;
         throw new Error(status.error || "上传解析失败");
+      }
+      if (status.status === "cancelled") {
+        clearActiveJob();
+        activeJobId = null;
+        finish("cancelled", "任务已在服务端取消。");
+        return;
       }
 
       await abortableSleep(req.signal, 1500);
@@ -402,6 +436,7 @@ async function handleFileUpload(file) {
     if (!tracker.isActive(req.runId)) return;
     const aborted = e.name === "AbortError";
     if (!aborted) clearActiveJob();
+    activeJobId = null;
     addLog("err", `Error: ${e.message}`);
     notify(aborted ? "已取消上传" : "上传解析失败: " + e.message, aborted ? "warning" : "error");
     finish(
@@ -423,18 +458,30 @@ async function onCancelClick() {
   }
   if (tracker.hasActive() || phase.value === "running") {
     addLog("ar", "→ cancelling analysis...");
+    const jobId = activeJobId || readActiveJob()?.jobId;
+    if (jobId) {
+      try {
+        await cancelAgentJob(jobId);
+      } catch (err) {
+        // Still tear down local state even if the server call failed (e.g.
+        // the job already expired/was GC'd) — otherwise the UI is stuck
+        // showing "running" for a job nothing will ever poll again.
+        notify(`服务端取消可能未完全生效: ${err.message}`, "warning");
+      }
+    }
     clearActiveJob();
+    activeJobId = null;
     tracker.cancel();
   } else {
-    store.onProcessingExit();
+    emit("exit");
   }
 }
 
 function onActionBtnClick() {
   if (phase.value === "done") {
-    store.onProcessingComplete(finalData, finalDuration);
+    emit("complete", finalData, finalDuration);
   } else if (["cancelled", "error"].includes(phase.value)) {
-    store.onProcessingExit();
+    emit("exit");
   }
 }
 

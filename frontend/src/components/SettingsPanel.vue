@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref, watch, onMounted, onBeforeUnmount } from "vue";
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { useAppStore } from "../stores/app.js";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
@@ -85,15 +85,30 @@ const availableModels = ref([]);
 const fetchingModels = ref(false);
 const providers = ref([]);
 const activeProviderId = ref("");
+const modelOptions = computed(() => {
+  if (!availableModels.value.length) return [];
+  const opts = [...availableModels.value];
+  if (form.model && !opts.includes(form.model)) opts.unshift(form.model);
+  return opts;
+});
+const manualModelEntry = ref(false);
 
-async function onFetchModels() {
+function onModelSelectChange() {
+  if (form.model === "__custom__") {
+    form.model = "";
+    manualModelEntry.value = true;
+  }
+}
+
+async function onFetchModels(silent = false) {
+  if (silent && (!form.api_base || !form.api_key)) return;
   fetchingModels.value = true;
   try {
     const res = await listAvailableModels(form.api_base, form.api_key);
     availableModels.value = res.models;
-    notify(`已获取 ${res.models.length} 个可用模型`, "success");
+    if (!silent) notify(`已获取 ${res.models.length} 个可用模型`, "success");
   } catch (err) {
-    notify(err.message, "error");
+    if (!silent) notify(err.message, "error");
   } finally {
     fetchingModels.value = false;
   }
@@ -121,6 +136,9 @@ function loadProviders() {
     form.model = active.model || "";
     form.temperature = String(active.temperature ?? "");
   }
+  availableModels.value = [];
+  manualModelEntry.value = false;
+  onFetchModels(true);
 }
 
 function onSwitchProvider() {
@@ -131,6 +149,9 @@ function onSwitchProvider() {
     form.api_key = provider.api_key || "";
     form.model = provider.model || "";
     form.temperature = String(provider.temperature ?? "");
+    availableModels.value = [];
+    manualModelEntry.value = false;
+    onFetchModels(true);
   }
 }
 
@@ -370,7 +391,7 @@ onBeforeUnmount(() => observer?.disconnect());
           class="vs-btn sm"
           :disabled="fetchingModels"
           style="align-self: flex-start;"
-          @click="onFetchModels"
+          @click="onFetchModels(false)"
         >
           <span
             v-if="fetchingModels"
@@ -385,22 +406,44 @@ onBeforeUnmount(() => observer?.disconnect());
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
             >模型名称</label>
-            <input
+            <select
+              v-if="modelOptions.length && !manualModelEntry"
               id="model"
               v-model="form.model"
-              type="text"
               class="vs-url"
-              style="width: 100%; padding: 8px 12px;"
-              placeholder="deepseek-chat"
-              list="model-suggestions"
+              style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
+              @change="onModelSelectChange"
             >
-            <datalist id="model-suggestions">
               <option
-                v-for="m in availableModels"
+                v-for="m in modelOptions"
                 :key="m"
                 :value="m"
-              />
-            </datalist>
+              >
+                {{ m }}
+              </option>
+              <option value="__custom__">
+                自定义...
+              </option>
+            </select>
+            <template v-else>
+              <input
+                id="model"
+                v-model="form.model"
+                type="text"
+                class="vs-url"
+                style="width: 100%; padding: 8px 12px;"
+                placeholder="点击「获取模型列表」自动获取，或手动输入模型名称"
+              >
+              <button
+                v-if="modelOptions.length"
+                type="button"
+                class="vs-btn ghost sm"
+                style="margin-top: 4px; padding: 2px 0; font-size: 12px;"
+                @click="manualModelEntry = false"
+              >
+                返回从列表选择
+              </button>
+            </template>
           </div>
           <div>
             <label

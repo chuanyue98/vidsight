@@ -90,54 +90,42 @@ describe("LibraryPanel", () => {
 
   it("deleteOne calls deleteAnalyses with the given id and refreshes", async () => {
     const wrapper = await mountWithItems([item("a")]);
-    const store = useAppStore();
-    const libChanged = vi.fn();
-    store.registerOnLibraryChanged(libChanged);
 
     const card = wrapper.findComponent(LibraryCard);
     card.vm.$emit("delete");
     await flushPromises();
     expect(confirmDialog).toHaveBeenCalled();
     expect(deleteAnalyses).toHaveBeenCalledWith(["a"]);
-    expect(libChanged).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("changed")).toHaveLength(1);
   });
 
   it("clearAll calls clearAllAnalyses and refreshes", async () => {
     const wrapper = await mountWithItems([item("a")]);
-    const store = useAppStore();
-    const libChanged = vi.fn();
-    store.registerOnLibraryChanged(libChanged);
 
     listAnalyses.mockClear();
     await wrapper.find(".vs-btn.danger.ghost").trigger("click");
     await flushPromises();
     expect(clearAllAnalyses).toHaveBeenCalledTimes(1);
-    expect(libChanged).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("changed")).toHaveLength(1);
   });
 
-  it("card click outside batch mode calls store.viewDetail", async () => {
+  it("card click outside batch mode emits open", async () => {
     // Must register after mountWithItems: mounting creates and activates a
     // fresh pinia, so a store obtained beforehand is stale/inactive.
     const wrapper = await mountWithItems([item("a")]);
-    const store = useAppStore();
-    const viewDetail = vi.fn();
-    store.registerViewDetail(viewDetail);
     await wrapper.find(".lib-card").trigger("click");
-    expect(viewDetail).toHaveBeenCalledWith("a");
+    expect(wrapper.emitted("open")[0]).toEqual(["a"]);
   });
 
   it("card click in batch mode does not open detail", async () => {
     const wrapper = await mountWithItems([item("a")]);
-    const store = useAppStore();
-    const viewDetail = vi.fn();
-    store.registerViewDetail(viewDetail);
 
     // The batch-mode toggle only gains the "primary" class once active, so it
     // must be targeted by its initial "批量管理" label, not by that class.
     const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
     await batchToggle.trigger("click");
     await wrapper.find(".lib-card").trigger("click");
-    expect(viewDetail).not.toHaveBeenCalled();
+    expect(wrapper.emitted("open")).toBeUndefined();
   });
 
   it("debounces query input and fetches with q param", async () => {
@@ -223,9 +211,6 @@ describe("LibraryPanel", () => {
 
   it("deleteSelected calls onLibraryChanged to trigger sidebar refresh", async () => {
     const wrapper = await mountWithItems([item("a")]);
-    const store = useAppStore();
-    const libChanged = vi.fn();
-    store.registerOnLibraryChanged(libChanged);
 
     const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
     await batchToggle.trigger("click");
@@ -234,7 +219,7 @@ describe("LibraryPanel", () => {
     await flushPromises();
 
     expect(deleteAnalyses).toHaveBeenCalledWith(["a"]);
-    expect(libChanged).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("changed")).toHaveLength(1);
   });
 
   it("shows export button in batch mode with selected items", async () => {

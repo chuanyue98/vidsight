@@ -4,6 +4,7 @@ import { formatDuration } from "../lib/content.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
+const emit = defineEmits(["seek"]);
 import { notify, confirmDialog } from "../lib/ui.js";
 import { proofreadSubtitles } from "../lib/api.js";
 import { debounce } from "../lib/debounce.js";
@@ -233,7 +234,7 @@ function gotoMatch(delta) {
 }
 
 function seek(seconds) {
-  store.seekTo(seconds);
+  emit("seek", seconds);
 }
 
 function onSlashKey(e) {

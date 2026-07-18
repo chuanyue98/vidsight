@@ -170,8 +170,8 @@ describe("SettingsPanel model discovery", () => {
     await flushPromises();
 
     expect(listAvailableModels).toHaveBeenCalledWith("https://api.example.com/v1", "live-unsaved-key");
-    const options = wrapper.findAll("#model-suggestions option").map((o) => o.attributes("value"));
-    expect(options).toEqual(["deepseek-chat", "deepseek-reasoner"]);
+    const options = wrapper.findAll("#model option").map((o) => o.attributes("value"));
+    expect(options).toEqual(expect.arrayContaining(["deepseek-chat", "deepseek-reasoner"]));
   });
 
   it("shows an error toast and leaves the model input usable when the fetch fails", async () => {

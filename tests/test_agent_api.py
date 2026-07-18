@@ -122,6 +122,27 @@ async def test_job_manager_submit_and_run(clean_env):
         assert job["record_id"] == "test_vid_id"
         assert job["completed_at"] is not None
 
+
+@pytest.mark.anyio
+async def test_job_manager_cancel_marks_running_job_cancelled(clean_env):
+    req = AnalyzeRequest(url="https://example.com/video")
+
+    async def slow_analyze_url(config, bg_tasks):
+        yield {"step": 0, "msg": "loading"}
+        await asyncio.sleep(60)
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = slow_analyze_url
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
+        jm = JobManager()
+        job_id = jm.submit_job(req)
+        await asyncio.sleep(0)
+        job = jm.cancel_job(job_id)
+        assert job is not None
+        assert job["status"] == "cancelled"
+        with pytest.raises(asyncio.CancelledError):
+            await jm._active_tasks[job_id]
+
 def test_api_endpoints_no_auth(clean_env, sync_client):
     # Mock submit_job and get_job
     with patch("web.agent.job_manager.submit_job", return_value="test-job-id") as mock_submit, \

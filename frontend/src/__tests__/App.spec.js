@@ -26,6 +26,7 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     syncAnalysis: vi.fn(),
     getAnalysisConfig: vi.fn(() => ({})),
     rewriteSummary: vi.fn(),
+    commitRewriteSummary: vi.fn(),
     askQuestion: vi.fn(),
     getProviders: vi.fn(() => []),
     getActiveProvider: vi.fn(() => null),
@@ -129,6 +130,35 @@ describe("App.vue", () => {
     expect(getAnalysisDetail).toHaveBeenCalledWith("vid-1");
   });
 
+  describe("router.afterEach screen sync (registered in onMounted, torn down in onUnmounted)", () => {
+    // The afterEach hook used to be registered unconditionally at module
+    // load time in router.js; it now lives in App.vue's onMounted/onUnmounted
+    // instead. These tests navigate an already-mounted app through the
+    // router (not through UI clicks or direct store/vm calls) so a
+    // regression in that relocated hook would actually be caught.
+    it("navigating to a workbench route fetches the record and shows the workbench screen", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+
+      await router.push("/workbench/vid-1");
+      await flushPromises();
+
+      expect(getAnalysisDetail).toHaveBeenCalledWith("vid-1");
+      expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
+    });
+
+    it("navigating to a non-workbench route shows the matching screen", async () => {
+      mountApp();
+      const store = useAppStore();
+      await flushPromises();
+
+      await router.push("/library");
+      await flushPromises();
+
+      expect(store.activeScreen).toBe("library");
+    });
+  });
+
   it("updatePlaybackTime delegates through WorkbenchPanel to the nested ReadingPanel, not a no-op stub", async () => {
     const wrapper = mountApp();
     await wrapper.vm.viewDetail("vid-1");
@@ -153,29 +183,27 @@ describe("App.vue", () => {
     expect(proofreadSubtitles).toHaveBeenCalledWith("vid-1");
   });
 
-  it("store.onProcessingStart switches to the processing screen", async () => {
+  it("ProcessingPanel start event switches to the processing screen", async () => {
     const wrapper = mountApp();
-    const store = useAppStore();
-    store.onProcessingStart();
+    wrapper.findComponent(ProcessingPanel).vm.$emit("start");
     await wrapper.vm.$nextTick();
     expect(wrapper.find("#screen-processing").isVisible()).toBe(true);
   });
 
-  it("store.onProcessingComplete stores the data and switches to the workbench screen", async () => {
+  it("ProcessingPanel complete event stores the data and switches to the workbench screen", async () => {
     const wrapper = mountApp();
     const store = useAppStore();
-    store.onProcessingComplete({ video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
+    wrapper.findComponent(ProcessingPanel).vm.$emit("complete", { video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
     await flushPromises();
     expect(store.currentVideoId).toBe("vid-2");
     expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
     expect(wrapper.get("#wb-title").text()).toBe("解析完成的标题");
   });
 
-  it("store.onProcessingExit switches back to the home screen", async () => {
+  it("ProcessingPanel exit event switches back to the home screen", async () => {
     const wrapper = mountApp();
-    const store = useAppStore();
-    store.onProcessingStart();
-    store.onProcessingExit();
+    wrapper.findComponent(ProcessingPanel).vm.$emit("start");
+    wrapper.findComponent(ProcessingPanel).vm.$emit("exit");
     await wrapper.vm.$nextTick();
     expect(wrapper.find("#screen-home").isVisible()).toBe(true);
   });

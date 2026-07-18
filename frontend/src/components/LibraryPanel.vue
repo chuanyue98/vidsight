@@ -11,6 +11,7 @@ import { useAppStore } from "../stores/app.js";
 import { debounce } from "../lib/debounce.js";
 
 const store = useAppStore();
+const emit = defineEmits(["open", "changed"]);
 const searchInputRef = ref(null);
 
 const items = ref([]);
@@ -122,7 +123,7 @@ function toggleSelectAll() {
 }
 
 function openDetail(id) {
-  store.viewDetail(id);
+  emit("open", id);
 }
 
 async function deleteSelected() {
@@ -140,7 +141,7 @@ async function deleteSelected() {
     notify("删除成功", "success");
     selectedIds.value = new Set();
     await load();
-    store.onLibraryChanged();
+    emit("changed");
   } catch (e) {
     reportError("Delete selected failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -158,7 +159,7 @@ async function deleteOne(id) {
     await deleteAnalyses([id]);
     notify("删除成功", "success");
     await load();
-    store.onLibraryChanged();
+    emit("changed");
   } catch (e) {
     reportError("Delete one failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -176,7 +177,7 @@ async function clearAll() {
     await clearAllAnalyses();
     notify("记录已清空", "success");
     await load();
-    store.onLibraryChanged();
+    emit("changed");
   } catch (e) {
     reportError("Clear all failed:", e);
     notify("操作失败: " + e.message, "error");

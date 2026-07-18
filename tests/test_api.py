@@ -432,11 +432,20 @@ async def test_rewrite_summary_api(client):
         )
     assert resp.status_code == 200
     assert resp.json()["summary"] == new_mock_summary
+    assert resp.json()["preview"] is True
     assert mock_rewrite.called
 
-    # Check database was updated
+    # A preview must never alter the saved record before confirmation.
     get_resp = await client.get("/api/analyses/BVrewrite")
     assert get_resp.status_code == 200
+    assert get_resp.json()["summary"]["overview"] == "old summary"
+
+    commit_resp = await client.post(
+        "/api/analyses/BVrewrite/rewrite/commit",
+        json={"summary": new_mock_summary},
+    )
+    assert commit_resp.status_code == 200
+    get_resp = await client.get("/api/analyses/BVrewrite")
     assert get_resp.json()["summary"]["overview"] == "new summary"
 
 
@@ -534,4 +543,3 @@ async def test_list_models_api_upstream_error(client):
         )
     assert resp.status_code == 400
     assert "HTTP 401" in resp.json()["detail"]
-

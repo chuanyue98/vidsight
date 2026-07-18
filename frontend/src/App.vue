@@ -26,6 +26,7 @@ function onImgError(id) {
 
 const processingPanelRef = ref(null);
 const workbenchPanelRef = ref(null);
+let stopRouteSync = null;
 
 async function loadLibrary() {
   const result = await store.loadLibrary();
@@ -34,17 +35,20 @@ async function loadLibrary() {
   }
 }
 
-store.registerShowScreen(showScreen);
-store.registerViewDetail(viewDetail);
-store.registerOnLibraryChanged(loadLibrary);
-store.registerOnProcessingStart(() => showScreen("processing"));
-store.registerOnProcessingComplete((finalData, finalDuration) => {
+function onProcessingStart() {
+  showScreen("processing");
+}
+
+function onProcessingComplete(finalData, finalDuration) {
   store.workbenchData = { ...finalData, procTime: finalDuration };
   store.currentVideoId = finalData?.video?.id || finalData?.video?.bvid;
   showScreen("workbench");
   loadLibrary();
-});
-store.registerOnProcessingExit(() => showScreen("home"));
+}
+
+function onProcessingExit() {
+  showScreen("home");
+}
 
 function showScreen(name) {
   if (store.activeScreen === name) return;
@@ -110,8 +114,7 @@ function onWorkbenchDeleted() {
 async function onReanalyze(id) {
   try {
     const { job_id } = await reanalyzeAnalysis(id);
-    store.onProcessingStart();
-    showScreen("processing");
+    onProcessingStart();
     processingPanelRef.value?.startJob(job_id);
   } catch (e) {
     notify("重新解析失败: " + (e?.message ?? String(e)), "error");
@@ -121,8 +124,7 @@ async function onReanalyze(id) {
 async function onRetranscribe(id) {
   try {
     const { job_id } = await retranscribeAnalysis(id);
-    store.onProcessingStart();
-    showScreen("processing");
+    onProcessingStart();
     processingPanelRef.value?.startJob(job_id);
   } catch (e) {
     notify("重新 ASR 失败: " + (e?.message ?? String(e)), "error");
@@ -149,6 +151,19 @@ onMounted(async () => {
   window.addEventListener("message", onMessage);
 
   await router.isReady();
+  stopRouteSync = router.afterEach((to) => {
+    if (!store.activeScreen || !to.name) return;
+    if (to.name === "workbench") {
+      const id = to.params.id;
+      if (id && String(store.currentVideoId) !== String(id)) {
+        viewDetail(id);
+      } else {
+        showScreen("workbench");
+      }
+      return;
+    }
+    showScreen(to.name);
+  });
   loadLibrary();
   if (store.activeScreen !== null) return;
   const currentRoute = router.currentRoute.value;
@@ -163,6 +178,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener("message", onMessage);
+  stopRouteSync?.();
 });
 
 defineExpose({
@@ -327,7 +343,10 @@ defineExpose({
         class="vs-screen"
         style="flex-direction: column; padding: 24px 32px;"
       >
-        <LibraryPanel />
+        <LibraryPanel
+          @open="viewDetail"
+          @changed="loadLibrary"
+        />
       </section>
 
       <section
@@ -335,7 +354,12 @@ defineExpose({
         id="screen-processing"
         class="vs-proc vs-screen"
       >
-        <ProcessingPanel ref="processingPanelRef" />
+        <ProcessingPanel
+          ref="processingPanelRef"
+          @start="onProcessingStart"
+          @complete="onProcessingComplete"
+          @exit="onProcessingExit"
+        />
       </section>
 
       <section

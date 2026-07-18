@@ -28,6 +28,7 @@ vi.mock("../../lib/api.js", () => ({
   })),
   submitAgentAnalysis: vi.fn(),
   submitLocalAnalysis: vi.fn(),
+  cancelAgentJob: vi.fn().mockResolvedValue({ status: "cancelled" }),
   getAgentJobStatus: vi.fn(),
   getAnalysisDetail: vi.fn(),
 }));
@@ -91,17 +92,14 @@ describe("ProcessingPanel", () => {
     expect(submitAgentAnalysis).not.toHaveBeenCalled();
   });
 
-  it("startParse(url) with a valid URL calls store.onProcessingStart so it switches to the processing screen", async () => {
+  it("startParse(url) emits start", async () => {
     makeJobMock();
     const wrapper = mountPanel();
-    const store = useAppStore();
-    const onStart = vi.fn();
-    store.registerOnProcessingStart(onStart);
 
     wrapper.vm.startParse("https://a.example/x");
     await flushPromises();
 
-    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("start")).toHaveLength(1);
     expect(submitAgentAnalysis).toHaveBeenCalledWith({ url: "https://a.example/x" });
   });
 
@@ -147,14 +145,11 @@ describe("ProcessingPanel", () => {
     vi.useRealTimers();
   });
 
-  it("clicking 查看结果 after local upload completion calls store.onProcessingComplete with the fetched detail", async () => {
+  it("clicking 查看结果 emits complete with the fetched detail", async () => {
     vi.useFakeTimers();
     const job = makeLocalJobMock();
     getAnalysisDetail.mockResolvedValueOnce({ marker: "local-payload" });
     const wrapper = mountPanel();
-    const store = useAppStore();
-    const onComplete = vi.fn();
-    store.registerOnProcessingComplete(onComplete);
 
     const file = new File(["content"], "test.mp4", { type: "video/mp4" });
     wrapper.vm.handleFileUpload(file);
@@ -165,10 +160,7 @@ describe("ProcessingPanel", () => {
     await wrapper.get("#proc-done-btn").trigger("click");
 
     expect(getAnalysisDetail).toHaveBeenCalledWith("rec-local-1");
-    expect(onComplete).toHaveBeenCalledWith(
-      { marker: "local-payload" },
-      expect.any(String),
-    );
+    expect(wrapper.emitted("complete")[0][0]).toEqual({ marker: "local-payload" });
     vi.useRealTimers();
   });
 
@@ -191,14 +183,11 @@ describe("ProcessingPanel", () => {
     vi.useRealTimers();
   });
 
-  it("cancel button when idle (already finished local upload) calls store.onProcessingExit", async () => {
+  it("cancel button when idle emits exit", async () => {
     vi.useFakeTimers();
     const job = makeLocalJobMock();
     getAnalysisDetail.mockResolvedValueOnce({ video: {}, summary: {} });
     const wrapper = mountPanel();
-    const store = useAppStore();
-    const onExit = vi.fn();
-    store.registerOnProcessingExit(onExit);
 
     const file = new File(["content"], "test.mp4", { type: "video/mp4" });
     wrapper.vm.handleFileUpload(file);
@@ -208,7 +197,7 @@ describe("ProcessingPanel", () => {
     vi.useRealTimers();
 
     await wrapper.get("#btn-proc-cancel").trigger("click");
-    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("exit")).toHaveLength(1);
   });
 
   it("local job error transitions to error phase, shows retry, and retry re-invokes the same request", async () => {
@@ -237,15 +226,12 @@ describe("ProcessingPanel", () => {
 
     const pinia = createPinia();
     setActivePinia(pinia);
-    const store = useAppStore();
-    const onStart = vi.fn();
-    store.registerOnProcessingStart(onStart);
 
     const wrapper = mount(ProcessingPanel, { global: { plugins: [pinia] } });
     mounted.push(wrapper);
     await flushPromises();
 
-    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("start")).toHaveLength(1);
     expect(submitAgentAnalysis).not.toHaveBeenCalled();
     expect(getAgentJobStatus).toHaveBeenCalledWith("job-resumed");
 
@@ -329,9 +315,6 @@ describe("ProcessingPanel", () => {
     const job = makeLocalJobMock();
     getAnalysisDetail.mockResolvedValueOnce({ video: { title: "uploaded" }, summary: {} });
     const wrapper = mountPanel();
-    const store = useAppStore();
-    const onComplete = vi.fn();
-    store.registerOnProcessingComplete(onComplete);
 
     const file = new File(["content"], "test.mp4", { type: "video/mp4" });
     wrapper.vm.handleFileUpload(file);
@@ -350,10 +333,7 @@ describe("ProcessingPanel", () => {
     await wrapper.get("#proc-done-btn").trigger("click");
 
     expect(getAnalysisDetail).toHaveBeenCalledWith("rec-upload-1");
-    expect(onComplete).toHaveBeenCalledWith(
-      { video: { title: "uploaded" }, summary: {} },
-      expect.any(String),
-    );
+    expect(wrapper.emitted("complete")[0][0]).toEqual({ video: { title: "uploaded" }, summary: {} });
     vi.useRealTimers();
   });
 
@@ -398,6 +378,33 @@ describe("ProcessingPanel", () => {
 
     expect(wrapper.get("#proc-status-tag").text()).toBe("ERROR");
     expect(notify).toHaveBeenCalledWith(expect.stringContaining("上传解析失败"), "error");
+    vi.useRealTimers();
+  });
+
+  it("startBatchParse processes every queued URL instead of stopping after the first", async () => {
+    vi.useFakeTimers();
+    submitAgentAnalysis
+      .mockResolvedValueOnce({ job_id: "job-a" })
+      .mockResolvedValueOnce({ job_id: "job-b" });
+    getAgentJobStatus.mockResolvedValue({
+      status: "done",
+      record_id: "rec-1",
+      message: "",
+      step: null,
+      video: null,
+      elapsed_seconds: 0,
+    });
+    getAnalysisDetail.mockResolvedValue({ video: {}, summary: {} });
+
+    const wrapper = mountPanel();
+    wrapper.vm.startBatchParse(["https://a.example/1", "https://a.example/2"]);
+    await flushPromises();
+    await flushPromises();
+    await flushPromises();
+
+    expect(submitAgentAnalysis).toHaveBeenCalledTimes(2);
+    expect(submitAgentAnalysis).toHaveBeenNthCalledWith(1, { url: "https://a.example/1" });
+    expect(submitAgentAnalysis).toHaveBeenNthCalledWith(2, { url: "https://a.example/2" });
     vi.useRealTimers();
   });
 });
