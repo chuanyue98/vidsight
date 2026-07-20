@@ -98,18 +98,26 @@ async def test_index_returns_html(client):
 
 @pytest.mark.anyio
 async def test_get_config_with_key(client):
-    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "sk-xxx"}):
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "sk-xxx", "ASR_API_KEY": ""}):
         resp = await client.get("/api/config")
     assert resp.status_code == 200
-    assert resp.json() == {"has_env_api_key": True}
+    assert resp.json() == {"has_env_api_key": True, "has_env_asr_api_key": False}
 
 
 @pytest.mark.anyio
 async def test_get_config_without_key(client):
-    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": "", "ASR_API_KEY": ""}):
         resp = await client.get("/api/config")
     assert resp.status_code == 200
-    assert resp.json() == {"has_env_api_key": False}
+    assert resp.json() == {"has_env_api_key": False, "has_env_asr_api_key": False}
+
+
+@pytest.mark.anyio
+async def test_get_config_with_asr_key(client):
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": "", "ASR_API_KEY": "sk-asr"}):
+        resp = await client.get("/api/config")
+    assert resp.status_code == 200
+    assert resp.json() == {"has_env_api_key": False, "has_env_asr_api_key": True}
 
 
 # ---- POST /api/analyses/{id}/resummarize (lines 181-213) ----

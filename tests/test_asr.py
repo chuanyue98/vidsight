@@ -4,15 +4,18 @@ import builtins
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import httpx
 import pytest
 
 from core.asr import (
     _WHISPER_MODELS,
     get_whisper_model,
     normalize_asr_language,
+    normalize_backend,
     transcribe_audio,
     transcribe_local_file,
     transcribe_video_url,
+    transcribe_with_cloud_asr,
 )
 from core.models import SubtitleLine, VideoSummaryError
 
@@ -439,3 +442,136 @@ class TestTranscribeLocalFile:
 
         assert len(result) == 1
         assert result[0] == SubtitleLine(start=0.0, end=1.0, text="Hello")
+
+
+class TestNormalizeBackendCloud:
+    def test_cloud_aliases_normalize_to_cloud(self):
+        assert normalize_backend("cloud") == "cloud"
+        assert normalize_backend("openai") == "cloud"
+        assert normalize_backend("OpenAI") == "cloud"
+        assert normalize_backend("openai-asr") == "cloud"
+
+
+def _mock_httpx_client(response):
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.return_value = response
+    return mock_client
+
+
+class TestTranscribeWithCloudAsr:
+    def test_missing_api_base_raises(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.touch()
+        with pytest.raises(VideoSummaryError, match="未配置云端 ASR 接口地址"):
+            transcribe_with_cloud_asr(audio_path, tmp_path, "zh", api_base="")
+
+    def test_happy_path_parses_segments(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {
+            "segments": [
+                {"start": 0.0, "end": 1.5, "text": "Hello"},
+                {"start": 1.5, "end": 3.0, "text": " world "},
+            ]
+        }
+
+        with patch("core.asr.httpx.Client", return_value=_mock_httpx_client(mock_response)):
+            result = transcribe_with_cloud_asr(
+                audio_path,
+                tmp_path,
+                "Chinese",
+                model="whisper-1",
+                api_base="https://api.openai.com/v1",
+                api_key="sk-test",
+            )
+
+        assert result == [
+            SubtitleLine(start=0.0, end=1.5, text="Hello"),
+            SubtitleLine(start=1.5, end=3.0, text="world"),
+        ]
+        transcript_path = tmp_path / f"{audio_path.stem}.txt"
+        assert transcript_path.read_text(encoding="utf-8") == "Hello\nworld"
+
+    def test_falls_back_to_plain_text_when_no_segments(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {"text": "plain transcript", "duration": 5.0}
+
+        with patch("core.asr.httpx.Client", return_value=_mock_httpx_client(mock_response)):
+            result = transcribe_with_cloud_asr(
+                audio_path, tmp_path, "en", api_base="https://api.openai.com/v1"
+            )
+
+        assert result == [SubtitleLine(start=0.0, end=5.0, text="plain transcript")]
+
+    def test_progress_callback_reports_completion(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {"segments": [{"start": 0.0, "end": 4.0, "text": "hi"}]}
+
+        calls = []
+        with patch("core.asr.httpx.Client", return_value=_mock_httpx_client(mock_response)):
+            transcribe_with_cloud_asr(
+                audio_path,
+                tmp_path,
+                "en",
+                progress_callback=lambda current, total: calls.append((current, total)),
+                api_base="https://api.openai.com/v1",
+            )
+        assert calls == [(4.0, 4.0)]
+
+    def test_connection_error_raises_video_summary_error(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.post.side_effect = httpx.ConnectError("boom")
+
+        with patch("core.asr.httpx.Client", return_value=mock_client):
+            with pytest.raises(VideoSummaryError, match="云端 ASR 请求失败"):
+                transcribe_with_cloud_asr(
+                    audio_path, tmp_path, "en", api_base="https://api.openai.com/v1"
+                )
+
+    def test_http_status_error_raises_video_summary_error(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+        mock_response = MagicMock()
+        mock_response.text = "invalid api key"
+        mock_response.status_code = 401
+        mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+            "401", request=MagicMock(), response=mock_response
+        )
+
+        with patch("core.asr.httpx.Client", return_value=_mock_httpx_client(mock_response)):
+            with pytest.raises(VideoSummaryError, match="HTTP 401"):
+                transcribe_with_cloud_asr(
+                    audio_path, tmp_path, "en", api_base="https://api.openai.com/v1"
+                )
+
+
+class TestTranscribeAudioDispatchesToCloud:
+    def test_cloud_backend_calls_transcribe_with_cloud_asr(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.touch()
+        with patch("core.asr.transcribe_with_cloud_asr", return_value=[]) as mock_cloud:
+            transcribe_audio(
+                audio_path,
+                tmp_path,
+                "whisper-1",
+                "en",
+                backend="cloud",
+                api_base="https://api.openai.com/v1",
+                api_key="sk-x",
+            )
+        mock_cloud.assert_called_once_with(
+            audio_path, tmp_path, "en", None, "whisper-1", "https://api.openai.com/v1", "sk-x"
+        )

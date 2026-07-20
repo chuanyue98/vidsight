@@ -2,10 +2,11 @@ import { describe, it, expect } from "vitest";
 import { CONFIG_FIELDS } from "../analysisConfigSchema.js";
 
 describe("CONFIG_FIELDS", () => {
-  it("has exactly the 21 known settings keys, each with a valid type", () => {
+  it("has exactly the 23 known settings keys, each with a valid type", () => {
     const keys = CONFIG_FIELDS.map((f) => f.key);
     expect(keys).toEqual([
       "api_base", "api_key", "model", "temperature", "asr_model", "asr_language", "asr_backend",
+      "asr_api_base", "asr_api_key",
       "zhihu_cookies", "custom_prompt", "key_point_count", "show_emoji", "use_llm",
       "allow_asr", "allow_archive", "notion_api_key", "notion_parent_id",
       "obsidian_vault_path", "feishu_app_id", "feishu_app_secret", "feishu_folder_token",
