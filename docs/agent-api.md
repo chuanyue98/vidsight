@@ -68,9 +68,12 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `model` | string | `"deepseek-chat"` | The LLM model to use. |
 | `temperature` | float | `0.2` | Temperature setting for LLM generation. |
 | `max_tokens` | integer | `4096` | Max output tokens for LLM generation. |
-| `allow_asr` | boolean | `true` | If true, enables Whisper-based Automatic Speech Recognition when no subtitles are found. |
-| `asr_model` | string | `"base"` | Whisper ASR model size (e.g., `tiny`, `base`, `small`, `medium`, `large-v3`). |
+| `allow_asr` | boolean | `true` | If true, enables ASR (speech-to-text) when no subtitles are found. |
+| `asr_backend` | string | `"faster-whisper"` | ASR backend: `faster-whisper` or `funasr` run locally; `cloud` calls an OpenAI-compatible `/audio/transcriptions` endpoint instead (no local model download/compute). |
+| `asr_model` | string | `"base"` | ASR model. For `faster-whisper`: `tiny`/`base`/`small`/`medium`/`large-v3`. For `funasr`: `paraformer-zh`/`SenseVoiceSmall`. For `cloud`: whatever model id the target endpoint expects (e.g. `whisper-1`). |
 | `asr_language` | string | `"Chinese"` | Targeted ASR language. |
+| `asr_api_base` | string | `"https://api.openai.com/v1"` | Only used when `asr_backend` is `cloud`. Base URL of the OpenAI-compatible ASR endpoint. |
+| `asr_api_key` | string | `""` | Only used when `asr_backend` is `cloud`. If empty, falls back to the server's environment variable `ASR_API_KEY`. |
 | `allow_archive` | boolean | `false` | Whether to archive/download media files locally in the archive directory. |
 | `custom_prompt` | string | `""` | Custom system prompt or additional instructions for the LLM. |
 | `key_point_count`| integer | `0` | Expected number of key points to extract (`0` lets the model decide, typically 5–10). |
@@ -98,7 +101,33 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 
 ---
 
-### 2. Poll Job Status
+### 2. Submit Local File Analysis Job
+`POST /api/agent/analyze/local`
+
+Uploads a local audio/video file for background transcription and analysis, instead of pulling content from a URL. Useful when the source media isn't hosted anywhere the server can reach.
+
+#### Request Headers
+- `Content-Type: multipart/form-data`
+- `Authorization: Bearer <token>` (conditional)
+
+#### Request Body
+Sent as multipart form fields (not JSON), since this endpoint accepts a file upload:
+
+| Field | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `file` | file | **Required** | The audio/video file to transcribe. Subject to the server's configured upload size limit (`VIDSIGHT_MAX_UPLOAD_BYTES`, default 2GB). |
+| `use_llm`, `api_base`, `api_key`, `model`, `temperature`, `custom_prompt`, `key_point_count`, `show_emoji` | — | (same as `/analyze`) | Summarization config, identical semantics to the URL endpoint above. |
+| `asr_model`, `asr_language`, `asr_backend`, `asr_api_base`, `asr_api_key` | — | (same as `/analyze`) | ASR config, identical semantics to the URL endpoint above. |
+| `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token`, `sync_on_complete` | — | (same as `/analyze`) | Note-sync config, identical semantics to the URL endpoint above. |
+
+#### Response
+Same shape as `/analyze`: `202 Accepted` with `{"job_id": "..."}`.
+
+**Note**: the uploaded file is deleted once the job finishes (success or failure) and is not archived server-side. A local-upload record's `source_url` is just the original filename, not a fetchable URL — the "重新解析"/"重新 ASR" (reanalyze/retranscribe) actions are unavailable for these records; re-run the analysis by uploading the file again.
+
+---
+
+### 3. Poll Job Status
 `GET /api/agent/jobs/{job_id}`
 
 Retrieves the current state and progress messages of a queued or running job.
@@ -138,9 +167,11 @@ Retrieves the current state and progress messages of a queued or running job.
 {
   "status": "done",
   "message": "摘要生成完成",
-  "record_id": "BV1xx411c7Xz"
+  "record_id": "bilibili:BV1xx411c7Xz"
 }
 ```
+
+Note: `record_id` is namespaced as `{platform}:{external_id}` (bilibili multi-part pages further suffix `:p{page_no}`, e.g. `bilibili:BV1xx411c7Xz:p2`) so cross-platform id collisions and multi-part bilibili pages can't overwrite each other's stored record. Treat it as an opaque identifier.
 
 *Example - Job Failed:*
 ```json
@@ -157,16 +188,16 @@ Retrieves the current state and progress messages of a queued or running job.
 
 ---
 
-### 3. Cancel Job
+### 4. Cancel Job
 `DELETE /api/agent/jobs/{job_id}`
 
 Requests cancellation of a queued or running job. Cancellation prevents later LLM, save, and archive stages from running; a currently executing ASR worker may take a short time to release because local model threads cannot be force-killed safely.
 
 ---
 
-### 4. Retrieve Results (Existing Endpoints)
+### 5. Retrieve Results (Existing Endpoints)
 
-Once a job's status is `done`, use the returned `record_id` (which matches the video/content unique identifier, e.g., `BV1xx411c7Xz`) to pull the results.
+Once a job's status is `done`, use the returned `record_id` (an opaque `{platform}:{external_id}` string, e.g. `bilibili:BV1xx411c7Xz`) to pull the results.
 
 #### A. Fetch Full Structured Analysis JSON
 `GET /api/analyses/{record_id}`

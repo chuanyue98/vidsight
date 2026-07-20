@@ -283,6 +283,11 @@ async def reanalyze_analysis(id: str, body: dict = Body(None)):
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
+    if row["platform"] == "local":
+        raise HTTPException(
+            status_code=400,
+            detail="本地上传的文件未保留原始文件，无法重新解析，请重新上传。",
+        )
     merged = {k: v for k, v in (body or {}).items() if v is not None}
     config = AnalyzeRequest(url=row["source_url"], **merged)
     job_id = job_manager.submit_job(config)
@@ -295,6 +300,11 @@ async def retranscribe_analysis(id: str, body: dict = Body(None)):
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
+    if row["platform"] == "local":
+        raise HTTPException(
+            status_code=400,
+            detail="本地上传的文件未保留原始文件，无法重新转写，请重新上传。",
+        )
     merged = {**{k: v for k, v in (body or {}).items() if v is not None}, "force_asr": True}
     config = AnalyzeRequest(url=row["source_url"], **merged)
     job_id = job_manager.submit_job(config)

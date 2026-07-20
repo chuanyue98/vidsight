@@ -179,16 +179,14 @@ async def test_job_manager_persist_offloads_to_threadpool_without_losing_writes(
         task = jm._active_tasks.get(job_id)
         if task:
             await task
-        # _persist is now a fire-and-forget background task (offloaded to a
-        # thread so the sync sqlite3 write doesn't block the event loop);
-        # give it a tick to actually land before checking the on-disk state.
-        for _ in range(50):
-            row = load_job(job_id, test_db)
-            if row is not None and row["status"] == "done":
-                break
-            await asyncio.sleep(0.02)
+        # The terminal status write (_persist_now) is awaited before _run_job
+        # returns, so the on-disk row must already reflect "done" the instant
+        # the task completes -- no polling/grace period needed. This is the
+        # regression test for the "job persists as interrupted after a crash
+        # right after completion" race: if a terminal write were ever changed
+        # back to fire-and-forget, this assertion would go flaky/fail again.
+        persisted = load_job(job_id, test_db)
 
-    persisted = load_job(job_id, test_db)
     assert persisted is not None
     assert persisted["status"] == "done"
     assert persisted["record_id"] == "test_vid_id"
@@ -208,7 +206,7 @@ async def test_job_manager_cancel_marks_running_job_cancelled(clean_env):
         jm = JobManager()
         job_id = jm.submit_job(req)
         await asyncio.sleep(0)
-        job = jm.cancel_job(job_id)
+        job = await jm.cancel_job(job_id)
         assert job is not None
         assert job["status"] == "cancelled"
         with pytest.raises(asyncio.CancelledError):

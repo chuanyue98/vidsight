@@ -157,6 +157,18 @@ class JobManager:
         job_snapshot = copy.deepcopy(self._jobs[job_id])
         self._spawn_background(run_in_threadpool(save_job, job_snapshot, self._db_path))
 
+    async def _persist_now(self, job_id: str) -> None:
+        """Await the write instead of firing-and-forgetting it. Terminal status
+        transitions (done/error/cancelled) must use this, not `_persist()`: if the
+        process crashes in the gap before a fire-and-forget write actually runs,
+        `recover_after_restart()` marks the job "interrupted" even though it had
+        already finished, misreporting a completed job as failed."""
+        if self._db_path is None or job_id not in self._jobs:
+            return
+        from web.library import save_job
+        job_snapshot = copy.deepcopy(self._jobs[job_id])
+        await run_in_threadpool(save_job, job_snapshot, self._db_path)
+
     def _persist_throttled(self, job_id: str) -> None:
         # Intermediate progress ticks only need to be durable for
         # resume-after-restart; the in-memory dict already serves live status
@@ -231,7 +243,7 @@ class JobManager:
         from web.library import load_job
         return load_job(job_id, self._db_path)
 
-    def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+    async def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         job = self._jobs.get(job_id)
         if job is None:
             return self.get_job(job_id)
@@ -244,7 +256,7 @@ class JobManager:
         task = self._active_tasks.get(job_id)
         if task is not None:
             task.cancel()
-        self._persist(job_id)
+        await self._persist_now(job_id)
         return job
 
     async def _persist_elapsed(self, job_id: str, record_id: str, payload: Dict[str, Any]) -> None:
@@ -320,7 +332,10 @@ class JobManager:
                                 self._jobs[job_id]["error"] = event["error"]
                                 self._jobs[job_id]["completed_at"] = time.time()
                                 terminal = True
-                            self._persist(job_id) if terminal else self._persist_throttled(job_id)
+                            if terminal:
+                                await self._persist_now(job_id)
+                            else:
+                                self._persist_throttled(job_id)
 
                     await asyncio.wait_for(run_local_analysis(), timeout=1800.0)
                 else:
@@ -349,14 +364,17 @@ class JobManager:
                                 self._jobs[job_id]["error"] = event["error"]
                                 self._jobs[job_id]["completed_at"] = time.time()
                                 terminal = True
-                            self._persist(job_id) if terminal else self._persist_throttled(job_id)
+                            if terminal:
+                                await self._persist_now(job_id)
+                            else:
+                                self._persist_throttled(job_id)
 
                     await asyncio.wait_for(run_analysis(), timeout=1800.0)
 
                 if job_id in self._jobs and self._jobs[job_id]["status"] == "running":
                     self._jobs[job_id]["status"] = "done"
                     self._jobs[job_id]["completed_at"] = time.time()
-                    self._persist(job_id)
+                    await self._persist_now(job_id)
 
             except asyncio.TimeoutError:
                 logger.error("Job %s timed out after 30 minutes", job_id)
@@ -364,7 +382,7 @@ class JobManager:
                     self._jobs[job_id]["status"] = "error"
                     self._jobs[job_id]["error"] = "任务执行超时 (最大限制 30 分钟)"
                     self._jobs[job_id]["completed_at"] = time.time()
-                    self._persist(job_id)
+                    await self._persist_now(job_id)
             except asyncio.CancelledError:
                 # cancel_job has already persisted the terminal state. Let the
                 # task finish quietly; ASR worker threads cannot be forcibly
@@ -377,7 +395,7 @@ class JobManager:
                     self._jobs[job_id]["status"] = "error"
                     self._jobs[job_id]["error"] = f"系统错误: {e}"
                     self._jobs[job_id]["completed_at"] = time.time()
-                    self._persist(job_id)
+                    await self._persist_now(job_id)
             finally:
                 for task in bg_tasks.tasks:
                     t = asyncio.create_task(task())
@@ -546,7 +564,7 @@ async def get_job_status_endpoint(
     summary="取消分析任务",
 )
 async def cancel_job_endpoint(job_id: str, _ = Depends(verify_agent_token)):
-    job = job_manager.cancel_job(job_id)
+    job = await job_manager.cancel_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="未找到该任务")
     return {"status": job["status"], "message": job["message"]}

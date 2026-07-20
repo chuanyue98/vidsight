@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from core import VideoSummaryError
@@ -396,3 +398,60 @@ def test_extract_image_note_without_nickname(monkeypatch):
     item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/nn")
     assert item.info.author is None
     assert item.info.owner_pic is None
+
+
+def test_extract_image_note_caps_ocr_image_count(monkeypatch):
+    images = [{"urlDefault": f"https://e.com/{i}.jpg"} for i in range(30)]
+    note = {
+        "noteId": "manyimg",
+        "title": "多图笔记",
+        "desc": "描述",
+        "user": {"nickname": "用户"},
+        "imageList": images,
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/manyimg"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    seen_urls = []
+
+    def fake_download_image(url, work_dir):
+        seen_urls.append(url)
+        return work_dir / "fake.jpg"
+
+    monkeypatch.setattr(xiaohongshu, "download_image", fake_download_image)
+    monkeypatch.setattr(xiaohongshu, "ocr_images", lambda paths: "识别文本")
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/manyimg")
+
+    assert len(seen_urls) == xiaohongshu.MAX_OCR_IMAGES
+    assert "识别文本" in item.transcript[0].text
+
+
+def test_extract_image_note_logs_and_swallows_ocr_failure(monkeypatch, caplog):
+    note = {
+        "noteId": "ocrfail",
+        "title": "图文笔记",
+        "desc": "正文内容",
+        "user": {"nickname": "用户"},
+        "imageList": [{"urlDefault": "https://e.com/a.jpg"}],
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/explore/ocrfail"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: _state(note))
+
+    def raise_download_error(url, work_dir):
+        raise RuntimeError("network boom")
+
+    monkeypatch.setattr(xiaohongshu, "download_image", raise_download_error)
+
+    with caplog.at_level(logging.WARNING, logger="platforms.extractors.xiaohongshu"):
+        item = xiaohongshu.extract("https://www.xiaohongshu.com/explore/ocrfail")
+
+    assert any("ocrfail" in record.message for record in caplog.records)
+    # OCR failure degrades gracefully to desc-only text instead of crashing.
+    assert "正文内容" in item.transcript[0].text

@@ -14,6 +14,7 @@ from web.analysis import (
     AnalysisDependencies,
     AnalysisService,
     _sync_request_from_config,
+    build_entry_id,
     sse_message,
 )
 
@@ -82,6 +83,35 @@ class TestSyncRequestFromConfig:
         assert sync.feishu_app_id == "fa"
         assert sync.feishu_app_secret == "fs"
         assert sync.feishu_folder_token == "ff"
+
+
+class TestBuildEntryId:
+    def test_namespaces_by_platform(self):
+        info = ContentInfo(title="T", external_id="12345")
+        assert build_entry_id("douyin", info) == "douyin:12345"
+        assert build_entry_id("netease", info) == "netease:12345"
+
+    def test_cross_platform_same_external_id_no_longer_collides(self):
+        info = ContentInfo(title="T", external_id="12345")
+        assert build_entry_id("douyin", info) != build_entry_id("netease", info)
+
+    def test_missing_external_id_falls_back_to_local(self):
+        info = ContentInfo(title="T", external_id=None)
+        assert build_entry_id("xiaohongshu", info) == "xiaohongshu:local"
+
+    def test_bilibili_page_1_or_absent_page_no_gets_bare_bvid(self):
+        info = ContentInfo(title="T", external_id="BV1xx", metadata={"page_no": 1})
+        assert build_entry_id("bilibili", info) == "bilibili:BV1xx"
+        info_no_meta = ContentInfo(title="T", external_id="BV1xx")
+        assert build_entry_id("bilibili", info_no_meta) == "bilibili:BV1xx"
+
+    def test_bilibili_multi_part_pages_get_distinct_ids(self):
+        info_p1 = ContentInfo(title="T", external_id="BV1xx", metadata={"page_no": 1})
+        info_p2 = ContentInfo(title="T", external_id="BV1xx", metadata={"page_no": 2})
+        id_p1 = build_entry_id("bilibili", info_p1)
+        id_p2 = build_entry_id("bilibili", info_p2)
+        assert id_p1 != id_p2
+        assert id_p2 == "bilibili:BV1xx:p2"
 
 
 class TestSseMessage:

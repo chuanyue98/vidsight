@@ -9,9 +9,11 @@ import pytest
 
 from core.models import VideoSummaryError
 from core.net import (
+    MAX_IMAGE_DOWNLOAD_BYTES,
     build_ytdlp_download_command,
     build_ytdlp_metadata_command,
     download_audio,
+    download_image,
     download_video_and_audio,
     fetch_text,
     require_command,
@@ -204,6 +206,33 @@ class TestDownloadAudio:
         ):
             with pytest.raises(VideoSummaryError, match="没有找到下载后的音频文件"):
                 download_audio("https://example.com/audio", work_dir)
+
+
+class TestDownloadImage:
+    def test_downloads_within_limit(self, tmp_path):
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_response.read.side_effect = [b"a" * 100, b""]
+        with patch("urllib.request.urlopen", return_value=mock_response):
+            result = download_image("https://example.com/pic.jpg", tmp_path)
+        assert result.read_bytes() == b"a" * 100
+
+    def test_rejects_oversized_response(self, tmp_path):
+        chunk = b"a" * 65536
+        chunks_needed = MAX_IMAGE_DOWNLOAD_BYTES // len(chunk) + 2
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_response.read.side_effect = [chunk] * chunks_needed + [b""]
+        with patch("urllib.request.urlopen", return_value=mock_response):
+            with pytest.raises(VideoSummaryError, match="大小限制"):
+                download_image("https://example.com/pic.jpg", tmp_path)
+        # No partial file should be left behind from the aborted download.
+        assert not any(tmp_path.iterdir())
+
+    def test_url_error_raises(self, tmp_path):
+        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("boom")):
+            with pytest.raises(VideoSummaryError, match="下载图片失败"):
+                download_image("https://example.com/pic.jpg", tmp_path)
 
 
 class TestDownloadVideoAndAudio:

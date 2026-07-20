@@ -137,6 +137,27 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.find("#wb-more-menu").classes()).not.toContain("hidden");
   });
 
+  it("shows reanalyze/retranscribe buttons for a remote-platform record", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.get("#btn-wb-more").trigger("click");
+    expect(wrapper.find("#btn-wb-reanalyze").exists()).toBe(true);
+    expect(wrapper.find("#btn-wb-retranscribe").exists()).toBe(true);
+    expect(wrapper.find("#btn-wb-reanalyze-disabled").exists()).toBe(false);
+  });
+
+  it("disables reanalyze/retranscribe for a local-upload record (original file isn't kept)", async () => {
+    const wrapper = mountPanel({
+      videoId: "v1",
+      data: makeData({ video: { ...VIDEO_BASE, platform: "local" } }),
+    });
+    await wrapper.get("#btn-wb-more").trigger("click");
+    expect(wrapper.find("#btn-wb-reanalyze").exists()).toBe(false);
+    expect(wrapper.find("#btn-wb-retranscribe").exists()).toBe(false);
+    const disabledBtn = wrapper.find("#btn-wb-reanalyze-disabled");
+    expect(disabledBtn.exists()).toBe(true);
+    expect(disabledBtn.attributes("disabled")).toBeDefined();
+  });
+
   it("click outside menu closes the menu popup", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-more").trigger("click");
