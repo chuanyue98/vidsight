@@ -167,6 +167,68 @@ async def test_resummarize_not_found(client):
     assert "未找到" in resp.json()["detail"]
 
 
+# ---- POST /api/analyses/{id}/reanalyze, /retranscribe ----
+
+@pytest.mark.anyio
+async def test_reanalyze_not_found(client):
+    resp = await client.post("/api/analyses/nonexistent/reanalyze", json={})
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_reanalyze_submits_job_for_remote_platform(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "reanalyze-remote",
+                         source_url="https://bilibili.com/video/BV123", platform="bilibili")
+    with patch("web.app.job_manager.submit_job", return_value="job-123") as mock_submit:
+        resp = await client.post("/api/analyses/reanalyze-remote/reanalyze", json={})
+    assert resp.status_code == 200
+    assert resp.json()["job_id"] == "job-123"
+    assert mock_submit.called
+
+
+@pytest.mark.anyio
+async def test_reanalyze_rejects_local_upload(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "reanalyze-local",
+                         source_url="my_video.mp4", platform="local")
+    with patch("web.app.job_manager.submit_job") as mock_submit:
+        resp = await client.post("/api/analyses/reanalyze-local/reanalyze", json={})
+    assert resp.status_code == 400
+    assert "本地上传" in resp.json()["detail"]
+    assert not mock_submit.called
+
+
+@pytest.mark.anyio
+async def test_retranscribe_not_found(client):
+    resp = await client.post("/api/analyses/nonexistent/retranscribe", json={})
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_retranscribe_submits_job_for_remote_platform(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "retranscribe-remote",
+                         source_url="https://bilibili.com/video/BV123", platform="bilibili")
+    with patch("web.app.job_manager.submit_job", return_value="job-456") as mock_submit:
+        resp = await client.post("/api/analyses/retranscribe-remote/retranscribe", json={})
+    assert resp.status_code == 200
+    assert resp.json()["job_id"] == "job-456"
+    assert mock_submit.called
+
+
+@pytest.mark.anyio
+async def test_retranscribe_rejects_local_upload(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "retranscribe-local",
+                         source_url="my_video.mp4", platform="local")
+    with patch("web.app.job_manager.submit_job") as mock_submit:
+        resp = await client.post("/api/analyses/retranscribe-local/retranscribe", json={})
+    assert resp.status_code == 400
+    assert "本地上传" in resp.json()["detail"]
+    assert not mock_submit.called
+
+
 # ---- POST /api/analyses/{id}/ask - edge cases (lines 226, 230, 237-238) ----
 
 @pytest.mark.anyio

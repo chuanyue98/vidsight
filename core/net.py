@@ -168,6 +168,9 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
     return video_path, video_path
 
 
+MAX_IMAGE_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20MB, generous for a single note/cover image
+
+
 def download_image(url: str, work_dir: Path, filename: str | None = None) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
     if filename is None:
@@ -177,8 +180,21 @@ def download_image(url: str, work_dir: Path, filename: str | None = None) -> Pat
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
-            data = response.read()
-            dest.write_bytes(data)
+            # Stream in chunks with a hard cap instead of response.read(), so a
+            # huge or malicious response can't be pulled fully into memory/disk.
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_IMAGE_DOWNLOAD_BYTES:
+                    raise VideoSummaryError(
+                        f"图片超过 {MAX_IMAGE_DOWNLOAD_BYTES // 1024 // 1024}MB 大小限制: {url}"
+                    )
+                chunks.append(chunk)
+            dest.write_bytes(b"".join(chunks))
             return dest
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"下载图片失败: {exc}") from exc

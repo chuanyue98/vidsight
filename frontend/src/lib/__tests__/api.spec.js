@@ -7,7 +7,7 @@ import {
   listAnalyses, getAnalysisDetail, askQuestion,
   deleteAnalyses, clearAllAnalyses, syncAnalysis, rewriteSummary,
   proofreadSubtitles, listAvailableModels, submitAgentAnalysis,
-  getAgentJobStatus,
+  getAgentJobStatus, submitLocalAnalysis,
 } from "../api.js";
 
 beforeEach(() => {
@@ -420,5 +420,21 @@ describe("API endpoint functions", () => {
     const result = await getAgentJobStatus("job1", signal);
     expect(fetch).toHaveBeenCalledWith("/api/agent/jobs/job1", expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(result).toEqual({ status: "running" });
+  });
+
+  // Regression test for a real-browser bug: submitLocalAnalysis previously used
+  // checkedFetch (raw Response), while callers read `.job_id` straight off the
+  // result as if it were already-parsed JSON, so job_id was always undefined.
+  it("submitLocalAnalysis returns parsed JSON with job_id, not a raw Response", async () => {
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ job_id: "local-job-1" }) };
+    fetch.mockResolvedValue(resp);
+    const formData = new FormData();
+    const result = await submitLocalAnalysis(formData);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/agent/analyze/local",
+      expect.objectContaining({ method: "POST", body: formData }),
+    );
+    expect(result).not.toBeInstanceOf(Response);
+    expect(result.job_id).toBe("local-job-1");
   });
 });

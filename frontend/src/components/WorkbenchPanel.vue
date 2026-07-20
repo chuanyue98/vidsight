@@ -468,6 +468,7 @@ defineExpose({
             </button>
             <div style="height: 1px; background: var(--line); margin: 4px 0;" />
             <button
+              v-if="video?.platform !== 'local'"
               id="btn-wb-reanalyze"
               type="button"
               @click="emit('reanalyze', props.data.video?.id || props.videoId)"
@@ -475,11 +476,21 @@ defineExpose({
               <span class="material-symbols-outlined mi-sm">refresh</span>重新解析
             </button>
             <button
+              v-if="video?.platform !== 'local'"
               id="btn-wb-retranscribe"
               type="button"
               @click="emit('retranscribe', props.data.video?.id || props.videoId)"
             >
               <span class="material-symbols-outlined mi-sm">mic</span>重新 ASR
+            </button>
+            <button
+              v-else
+              id="btn-wb-reanalyze-disabled"
+              type="button"
+              disabled
+              title="本地上传的文件未保留原始文件，无法重新解析，请重新上传"
+            >
+              <span class="material-symbols-outlined mi-sm">block</span>本地文件不支持重新解析
             </button>
             <div style="height: 1px; background: var(--line); margin: 4px 0;" />
             <button

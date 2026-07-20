@@ -131,7 +131,10 @@ async def test_analyze_mock(client):
         
         assert any(e.get("done") is True for e in events), f"Done event not found. Events: {events}"
         payload = next(e["payload"] for e in events if e.get("done"))
-        assert payload["video"]["id"] == "BV123"
+        # entry_id is namespaced by platform (see web.analysis.build_entry_id) so
+        # cross-platform id collisions and bilibili multi-part pages can't overwrite
+        # each other's record.
+        assert payload["video"]["id"] == "bilibili:BV123"
         assert mock_save.called
 
 @pytest.mark.anyio

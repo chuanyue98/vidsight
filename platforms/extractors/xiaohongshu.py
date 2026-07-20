@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import tempfile
 import urllib.parse
@@ -12,6 +13,12 @@ from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
+
+logger = logging.getLogger(__name__)
+
+# Caps how many images from one note get OCR'd -- a note with an unusually
+# large gallery shouldn't trigger unbounded sequential downloads + OCR calls.
+MAX_OCR_IMAGES = 20
 
 
 def match(url: str) -> bool:
@@ -66,11 +73,18 @@ def extract(url: str) -> ContentItem:
 
     ocr_text = ""
     if images:
+        ocr_images_urls = images[:MAX_OCR_IMAGES]
+        if len(images) > MAX_OCR_IMAGES:
+            logger.warning(
+                "Note %s has %d images, only OCR-ing the first %d",
+                note_id, len(images), MAX_OCR_IMAGES,
+            )
         with tempfile.TemporaryDirectory(prefix="vidsight-xhs-ocr-") as temp_dir:
             try:
-                image_paths = [download_image(url, Path(temp_dir)) for url in images]
+                image_paths = [download_image(url, Path(temp_dir)) for url in ocr_images_urls]
                 ocr_text = ocr_images(image_paths)
             except Exception:
+                logger.warning("OCR failed for note %s", note_id, exc_info=True)
                 ocr_text = ""
 
     if ocr_text:

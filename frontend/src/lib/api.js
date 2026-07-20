@@ -340,12 +340,21 @@ export const submitAgentAnalysis = (payload) =>
     "提交解析任务失败",
   );
 
+// Large uploads (up to the server's configured limit) can take much longer than
+// the default 30s fetch timeout to transfer, so this gets a generous ceiling.
+const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+
 export const submitLocalAnalysis = (formData, signal) =>
-  checkedFetch("/api/agent/analyze/local", {
-    method: "POST",
-    body: formData,
-    signal,
-  });
+  fetchJson(
+    "/api/agent/analyze/local",
+    {
+      method: "POST",
+      body: formData,
+      signal,
+    },
+    "提交本地文件解析失败",
+    UPLOAD_TIMEOUT_MS,
+  );
 
 export const getAgentJobStatus = (jobId, signal) =>
   fetchJson(`/api/agent/jobs/${jobId}`, { signal });

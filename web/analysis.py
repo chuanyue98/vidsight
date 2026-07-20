@@ -56,6 +56,23 @@ class AnalysisDependencies:
     update_analysis_pic: Callable[[str, str, Path], None]
 
 
+def build_entry_id(platform: str, info: ContentInfo) -> str:
+    """Namespace the DB primary key / archive dir name for a NEW record by
+    platform (and, for multi-part content like bilibili `?p=2`, by page).
+
+    Without this, two platforms that happen to emit the same raw external_id
+    collide, and bilibili's different pages of the same BV share one bare
+    bvid id and overwrite each other. This only changes how new ids are
+    minted -- existing rows already in the DB keep their old bare-external_id
+    primary key, so no migration/backfill is needed.
+    """
+    external_id = info.external_id or "local"
+    page_no = (info.metadata or {}).get("page_no")
+    if page_no and page_no != 1:
+        return f"{platform}:{external_id}:p{page_no}"
+    return f"{platform}:{external_id}"
+
+
 def _sync_request_from_config(config: AnalyzeRequest) -> "SyncRequest":
     """Extract sync-related fields from an AnalyzeRequest into a SyncRequest."""
     return SyncRequest(
@@ -101,7 +118,7 @@ class AnalysisService:
                 config.zhihu_cookies,
             )
             info = content.info
-            entry_id = info.external_id or "local"
+            entry_id = build_entry_id(content.platform, info)
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
             await _ensure_connected()
 
