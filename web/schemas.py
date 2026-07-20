@@ -10,6 +10,7 @@ DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_ASR_MODEL = "base"
 DEFAULT_ASR_LANGUAGE = "Chinese"
 DEFAULT_ASR_BACKEND = "faster-whisper"
+DEFAULT_ASR_API_BASE = "https://api.openai.com/v1"
 DEFAULT_MAX_INPUT_CHARS = 20000
 DEFAULT_CHUNK_CHARS = 7000
 
@@ -23,6 +24,11 @@ def resolve_api_key(client_key: str) -> str:
         or os.getenv("DEEPSEEK_API_KEY")
         or os.getenv("DeepSeek-API_KEY", "")
     )
+
+
+def resolve_asr_api_key(client_key: str) -> str:
+    """Same fallback pattern as resolve_api_key, for the cloud ASR endpoint."""
+    return client_key.strip() or os.getenv("ASR_API_KEY", "")
 
 
 class AnalyzeRequest(BaseModel):
@@ -39,6 +45,8 @@ class AnalyzeRequest(BaseModel):
     asr_model: str = DEFAULT_ASR_MODEL
     asr_language: str = DEFAULT_ASR_LANGUAGE
     asr_backend: str = DEFAULT_ASR_BACKEND
+    asr_api_base: str = DEFAULT_ASR_API_BASE
+    asr_api_key: str = ""
     work_dir: str = ""
     keep_files: bool = False
     allow_asr: bool = True
@@ -62,6 +70,9 @@ class AnalyzeRequest(BaseModel):
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key)
+
+    def effective_asr_api_key(self) -> str:
+        return resolve_asr_api_key(self.asr_api_key)
 
 
 class AskRequest(BaseModel):

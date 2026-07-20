@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from web.analysis import AnalysisService
 from web.schemas import (
     DEFAULT_API_BASE,
+    DEFAULT_ASR_API_BASE,
     DEFAULT_ASR_BACKEND,
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
@@ -446,6 +447,8 @@ async def analyze_local_file_endpoint(
     asr_model: str = Form(DEFAULT_ASR_MODEL),
     asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
     asr_backend: str = Form(DEFAULT_ASR_BACKEND),
+    asr_api_base: str = Form(DEFAULT_ASR_API_BASE),
+    asr_api_key: str = Form(""),
     notion_api_key: str = Form(""),
     notion_parent_id: str = Form(""),
     obsidian_vault_path: str = Form(""),
@@ -484,6 +487,8 @@ async def analyze_local_file_endpoint(
         asr_model=asr_model,
         asr_language=asr_language,
         asr_backend=asr_backend,
+        asr_api_base=asr_api_base,
+        asr_api_key=asr_api_key,
         notion_api_key=notion_api_key,
         notion_parent_id=notion_parent_id,
         obsidian_vault_path=obsidian_vault_path,

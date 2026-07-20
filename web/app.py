@@ -103,6 +103,7 @@ from web.library import (
 )
 from web.schemas import (
     DEFAULT_API_BASE,
+    DEFAULT_ASR_API_BASE,
     DEFAULT_ASR_BACKEND,
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
@@ -230,7 +231,8 @@ async def get_config() -> dict[str, bool]:
     # The server uses its env key internally as a fallback (see
     # AnalyzeRequest.effective_api_key); exposing it would leak it to any client.
     has_key = bool(os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY"))
-    return {"has_env_api_key": has_key}
+    has_asr_key = bool(os.getenv("ASR_API_KEY"))
+    return {"has_env_api_key": has_key, "has_env_asr_api_key": has_asr_key}
 
 
 @app.post("/api/analyses/{id}/resummarize")
@@ -476,6 +478,8 @@ async def analyze_local(
     asr_model: str = Form(DEFAULT_ASR_MODEL),
     asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
     asr_backend: str = Form(DEFAULT_ASR_BACKEND),
+    asr_api_base: str = Form(DEFAULT_ASR_API_BASE),
+    asr_api_key: str = Form(""),
     notion_api_key: str = Form(""),
     notion_parent_id: str = Form(""),
     obsidian_vault_path: str = Form(""),
@@ -507,6 +511,8 @@ async def analyze_local(
         asr_model=asr_model,
         asr_language=asr_language,
         asr_backend=asr_backend,
+        asr_api_base=asr_api_base,
+        asr_api_key=asr_api_key,
         notion_api_key=notion_api_key,
         notion_parent_id=notion_parent_id,
         obsidian_vault_path=obsidian_vault_path,

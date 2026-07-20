@@ -1,4 +1,5 @@
-"""Local speech-to-text via faster-whisper / funasr, plus URL/file transcribe flows."""
+"""Speech-to-text via faster-whisper / funasr (local) or an OpenAI-compatible
+cloud ASR endpoint, plus URL/file transcribe flows."""
 
 from __future__ import annotations
 
@@ -10,8 +11,11 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from core.models import SubtitleLine, VideoSummaryError
 from core.net import download_audio
@@ -23,6 +27,8 @@ _MAX_CACHED_WHISPER_MODELS = 2
 _FUNASR_BACKENDS = {"funasr"}
 _FUNASR_PYTHON_ENV = "VIDSIGHT_FUNASR_PYTHON"
 _WHISPER_BACKENDS = {"faster-whisper", "whisper", "openai-whisper"}
+_CLOUD_BACKENDS = {"cloud", "openai", "openai-asr"}
+_DEFAULT_CLOUD_ASR_MODEL = "whisper-1"
 _FUNASR_MODEL_ALIASES = {
     "sensevoicesmall": "iic/SenseVoiceSmall",
     "sense-voice": "iic/SenseVoiceSmall",
@@ -197,6 +203,8 @@ def normalize_backend(value: str) -> str:
         return "faster-whisper"
     if backend in _FUNASR_BACKENDS:
         return "funasr"
+    if backend in _CLOUD_BACKENDS:
+        return "cloud"
     if backend in _WHISPER_BACKENDS:
         return "faster-whisper"
     return "faster-whisper"
@@ -214,6 +222,8 @@ def select_asr_model(
         return model
     if backend == "funasr":
         return "paraformer-zh"
+    if backend == "cloud":
+        return _DEFAULT_CLOUD_ASR_MODEL
     if duration is None:
         return "base"
     if duration < 120:
@@ -234,10 +244,16 @@ def transcribe_audio(
     language: str,
     progress_callback=None,
     backend: str = "faster-whisper",
+    api_base: str = "",
+    api_key: str = "",
 ) -> list[SubtitleLine]:
     backend = normalize_backend(backend)
     if backend == "funasr":
         return transcribe_with_funasr(audio_path, work_dir, language, progress_callback, model)
+    if backend == "cloud":
+        return transcribe_with_cloud_asr(
+            audio_path, work_dir, language, progress_callback, model, api_base, api_key
+        )
     whisper = get_whisper_model(model)
     segments, info = whisper.transcribe(
         str(audio_path),
@@ -317,6 +333,81 @@ def transcribe_with_funasr(
     return lines
 
 
+def normalize_asr_api_base(api_base: str) -> str:
+    value = api_base.strip().rstrip("/")
+    # Only append /v1 when the URL has no path of its own, so custom endpoints
+    # (e.g. a proxy at https://host/v2 or https://host/custom/path) are left intact.
+    parsed = urllib.parse.urlparse(value)
+    if not parsed.path or parsed.path == "/":
+        value = value + "/v1"
+    return value
+
+
+def transcribe_with_cloud_asr(
+    audio_path: Path,
+    work_dir: Path,
+    language: str,
+    progress_callback=None,
+    model: str = _DEFAULT_CLOUD_ASR_MODEL,
+    api_base: str = "",
+    api_key: str = "",
+) -> list[SubtitleLine]:
+    """Transcribe via any OpenAI-compatible `/audio/transcriptions` endpoint."""
+    if not api_base.strip():
+        raise VideoSummaryError("未配置云端 ASR 接口地址 (asr_api_base)。")
+    url = f"{normalize_asr_api_base(api_base)}/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    data: dict[str, str] = {"model": model or _DEFAULT_CLOUD_ASR_MODEL, "response_format": "verbose_json"}
+    lang = normalize_asr_language(language)
+    if lang:
+        data["language"] = lang
+
+    # Split connect vs. read timeout so an unreachable server fails fast instead of
+    # tying up a thread-pool worker for the full read timeout.
+    timeout = httpx.Timeout(600.0, connect=15.0)
+    try:
+        with audio_path.open("rb") as handle:
+            files = {"file": (audio_path.name, handle, "application/octet-stream")}
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(url, headers=headers, data=data, files=files)
+        response.raise_for_status()
+        payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:200] if exc.response is not None else ""
+        raise VideoSummaryError(f"云端 ASR 请求失败: HTTP {exc.response.status_code} {detail}") from exc
+    except httpx.HTTPError as exc:
+        raise VideoSummaryError(f"云端 ASR 请求失败: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise VideoSummaryError("云端 ASR 返回了无法解析的 JSON") from exc
+
+    if not isinstance(payload, dict):
+        raise VideoSummaryError("云端 ASR 返回了无效的 JSON 格式（期望是一个 JSON 对象）")
+
+    segments = payload.get("segments")
+    if not isinstance(segments, list):
+        segments = []
+    lines = [
+        SubtitleLine(start=float(seg.get("start", 0) or 0), end=float(seg.get("end", 0) or 0), text=text)
+        for seg in segments
+        if isinstance(seg, dict) and (text := (seg.get("text") or "").strip())
+    ]
+    if not lines:
+        text = (payload.get("text") or "").strip()
+        if text:
+            duration = float(payload.get("duration") or 0)
+            lines = [SubtitleLine(start=0.0, end=duration, text=text)]
+
+    if progress_callback is not None and lines:
+        total = max(line.end for line in lines)
+        if total > 0:
+            progress_callback(total, total)
+
+    transcript = "\n".join(line.text for line in lines)
+    transcript_path = work_dir / f"{audio_path.stem}.txt"
+    transcript_path.write_text(transcript, encoding="utf-8")
+    return lines
+
+
 def normalize_asr_language(language: str) -> str | None:
     value = language.strip().lower()
     if not value or value == "auto":
@@ -333,17 +424,23 @@ def transcribe_video_url(
     language: str,
     progress_callback=None,
     backend: str = "faster-whisper",
+    api_base: str = "",
+    api_key: str = "",
 ) -> list[SubtitleLine]:
     if work_dir:
         directory = Path(work_dir)
         directory.mkdir(parents=True, exist_ok=True)
         audio_path = download_audio(url, directory)
-        transcript = transcribe_audio(audio_path, directory, model, language, progress_callback, backend)
+        transcript = transcribe_audio(
+            audio_path, directory, model, language, progress_callback, backend, api_base, api_key
+        )
     else:
         with tempfile.TemporaryDirectory(prefix="video-summarizer-") as temp_dir:
             directory = Path(temp_dir)
             audio_path = download_audio(url, directory)
-            transcript = transcribe_audio(audio_path, directory, model, language, progress_callback, backend)
+            transcript = transcribe_audio(
+                audio_path, directory, model, language, progress_callback, backend, api_base, api_key
+            )
             if keep_files:
                 keep_dir = Path("video-summarizer-work")
                 keep_dir.mkdir(exist_ok=True)
@@ -361,7 +458,11 @@ def transcribe_local_file(
     language: str,
     progress_callback=None,
     backend: str = "faster-whisper",
+    api_base: str = "",
+    api_key: str = "",
 ) -> list[SubtitleLine]:
     if not file_path.is_file():
         raise VideoSummaryError(f"文件不存在或不是有效文件: {file_path}")
-    return transcribe_audio(file_path, work_dir, model, language, progress_callback, backend)
+    return transcribe_audio(
+        file_path, work_dir, model, language, progress_callback, backend, api_base, api_key
+    )

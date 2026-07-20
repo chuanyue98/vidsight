@@ -230,6 +230,8 @@ class AnalysisService:
                 language=config.asr_language,
                 progress_callback=progress_callback,
                 backend=config.asr_backend,
+                api_base=config.asr_api_base,
+                api_key=config.effective_asr_api_key(),
             )
 
     async def analyze_local_file(
@@ -351,6 +353,8 @@ class AnalysisService:
                 config.asr_language,
                 progress_callback=progress_callback,
                 backend=config.asr_backend,
+                api_base=config.asr_api_base,
+                api_key=config.effective_asr_api_key(),
             )
 
         safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
@@ -364,6 +368,8 @@ class AnalysisService:
                     config.asr_language,
                     progress_callback=progress_callback,
                     backend=config.asr_backend,
+                    api_base=config.asr_api_base,
+                    api_key=config.effective_asr_api_key(),
                 ), cached_video_path
 
         actual_work_dir = Path(config.work_dir).expanduser() if config.work_dir.strip() else None

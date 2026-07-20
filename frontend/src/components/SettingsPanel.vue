@@ -56,11 +56,24 @@ const ASR_BACKENDS = {
 const ASR_BACKEND_DEFAULTS = {
   "faster-whisper": "base",
   funasr: "paraformer-zh",
+  cloud: "whisper-1",
 };
+
+const KNOWN_LOCAL_ASR_MODELS = new Set(
+  [...ASR_BACKENDS["faster-whisper"], ...ASR_BACKENDS.funasr].map((o) => o.value)
+);
 
 watch(
   () => form.asr_backend,
   (backend) => {
+    if (backend === "cloud") {
+      // Cloud model id is free text (provider-dependent); only replace it if it's
+      // a leftover local preset, not a value the user typed for the cloud provider.
+      if (!form.asr_model || KNOWN_LOCAL_ASR_MODELS.has(form.asr_model)) {
+        form.asr_model = ASR_BACKEND_DEFAULTS.cloud;
+      }
+      return;
+    }
     const allowed = (ASR_BACKENDS[backend] || []).map((o) => o.value);
     if (!allowed.includes(form.asr_model)) {
       form.asr_model = ASR_BACKEND_DEFAULTS[backend] || allowed[0] || "";
@@ -498,14 +511,18 @@ onBeforeUnmount(() => observer?.disconnect());
               <option value="funasr">
                 funasr (paraformer-zh)
               </option>
+              <option value="cloud">
+                云端 ASR (OpenAI 兼容接口)
+              </option>
             </select>
           </div>
           <div>
             <label
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
-            >ASR 模型 (Whisper)</label>
+            >ASR 模型{{ form.asr_backend === 'cloud' ? '' : ' (Whisper)' }}</label>
             <select
+              v-if="form.asr_backend !== 'cloud'"
               id="asr_model"
               v-model="form.asr_model"
               class="vs-url"
@@ -519,6 +536,15 @@ onBeforeUnmount(() => observer?.disconnect());
                 {{ option.label }}
               </option>
             </select>
+            <input
+              v-else
+              id="asr_model"
+              v-model="form.asr_model"
+              type="text"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="whisper-1"
+            >
           </div>
         </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
@@ -535,6 +561,45 @@ onBeforeUnmount(() => observer?.disconnect());
               style="width: 100%; padding: 8px 12px;"
               placeholder="Chinese"
             >
+          </div>
+        </div>
+        <div
+          v-if="form.asr_backend === 'cloud'"
+          style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;"
+        >
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >云端 ASR API Base</label>
+            <input
+              id="asr_api_base"
+              v-model="form.asr_api_base"
+              type="text"
+              class="vs-url"
+              style="width: 100%; padding: 8px 12px;"
+              placeholder="https://api.openai.com/v1"
+            >
+          </div>
+          <div>
+            <label
+              class="vs-eyebrow"
+              style="display: block; margin-bottom: 6px;"
+            >云端 ASR API Key</label>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <input
+                id="asr_api_key"
+                v-model="form.asr_api_key"
+                type="password"
+                class="vs-url"
+                style="flex: 1; padding: 8px 12px;"
+                placeholder="保存在浏览器本地"
+              >
+              <span
+                v-if="form.asr_api_key"
+                style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+              >✓ 已配置</span>
+            </div>
           </div>
         </div>
       </div>
