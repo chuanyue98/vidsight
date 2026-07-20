@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -334,7 +335,10 @@ def transcribe_with_funasr(
 
 def normalize_asr_api_base(api_base: str) -> str:
     value = api_base.strip().rstrip("/")
-    if not value.endswith("/v1"):
+    # Only append /v1 when the URL has no path of its own, so custom endpoints
+    # (e.g. a proxy at https://host/v2 or https://host/custom/path) are left intact.
+    parsed = urllib.parse.urlparse(value)
+    if not parsed.path or parsed.path == "/":
         value = value + "/v1"
     return value
 
@@ -358,10 +362,13 @@ def transcribe_with_cloud_asr(
     if lang:
         data["language"] = lang
 
+    # Split connect vs. read timeout so an unreachable server fails fast instead of
+    # tying up a thread-pool worker for the full read timeout.
+    timeout = httpx.Timeout(600.0, connect=15.0)
     try:
         with audio_path.open("rb") as handle:
             files = {"file": (audio_path.name, handle, "application/octet-stream")}
-            with httpx.Client(timeout=600.0) as client:
+            with httpx.Client(timeout=timeout) as client:
                 response = client.post(url, headers=headers, data=data, files=files)
         response.raise_for_status()
         payload = response.json()
@@ -373,11 +380,16 @@ def transcribe_with_cloud_asr(
     except json.JSONDecodeError as exc:
         raise VideoSummaryError("云端 ASR 返回了无法解析的 JSON") from exc
 
-    segments = payload.get("segments") or []
+    if not isinstance(payload, dict):
+        raise VideoSummaryError("云端 ASR 返回了无效的 JSON 格式（期望是一个 JSON 对象）")
+
+    segments = payload.get("segments")
+    if not isinstance(segments, list):
+        segments = []
     lines = [
         SubtitleLine(start=float(seg.get("start", 0) or 0), end=float(seg.get("end", 0) or 0), text=text)
         for seg in segments
-        if (text := (seg.get("text") or "").strip())
+        if isinstance(seg, dict) and (text := (seg.get("text") or "").strip())
     ]
     if not lines:
         text = (payload.get("text") or "").strip()

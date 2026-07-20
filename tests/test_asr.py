@@ -10,6 +10,7 @@ import pytest
 from core.asr import (
     _WHISPER_MODELS,
     get_whisper_model,
+    normalize_asr_api_base,
     normalize_asr_language,
     normalize_backend,
     transcribe_audio,
@@ -452,6 +453,22 @@ class TestNormalizeBackendCloud:
         assert normalize_backend("openai-asr") == "cloud"
 
 
+class TestNormalizeAsrApiBase:
+    def test_appends_v1_when_no_path(self):
+        assert normalize_asr_api_base("https://api.openai.com") == "https://api.openai.com/v1"
+        assert normalize_asr_api_base("https://api.openai.com/") == "https://api.openai.com/v1"
+
+    def test_leaves_v1_suffix_unchanged(self):
+        assert normalize_asr_api_base("https://api.openai.com/v1") == "https://api.openai.com/v1"
+
+    def test_preserves_custom_path(self):
+        assert normalize_asr_api_base("https://api.example.com/v2") == "https://api.example.com/v2"
+        assert (
+            normalize_asr_api_base("http://localhost:8080/custom/path")
+            == "http://localhost:8080/custom/path"
+        )
+
+
 def _mock_httpx_client(response):
     mock_client = MagicMock()
     mock_client.__enter__.return_value = mock_client
@@ -556,6 +573,37 @@ class TestTranscribeWithCloudAsr:
                 transcribe_with_cloud_asr(
                     audio_path, tmp_path, "en", api_base="https://api.openai.com/v1"
                 )
+
+    def test_non_dict_payload_raises_video_summary_error(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = ["not", "a", "dict"]
+
+        with patch("core.asr.httpx.Client", return_value=_mock_httpx_client(mock_response)):
+            with pytest.raises(VideoSummaryError, match="无效的 JSON 格式"):
+                transcribe_with_cloud_asr(
+                    audio_path, tmp_path, "en", api_base="https://api.openai.com/v1"
+                )
+
+    def test_non_list_segments_falls_back_to_plain_text(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.write_bytes(b"fake-audio")
+        mock_response = MagicMock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {
+            "segments": {"not": "a list"},
+            "text": "fallback transcript",
+            "duration": 2.0,
+        }
+
+        with patch("core.asr.httpx.Client", return_value=_mock_httpx_client(mock_response)):
+            result = transcribe_with_cloud_asr(
+                audio_path, tmp_path, "en", api_base="https://api.openai.com/v1"
+            )
+
+        assert result == [SubtitleLine(start=0.0, end=2.0, text="fallback transcript")]
 
 
 class TestTranscribeAudioDispatchesToCloud:
