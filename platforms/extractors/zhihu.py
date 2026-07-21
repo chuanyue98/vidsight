@@ -98,6 +98,12 @@ def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[st
         except json.JSONDecodeError as exc:
             raise VideoSummaryError("知乎收藏夹接口返回的不是有效 JSON，可能触发了反爬或需要登录。") from exc
 
+        if not isinstance(payload, dict):
+            raise VideoSummaryError("知乎收藏夹接口返回的数据格式不正确。")
+        if "error" in payload:
+            error_message = (payload["error"] or {}).get("message") or "未知错误"
+            raise VideoSummaryError(f"知乎收藏夹接口返回错误: {error_message}")
+
         page_items = payload.get("data") or []
         if not page_items:
             break

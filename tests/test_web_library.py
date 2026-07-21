@@ -529,6 +529,16 @@ class TestExistingAnalysisIds:
         result = library.existing_analysis_ids(["zhihu:222", "zhihu:444"], db)
         assert result == {"zhihu:222"}
 
+    def test_chunks_queries_beyond_sqlite_variable_limit(self, db):
+        # SQLite defaults to a 999-bound-parameter cap per statement; a
+        # single unchunked `IN (...)` over more ids than that would raise
+        # sqlite3.OperationalError. 1500 ids forces at least two chunks.
+        ids = [f"zhihu:{i}" for i in range(1500)]
+        for saved in (ids[0], ids[999], ids[1499]):
+            _insert(db, id=saved)
+        result = library.existing_analysis_ids(ids, db)
+        assert result == {ids[0], ids[999], ids[1499]}
+
     def test_no_matches_returns_empty_set(self, db):
         _insert(db, id="zhihu:222")
         assert library.existing_analysis_ids(["zhihu:999"], db) == set()

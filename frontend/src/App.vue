@@ -350,7 +350,7 @@ defineExpose({
       </section>
 
       <section
-        v-show="store.activeScreen === 'collection'"
+        v-if="store.activeScreen === 'collection'"
         id="screen-collection"
         class="vs-screen"
         style="flex-direction: column; padding: 24px 32px;"

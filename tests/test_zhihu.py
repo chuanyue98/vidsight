@@ -431,3 +431,25 @@ def test_extract_collection_invalid_json_raises(monkeypatch):
     monkeypatch.setattr(zhihu, "fetch_page", lambda url, raw_cookies=None: ("not json", url))
     with pytest.raises(VideoSummaryError, match="不是有效 JSON"):
         zhihu.extract_collection("https://www.zhihu.com/collection/555")
+
+
+def test_extract_collection_error_field_raises_instead_of_empty(monkeypatch):
+    # 知乎接口报错时是 HTTP 200 + {"error": {...}}，不是 HTTP 状态码错误，
+    # 也不是 {"data": [...]}；不能被静默当成"收藏夹为空"。
+    payload = json.dumps({"error": {"need_login": True, "message": "请先登录"}})
+    monkeypatch.setattr(zhihu, "fetch_page", lambda url, raw_cookies=None: (payload, url))
+    with pytest.raises(VideoSummaryError, match="请先登录"):
+        zhihu.extract_collection("https://www.zhihu.com/collection/555")
+
+
+def test_extract_collection_error_field_without_message_uses_fallback(monkeypatch):
+    payload = json.dumps({"error": {"need_login": True}})
+    monkeypatch.setattr(zhihu, "fetch_page", lambda url, raw_cookies=None: (payload, url))
+    with pytest.raises(VideoSummaryError, match="未知错误"):
+        zhihu.extract_collection("https://www.zhihu.com/collection/555")
+
+
+def test_extract_collection_non_dict_payload_raises(monkeypatch):
+    monkeypatch.setattr(zhihu, "fetch_page", lambda url, raw_cookies=None: ("[1, 2, 3]", url))
+    with pytest.raises(VideoSummaryError, match="数据格式不正确"):
+        zhihu.extract_collection("https://www.zhihu.com/collection/555")

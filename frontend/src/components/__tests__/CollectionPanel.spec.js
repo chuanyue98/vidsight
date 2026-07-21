@@ -65,6 +65,16 @@ describe("CollectionPanel", () => {
     expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("3");
   });
 
+  it("直接点击复选框本身也能切换勾选状态（而不只是点这一行的其它地方）", async () => {
+    const wrapper = await mountResolved();
+    const firstRow = wrapper.findAll(".vs-playlist-item")[0];
+    expect(firstRow.find("input[type=checkbox]").element.checked).toBe(true);
+
+    await firstRow.find("input[type=checkbox]").trigger("click");
+    expect(firstRow.find("input[type=checkbox]").element.checked).toBe(false);
+    expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("1");
+  });
+
   it("点击批量解析时发出选中的 URL 列表", async () => {
     const wrapper = await mountResolved();
     await wrapper.get("#btn-collection-batch-parse").trigger("click");

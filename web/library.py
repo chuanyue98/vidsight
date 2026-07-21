@@ -474,10 +474,17 @@ def existing_analysis_ids(ids: list[str], db_path: Path) -> set[str]:
     (and re-spending LLM tokens on) content that's already in the library."""
     if not ids:
         return set()
+    # SQLite caps bound parameters per statement at 999 by default; a large
+    # collection/playlist import can exceed that in one IN (...) clause.
+    chunk_size = 999
+    existing: set[str] = set()
     with _connect(db_path) as conn:
-        placeholders = ",".join("?" for _ in ids)
-        rows = conn.execute(f"SELECT id FROM analyses WHERE id IN ({placeholders})", ids).fetchall()
-        return {row[0] for row in rows}
+        for start in range(0, len(ids), chunk_size):
+            chunk = ids[start : start + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(f"SELECT id FROM analyses WHERE id IN ({placeholders})", chunk).fetchall()
+            existing.update(row[0] for row in rows)
+    return existing
 
 
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:

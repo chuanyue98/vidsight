@@ -177,7 +177,7 @@ function submit() {
       <input
         type="checkbox"
         :checked="selected.has(item.url)"
-        @click.stop
+        @click.stop="toggleItem(item.url)"
       >
       <span class="vs-playlist-title">{{ item.title }}</span>
       <span
