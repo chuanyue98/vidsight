@@ -139,3 +139,24 @@ describe("HomeScreen AI toggle", () => {
     expect(wrapper.get("#home-ai-toggle-hint").exists()).toBe(true);
   });
 });
+
+describe("HomeScreen playlist/collection mode", () => {
+  it("点击解析列表时发出 resolve-list 事件，而不是自己拉取列表", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    await wrapper.get("#mode-playlist-btn").trigger("click");
+    await wrapper.get("#home-url-input-pl").setValue("https://www.zhihu.com/collection/123");
+    await wrapper.get("#btn-home-parse-playlist").trigger("click");
+
+    expect(wrapper.emitted("resolve-list")).toEqual([["https://www.zhihu.com/collection/123"]]);
+    expect(wrapper.get("#home-url-input-pl").element.value).toBe("");
+  });
+
+  it("列表链接为空时报错，不发出事件", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    await wrapper.get("#mode-playlist-btn").trigger("click");
+    await wrapper.get("#btn-home-parse-playlist").trigger("click");
+
+    expect(wrapper.emitted("resolve-list")).toBeUndefined();
+    expect(wrapper.text()).toContain("请输入链接");
+  });
+});

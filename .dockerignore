@@ -2,8 +2,12 @@
 .git
 .gitignore
 
-# Node / frontend build deps (web/static is committed and used directly)
+# Node / frontend build deps (the frontend build stage installs its own deps
+# and produces web/static/ fresh; no need to ship node_modules or a stale
+# local build into the build context)
 node_modules
+web/static/assets
+web/static/index.html
 
 # Python virtualenv and caches
 .venv

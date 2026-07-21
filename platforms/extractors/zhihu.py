@@ -4,10 +4,12 @@ import http.cookiejar
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
 
@@ -21,7 +23,16 @@ from ..htmlblocks import (
     images_from_blocks,
 )
 
-__all__ = ["match", "extract", "parse_cookie_header"]
+__all__ = [
+    "match",
+    "extract",
+    "match_collection",
+    "extract_collection",
+    "parse_cookie_header",
+]
+
+COLLECTION_ITEMS_PAGE_SIZE = 20
+COLLECTION_ITEMS_MAX = 500
 
 
 def match(url: str) -> bool:
@@ -44,6 +55,105 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
         return extract_article(state, final_url)
     
     raise VideoSummaryError("未能从知乎页面中提取到有效内容。目前仅支持回答（Answer）和专栏文章（Article）。")
+
+
+def match_collection(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return (
+        parsed.netloc.endswith("zhihu.com")
+        and not parsed.netloc.startswith("link.")
+        and parse_collection_id(url) is not None
+    )
+
+
+def parse_collection_id(url: str) -> str | None:
+    match_obj = re.search(r"/collection/(\d+)", urllib.parse.urlparse(url).path)
+    return match_obj.group(1) if match_obj else None
+
+
+def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[str, Any]]:
+    """List a 收藏夹 (collection)'s entries as flat {title, url, duration,
+    thumbnail, platform} dicts, in the same shape `platforms.extractors.ytdlp
+    .extract_playlist` uses -- so the resolve-and-pick-items UI can treat
+    playlists and collections identically. Only answer/article entries are
+    included since those are the only content types `extract()` can turn
+    into a record; pin/zvideo entries are skipped.
+    """
+    collection_id = parse_collection_id(url)
+    if not collection_id:
+        raise VideoSummaryError("未能从链接中解析出知乎收藏夹 ID。")
+
+    items: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    offset = 0
+
+    while len(items) < COLLECTION_ITEMS_MAX:
+        api_url = (
+            f"https://www.zhihu.com/api/v4/collections/{collection_id}/items"
+            f"?offset={offset}&limit={COLLECTION_ITEMS_PAGE_SIZE}"
+        )
+        body, _ = fetch_page(api_url, raw_cookies)
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise VideoSummaryError("知乎收藏夹接口返回的不是有效 JSON，可能触发了反爬或需要登录。") from exc
+
+        if not isinstance(payload, dict):
+            raise VideoSummaryError("知乎收藏夹接口返回的数据格式不正确。")
+        if "error" in payload:
+            error_message = (payload["error"] or {}).get("message") or "未知错误"
+            raise VideoSummaryError(f"知乎收藏夹接口返回错误: {error_message}")
+
+        page_items = payload.get("data") or []
+        if not page_items:
+            break
+        for raw_item in page_items:
+            entry = collection_entry_from_item(raw_item)
+            if entry and entry["url"] not in seen_urls:
+                seen_urls.add(entry["url"])
+                items.append(entry)
+
+        paging = payload.get("paging") or {}
+        if paging.get("is_end", True):
+            break
+        offset += COLLECTION_ITEMS_PAGE_SIZE
+        time.sleep(0.3)
+
+    return items
+
+
+def collection_entry_from_item(raw_item: dict[str, Any]) -> dict[str, Any] | None:
+    content = raw_item.get("content") or raw_item
+    content_type = content.get("type")
+
+    if content_type == "answer":
+        question = content.get("question") or {}
+        question_id = question.get("id") or content.get("question_id")
+        answer_id = content.get("id")
+        if not (question_id and answer_id):
+            return None
+        return {
+            "title": clean_text(question.get("title") or content.get("excerpt") or "知乎回答"),
+            "url": f"https://www.zhihu.com/question/{question_id}/answer/{answer_id}",
+            "duration": None,
+            "thumbnail": content.get("thumbnail") or None,
+            "platform": "zhihu",
+            "external_id": str(answer_id),
+        }
+    if content_type == "article":
+        article_id = content.get("id")
+        if not article_id:
+            return None
+        return {
+            "title": clean_text(content.get("title") or "知乎专栏"),
+            "url": content.get("url") or f"https://zhuanlan.zhihu.com/p/{article_id}",
+            "duration": None,
+            "thumbnail": content.get("image_url") or None,
+            "platform": "zhihu",
+            "external_id": str(article_id),
+        }
+    # 想法(pin)/视频(zvideo)等类型目前没有对应的正文提取器，先跳过。
+    return None
 
 
 def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
