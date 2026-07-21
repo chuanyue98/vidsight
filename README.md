@@ -57,7 +57,7 @@ Vite 默认运行在 `http://127.0.0.1:5173`，并把 `/api` 和 `/static` 代�
 npm run build
 ```
 
-构建产物输出到 `web/static/`（未提交进 git），由 `./serve` 托管；`./serve` 首次运行时若发现还没构建，会自动执行一次。
+构建产物输出到 `web/static/`（未提交进 git），由 `./serve` 托管；`./serve` 每次启动都会自动重新构建一次（很快，~200ms），保证跑的是最新前端代码，不需要手动执行 `npm run build`。
 
 ## CLI
 
@@ -216,7 +216,7 @@ CI 会运行：
 
 ## 开发提示
 
-- 本地运行 `./serve` 前需要先执行 `npm run build`（首次运行会自动构建）；`web/static/` 不提交进 git，Docker 构建时会自动编译前端，不需要手动处理。
+- `web/static/` 不提交进 git；`./serve` 每次启动都会自动重新构建前端，Docker 构建时也会自动编译，改完 `frontend/src/` 不需要手动 build 或提交产物。
 - 修改平台解析逻辑时，优先在 `platforms/` 增加适配器测试或 fixture。
 - 修改分析流程时，优先保持 `AnalysisService` 的 URL 分析和本地上传路径行为一致。
 - 本项目默认面向本地运行；如果要部署到局域网或公网，需要重新评估 API Key、Cookie 和归档文件的暴露边界。

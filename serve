@@ -13,17 +13,19 @@ else
   exit 1
 fi
 
-# web/static/ (the frontend build) isn't committed — build it on first run
-# (or after a `git pull` that removed a stale build) so this script works
-# straight after a fresh clone.
-if [ ! -f web/static/index.html ]; then
-  if ! command -v npm >/dev/null 2>&1; then
-    echo "前端尚未构建，且未找到 npm。请先安装 Node.js，再运行: npm ci && npm run build" >&2
-    exit 1
-  fi
-  echo "→ 首次运行，构建前端资源..."
+# web/static/ (the frontend build) isn't committed, so rebuild every launch
+# rather than only when missing -- the build is fast (~200ms) and this is the
+# only way to guarantee it reflects the current frontend/src/, e.g. right
+# after a `git pull` that changed frontend code but left an older build
+# sitting on disk (which "only build if missing" would silently keep serving).
+if command -v npm >/dev/null 2>&1; then
   [ -d node_modules ] || npm ci
   npm run build
+elif [ ! -f web/static/index.html ]; then
+  echo "前端尚未构建，且未找到 npm。请先安装 Node.js，再运行: npm ci && npm run build" >&2
+  exit 1
+else
+  echo "⚠ 未找到 npm，跳过前端重新构建，使用现有的 web/static/（可能不是最新）" >&2
 fi
 
 UV_CACHE_DIR=.uv-cache "$UV_BIN" run uvicorn web.app:app --host 127.0.0.1 --port 8527 "$@"
