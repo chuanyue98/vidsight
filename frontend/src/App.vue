@@ -4,6 +4,7 @@ import { router } from "./router.js";
 import { getAnalysisDetail } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
+import CollectionPanel from "./components/CollectionPanel.vue";
 import LibraryPanel from "./components/LibraryPanel.vue";
 import ProcessingPanel from "./components/ProcessingPanel.vue";
 import WorkbenchPanel from "./components/WorkbenchPanel.vue";
@@ -26,7 +27,18 @@ function onImgError(id) {
 
 const processingPanelRef = ref(null);
 const workbenchPanelRef = ref(null);
+const collectionUrl = ref("");
 let stopRouteSync = null;
+
+function onResolveList(url) {
+  collectionUrl.value = url;
+  showScreen("collection");
+}
+
+function onCollectionBatchParse(urls) {
+  showScreen("processing");
+  processingPanelRef.value?.startBatchParse(urls);
+}
 
 async function loadLibrary() {
   const result = await store.loadLibrary();
@@ -332,8 +344,21 @@ defineExpose({
           :active="store.activeScreen === 'home'"
           @parse="processingPanelRef?.startParse($event)"
           @upload="processingPanelRef?.handleFileUpload($event)"
-          @parse-batch="(urls) => { showScreen('processing'); processingPanelRef?.startBatchParse(urls); }"
+          @resolve-list="onResolveList"
           @open="viewDetail"
+        />
+      </section>
+
+      <section
+        v-show="store.activeScreen === 'collection'"
+        id="screen-collection"
+        class="vs-screen"
+        style="flex-direction: column; padding: 24px 32px;"
+      >
+        <CollectionPanel
+          :url="collectionUrl"
+          @back="showScreen('home')"
+          @parse-batch="onCollectionBatchParse"
         />
       </section>
 

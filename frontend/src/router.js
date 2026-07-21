@@ -21,6 +21,11 @@ const routes = [
     component: { render: () => null }
   },
   {
+    path: '/collection',
+    name: 'collection',
+    component: { render: () => null }
+  },
+  {
     path: '/settings',
     name: 'settings',
     component: { render: () => null }

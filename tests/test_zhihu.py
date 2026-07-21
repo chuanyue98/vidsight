@@ -320,3 +320,114 @@ def test_parse_answer_id_no_match():
 
 def test_parse_article_id_no_match():
     assert zhihu.parse_article_id("https://www.zhihu.com/question/1/answer/2") is None
+
+
+def test_match_collection():
+    assert zhihu.match_collection("https://www.zhihu.com/collection/123456")
+    assert not zhihu.match_collection("https://www.zhihu.com/question/1/answer/2")
+    assert not zhihu.match_collection("https://link.zhihu.com/collection/123456")
+    assert not zhihu.match_collection("https://www.bilibili.com/collection/123")
+
+
+def test_parse_collection_id():
+    assert zhihu.parse_collection_id("https://www.zhihu.com/collection/123456") == "123456"
+    assert zhihu.parse_collection_id("https://www.zhihu.com/collection/123456?p=2") == "123456"
+    assert zhihu.parse_collection_id("https://www.zhihu.com/question/1/answer/2") is None
+
+
+def test_collection_entry_from_item_answer():
+    raw_item = {
+        "content": {
+            "type": "answer",
+            "id": 222,
+            "question": {"id": 111, "title": "怎样学习编程？"},
+        }
+    }
+    entry = zhihu.collection_entry_from_item(raw_item)
+    assert entry == {
+        "title": "怎样学习编程？",
+        "url": "https://www.zhihu.com/question/111/answer/222",
+        "duration": None,
+        "thumbnail": None,
+        "platform": "zhihu",
+        "external_id": "222",
+    }
+
+
+def test_collection_entry_from_item_article():
+    raw_item = {"content": {"type": "article", "id": 987654, "title": "专栏标题"}}
+    entry = zhihu.collection_entry_from_item(raw_item)
+    assert entry == {
+        "title": "专栏标题",
+        "url": "https://zhuanlan.zhihu.com/p/987654",
+        "duration": None,
+        "thumbnail": None,
+        "platform": "zhihu",
+        "external_id": "987654",
+    }
+
+
+def test_collection_entry_from_item_unsupported_type_returns_none():
+    assert zhihu.collection_entry_from_item({"content": {"type": "pin", "id": 1}}) is None
+    assert zhihu.collection_entry_from_item({"content": {"type": "zvideo", "id": 1}}) is None
+
+
+def test_collection_entry_from_item_missing_ids_returns_none():
+    assert zhihu.collection_entry_from_item({"content": {"type": "answer", "id": 222}}) is None
+    assert zhihu.collection_entry_from_item({"content": {"type": "article"}}) is None
+
+
+def test_extract_collection_paginates_until_is_end(monkeypatch):
+    pages = [
+        {
+            "data": [
+                {"content": {"type": "answer", "id": 1, "question": {"id": 10, "title": "Q1"}}},
+                {"content": {"type": "pin", "id": 2}},
+            ],
+            "paging": {"is_end": False},
+        },
+        {
+            "data": [
+                {"content": {"type": "article", "id": 3, "title": "A3"}},
+            ],
+            "paging": {"is_end": True},
+        },
+    ]
+    calls = []
+
+    def fake_fetch_page(url, raw_cookies=None):
+        calls.append(url)
+        page = pages[len(calls) - 1]
+        return json.dumps(page), url
+
+    monkeypatch.setattr(zhihu, "fetch_page", fake_fetch_page)
+    monkeypatch.setattr(zhihu.time, "sleep", lambda s: None)
+
+    items = zhihu.extract_collection("https://www.zhihu.com/collection/555")
+
+    assert len(calls) == 2
+    assert "offset=0" in calls[0]
+    assert "offset=20" in calls[1]
+    assert [item["url"] for item in items] == [
+        "https://www.zhihu.com/question/10/answer/1",
+        "https://zhuanlan.zhihu.com/p/3",
+    ]
+
+
+def test_extract_collection_stops_on_empty_page(monkeypatch):
+    def fake_fetch_page(url, raw_cookies=None):
+        return json.dumps({"data": [], "paging": {"is_end": False}}), url
+
+    monkeypatch.setattr(zhihu, "fetch_page", fake_fetch_page)
+    assert zhihu.extract_collection("https://www.zhihu.com/collection/555") == []
+
+
+def test_extract_collection_no_id_raises():
+    with pytest.raises(VideoSummaryError, match="收藏夹 ID"):
+        zhihu.extract_collection("https://www.zhihu.com/question/1/answer/2")
+
+
+def test_extract_collection_invalid_json_raises(monkeypatch):
+    monkeypatch.setattr(zhihu, "fetch_page", lambda url, raw_cookies=None: ("not json", url))
+    with pytest.raises(VideoSummaryError, match="不是有效 JSON"):
+        zhihu.extract_collection("https://www.zhihu.com/collection/555")

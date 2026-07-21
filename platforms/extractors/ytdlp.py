@@ -103,5 +103,6 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
             "duration": data.get("duration"),
             "thumbnail": data.get("thumbnail"),
             "platform": data.get("extractor_key") or data.get("extractor") or "yt-dlp",
+            "external_id": str(data["id"]) if data.get("id") else None,
         })
     return items

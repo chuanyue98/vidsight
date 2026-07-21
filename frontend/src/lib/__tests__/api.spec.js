@@ -7,7 +7,7 @@ import {
   listAnalyses, getAnalysisDetail, askQuestion,
   deleteAnalyses, clearAllAnalyses, syncAnalysis, rewriteSummary,
   proofreadSubtitles, listAvailableModels, submitAgentAnalysis,
-  getAgentJobStatus, submitLocalAnalysis,
+  getAgentJobStatus, submitLocalAnalysis, resolvePlaylist,
 } from "../api.js";
 
 beforeEach(() => {
@@ -298,6 +298,19 @@ describe("API endpoint functions", () => {
       body: JSON.stringify(payload),
     }));
     expect(result).toBe(resp);
+  });
+
+  it("resolvePlaylist posts url and stored zhihu_cookies", async () => {
+    localStorage.setItem("zhihu_cookies", "z_c0=abc");
+    const resp = { ok: true, json: vi.fn().mockResolvedValue({ items: [] }) };
+    fetch.mockResolvedValue(resp);
+    const result = await resolvePlaylist("https://www.zhihu.com/collection/123");
+    expect(fetch).toHaveBeenCalledWith("/api/playlist/resolve", expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://www.zhihu.com/collection/123", zhihu_cookies: "z_c0=abc" }),
+    }));
+    expect(result).toEqual({ items: [] });
   });
 
   it("listAnalyses calls /api/analyses", async () => {

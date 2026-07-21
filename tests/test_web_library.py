@@ -515,6 +515,26 @@ class TestLoadAnalysisRecord:
 
 
 # ---------------------------------------------------------------------------
+# existing_analysis_ids
+# ---------------------------------------------------------------------------
+
+
+class TestExistingAnalysisIds:
+    def test_empty_input_returns_empty_set_without_querying(self, db):
+        assert library.existing_analysis_ids([], db) == set()
+
+    def test_returns_only_ids_present_in_db(self, db):
+        _insert(db, id="zhihu:222")
+        _insert(db, id="zhihu:333")
+        result = library.existing_analysis_ids(["zhihu:222", "zhihu:444"], db)
+        assert result == {"zhihu:222"}
+
+    def test_no_matches_returns_empty_set(self, db):
+        _insert(db, id="zhihu:222")
+        assert library.existing_analysis_ids(["zhihu:999"], db) == set()
+
+
+# ---------------------------------------------------------------------------
 # update_analysis_summary
 # ---------------------------------------------------------------------------
 

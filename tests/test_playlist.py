@@ -39,12 +39,18 @@ async def client(test_db):
         yield client
 
 
+def _insert_saved_record(test_db, entry_id: str) -> None:
+    import sqlite3
+    with sqlite3.connect(test_db) as conn:
+        conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", (entry_id, "已导入"))
+
+
 # ---- extract_playlist unit tests ----
 
 def test_extract_playlist_returns_items(monkeypatch):
     entries = [
         {"title": "Video 1", "url": "https://youtube.com/watch?v=1", "duration": 120,
-         "thumbnail": "https://i.ytimg.com/1.jpg", "extractor_key": "Youtube"},
+         "thumbnail": "https://i.ytimg.com/1.jpg", "extractor_key": "Youtube", "id": "v1"},
         {"title": "Video 2", "url": "https://youtube.com/watch?v=2", "duration": None,
          "extractor": "youtube"},
         {"url": "https://youtube.com/watch?v=3", "extractor_key": "Youtube"},
@@ -64,10 +70,12 @@ def test_extract_playlist_returns_items(monkeypatch):
         "duration": 120,
         "thumbnail": "https://i.ytimg.com/1.jpg",
         "platform": "Youtube",
+        "external_id": "v1",
     }
     assert items[1]["title"] == "Video 2"
     assert items[1]["duration"] is None
     assert items[1]["thumbnail"] is None
+    assert items[1]["external_id"] is None
     assert items[2]["title"] == "https://youtube.com/watch?v=3"
     assert items[2]["platform"] == "Youtube"
 
@@ -161,4 +169,98 @@ async def test_resolve_playlist_falls_back_to_resolve_content(monkeypatch, clien
     assert len(body["items"]) == 1
     assert body["items"][0]["title"] == "Single"
     assert body["items"][0]["duration"] == 30
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_resolve_content_failure_returns_400(monkeypatch, client):
+    def fake_run(command, **kwargs):
+        raise subprocess.CalledProcessError(1, ["yt-dlp"], stderr="fail")
+
+    monkeypatch.setattr(ytdlp.subprocess, "run", fake_run)
+
+    def fake_resolve(url):
+        raise VideoSummaryError("抓取失败: HTTP 403")
+
+    import platforms.resolver as resolver_mod
+    monkeypatch.setattr(resolver_mod, "resolve_content", fake_resolve)
+
+    response = await client.post("/api/playlist/resolve", json={"url": "https://x.com/video/1"})
+    assert response.status_code == 400
+    assert "403" in response.json()["detail"]
+
+
+# ---- /api/playlist/resolve zhihu collection tests ----
+
+@pytest.mark.anyio
+async def test_resolve_playlist_zhihu_collection_returns_items(monkeypatch, client):
+    calls = []
+
+    def fake_resolve_collection(url, raw_cookies=None):
+        calls.append((url, raw_cookies))
+        return [
+            {"title": "Q1", "url": "https://www.zhihu.com/question/1/answer/2",
+             "duration": None, "thumbnail": None, "platform": "zhihu"},
+        ]
+
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", fake_resolve_collection)
+
+    response = await client.post(
+        "/api/playlist/resolve",
+        json={"url": "https://www.zhihu.com/collection/123", "zhihu_cookies": "z_c0=abc"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["platform"] == "zhihu"
+    assert len(body["items"]) == 1
+    assert calls == [("https://www.zhihu.com/collection/123", "z_c0=abc")]
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_zhihu_collection_empty_returns_404(monkeypatch, client):
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", lambda url, raw_cookies=None: [])
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.zhihu.com/collection/123"}
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_zhihu_collection_error_returns_400(monkeypatch, client):
+    def fake_resolve_collection(url, raw_cookies=None):
+        raise VideoSummaryError("知乎收藏夹接口返回的不是有效 JSON，可能触发了反爬或需要登录。")
+
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", fake_resolve_collection)
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.zhihu.com/collection/123"}
+    )
+    assert response.status_code == 400
+    assert "反爬" in response.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_flags_items_already_in_library(monkeypatch, client, test_db):
+    _insert_saved_record(test_db, "zhihu:222")
+
+    def fake_resolve_collection(url, raw_cookies=None):
+        return [
+            {"title": "已导入的回答", "url": "https://www.zhihu.com/question/1/answer/222",
+             "duration": None, "thumbnail": None, "platform": "zhihu", "external_id": "222"},
+            {"title": "新回答", "url": "https://www.zhihu.com/question/1/answer/333",
+             "duration": None, "thumbnail": None, "platform": "zhihu", "external_id": "333"},
+        ]
+
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", fake_resolve_collection)
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.zhihu.com/collection/123"}
+    )
+    assert response.status_code == 200
+    items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
+    assert items == {"222": True, "333": False}
 

@@ -390,10 +390,11 @@ export async function exportBatch(ids, format = "markdown") {
 }
 
 export async function resolvePlaylist(url) {
+  const { zhihu_cookies } = getAnalysisConfig();
   const response = await fetchJson("/api/playlist/resolve", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, zhihu_cookies }),
   });
   return response;
 }
