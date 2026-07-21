@@ -23,6 +23,8 @@ const sortOrder = ref("newest");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
 const exportFormat = ref("markdown");
+const libraryMenuOpen = ref(false);
+const libraryActionMenuRef = ref(null);
 
 const total = ref(0);
 const offset = ref(0);
@@ -108,6 +110,7 @@ function toggleSelect(id) {
 function toggleBatchMode() {
   batchMode.value = !batchMode.value;
   if (!batchMode.value) selectedIds.value = new Set();
+  libraryMenuOpen.value = false;
 }
 
 const allLoadedSelected = computed(() =>
@@ -206,8 +209,15 @@ function onSlashKey(e) {
     searchInputRef.value?.focus();
   }
 }
+function onLibraryDocumentClick(e) {
+  if (libraryActionMenuRef.value && !libraryActionMenuRef.value.contains(e.target)) {
+    libraryMenuOpen.value = false;
+  }
+}
 onMounted(() => document.addEventListener('keydown', onSlashKey));
 onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
+onMounted(() => document.addEventListener('click', onLibraryDocumentClick));
+onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick));
 </script>
 
 <template>
@@ -269,12 +279,35 @@ onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
         <span class="material-symbols-outlined mi-sm">delete</span>
         删除选中 ({{ selectedIds.size }})
       </button>
-      <button
-        class="vs-btn danger ghost"
-        @click="clearAll"
+      <div
+        ref="libraryActionMenuRef"
+        class="vs-action-menu"
       >
-        清空记录
-      </button>
+        <button
+          id="btn-library-more"
+          class="vs-btn ghost icon"
+          type="button"
+          aria-label="更多内容库操作"
+          :aria-expanded="String(libraryMenuOpen)"
+          @click.stop="libraryMenuOpen = !libraryMenuOpen"
+        >
+          <span class="material-symbols-outlined">more_vert</span>
+        </button>
+        <div
+          class="vs-menu-pop"
+          :class="{ hidden: !libraryMenuOpen }"
+          role="menu"
+        >
+          <button
+            class="vs-btn danger ghost danger-menu-item"
+            type="button"
+            @click="libraryMenuOpen = false; clearAll()"
+          >
+            <span class="material-symbols-outlined mi-sm">delete_sweep</span>
+            清空全部记录
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

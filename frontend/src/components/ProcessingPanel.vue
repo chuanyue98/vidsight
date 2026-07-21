@@ -38,6 +38,7 @@ const activeStepIdx = ref(0);
 const doneStepCount = ref(0);
 const logLines = ref([]); // { cls, text }
 const logBoxRef = ref(null);
+const logOpen = ref(false);
 const hasLastAction = ref(false);
 
 const tracker = createRunTracker();
@@ -105,6 +106,7 @@ function resetUi() {
   emit("start");
   phase.value = "running";
   logLines.value = [];
+  logOpen.value = false;
   statusTitle.value = "解析中";
   statusTag.value = "RUNNING";
   percentText.value = "0%";
@@ -134,6 +136,7 @@ function finish(newPhase, message) {
   footerMsg.value = message;
   statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
   statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
+  logOpen.value = newPhase === "error" || newPhase === "cancelled";
   if (newPhase === "done") {
     nextTick(() => {
       if (store.activeScreen === "processing") {
@@ -615,7 +618,10 @@ defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
     </div>
   </div>
 
-  <div style="flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+  <div
+    class="vs-proc-body"
+    :class="{ 'log-collapsed': !logOpen }"
+  >
     <div
       id="proc-stepper"
       style="background: var(--ink-2); border: 1px solid var(--line); border-radius: 12px; padding: 6px 16px; overflow-y: auto;"
@@ -653,9 +659,20 @@ defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
     <div class="vs-term">
       <div class="bar">
         <span class="dotr"><i style="background: #E0625C" /><i style="background: #E0A340" /><i style="background: #7FB89A" /></span>
-        <span class="ttl">parse.log</span>
+        <span class="ttl">诊断日志</span>
+        <button
+          id="btn-proc-log-toggle"
+          class="vs-btn ghost sm"
+          type="button"
+          :aria-expanded="String(logOpen)"
+          @click="logOpen = !logOpen"
+        >
+          <span class="material-symbols-outlined mi-sm">{{ logOpen ? 'expand_less' : 'expand_more' }}</span>
+          {{ logOpen ? '收起' : '查看' }}
+        </button>
       </div>
       <div
+        v-show="logOpen"
         id="proc-log"
         ref="logBoxRef"
         class="out"

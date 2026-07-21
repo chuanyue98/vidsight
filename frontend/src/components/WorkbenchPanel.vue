@@ -166,6 +166,7 @@ watch(() => video.value, (v) => {
 const syncing = ref(false);
 async function onSync() {
   if (!props.videoId) return;
+  moreMenuOpen.value = false;
   syncing.value = true;
   syncBadge.value = computeBadge("syncing");
   try {
@@ -226,7 +227,13 @@ function wbExport(format) {
 }
 
 function onCopyOverview() {
+  moreMenuOpen.value = false;
   copyToClipboard(summary.value?.overview || "");
+}
+
+function onOpenSource() {
+  moreMenuOpen.value = false;
+  openUrl(video.value?.source_url || video.value?.embed_url);
 }
 
 async function onProofread() {
@@ -332,12 +339,13 @@ defineExpose({
           原文细读
         </button>
         <button
-          class="vs-tab"
+          class="vs-tab vs-tab-link"
           :class="{ active: activeTab === 'chapter' }"
           data-tab="chapter"
+          aria-label="跳转到章节"
           @click="switchTab('chapter')"
         >
-          章节 <span
+          <span class="material-symbols-outlined mi-sm">list</span>章节 <span
             id="wb-tab-chap-count"
             class="count"
           >{{ chapterCount }}</span>
@@ -351,12 +359,13 @@ defineExpose({
           字幕
         </button>
         <button
-          class="vs-tab"
+          class="vs-tab vs-tab-link"
           :class="{ active: activeTab === 'thinking' }"
           data-tab="thinking"
+          aria-label="跳转到思考"
           @click="switchTab('thinking')"
         >
-          思考
+          <span class="material-symbols-outlined mi-sm">lightbulb</span>思考
         </button>
       </div>
       <div style="margin-left: auto; display: flex; gap: 6px; align-items: center;">
@@ -378,37 +387,6 @@ defineExpose({
           >{{ syncBadge.icon }}</span>
           {{ syncBadge.text }}
         </span>
-        <button
-          id="btn-wb-sync"
-          class="vs-btn"
-          :disabled="syncing"
-          @click="onSync"
-        >
-          <span
-            v-if="syncing"
-            class="vs-spin"
-            style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
-          />
-          <span
-            v-else
-            class="material-symbols-outlined mi-sm"
-          >sync</span>
-          {{ syncing ? '同步中...' : '同步笔记' }}
-        </button>
-        <button
-          id="btn-wb-copy"
-          class="vs-btn"
-          @click="onCopyOverview"
-        >
-          <span class="material-symbols-outlined mi-sm">content_copy</span>复制
-        </button>
-        <button
-          id="btn-wb-source"
-          class="vs-btn"
-          @click="() => openUrl(video?.source_url || video?.embed_url)"
-        >
-          <span class="material-symbols-outlined mi-sm">open_in_new</span>原文
-        </button>
         <button
           id="btn-wb-chat"
           class="vs-btn primary"
@@ -438,6 +416,38 @@ defineExpose({
             :class="{ hidden: !moreMenuOpen }"
             tabindex="-1"
           >
+            <button
+              id="btn-wb-sync"
+              type="button"
+              :disabled="syncing"
+              @click="onSync"
+            >
+              <span
+                v-if="syncing"
+                class="vs-spin"
+                style="border-top-color: currentColor; width: 12px; height: 12px;"
+              />
+              <span
+                v-else
+                class="material-symbols-outlined mi-sm"
+              >sync</span>
+              {{ syncing ? '同步中...' : '同步笔记' }}
+            </button>
+            <button
+              id="btn-wb-copy"
+              type="button"
+              @click="onCopyOverview"
+            >
+              <span class="material-symbols-outlined mi-sm">content_copy</span>复制摘要
+            </button>
+            <button
+              id="btn-wb-source"
+              type="button"
+              @click="onOpenSource"
+            >
+              <span class="material-symbols-outlined mi-sm">open_in_new</span>打开原文
+            </button>
+            <div style="height: 1px; background: var(--line); margin: 4px 0;" />
             <button
               id="btn-wb-export-md"
               type="button"

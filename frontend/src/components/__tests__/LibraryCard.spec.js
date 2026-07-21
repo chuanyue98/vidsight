@@ -27,6 +27,7 @@ describe("LibraryCard", () => {
       props: { item: { ...baseItem, content_type: "article" } },
     });
     expect(wrapper.find(".pill").text()).toBe("B站文章");
+    expect(wrapper.classes()).toContain("is-document");
   });
 
   it("emits open on card click when not in batch mode", async () => {
