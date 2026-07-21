@@ -119,3 +119,33 @@ URL。具体可参考/复用哪些开源项目见下节。
 后续加别的平台收藏夹（B站收藏夹、小红书收藏），照抄这个模式：在对应 extractor 里加
 `match_collection`/`extract_collection`，然后把模块加进 `COLLECTION_EXTRACTORS` 列表即可，
 UI 和批量解析管线不用动。
+
+### X/Twitter 收藏（点赞/书签）—— 调研中，未实现（2026-07-21）
+
+跟知乎/B站不一样，X 这边**没有公开的收藏夹概念**，只有两种私有列表：
+
+- **书签（Bookmarks）**：永远私有，只能拿自己账号的，没法看别人的。
+- **点赞（Likes）**：2023 年后 X 要求登录才能看任何内容，所以也得带自己的登录态。
+
+两者都要走 X 内部 GraphQL 接口（`https://x.com/i/api/graphql/{queryId}/{Bookmarks|Likes}`），
+需要真实的 `auth_token` + `ct0` Cookie，外加一个**会不定期轮换**的 `queryId` 哈希——这个值一变
+接口就直接 404/失效，X 换它的频率明显比知乎折腾反爬更勤，属于专门针对爬虫的措施。
+
+**参考项目**（都是 Python，都支持 cookie 认证）：
+- **twscrape**（vladkens）—— pip 库，2.6k star，维护活跃（2026-06 仍有发版）。`api.bookmarks(limit=20)`
+  是一等公民方法，点赞倒是没看到专门封装。queryId 怎么处理的没细查。
+- **tweethoarder**（tfriedel）—— CLI 归档工具，`sync likes`/`sync bookmarks` 都是一等公民命令。
+  最值钱的是它会解析 Twitter 前端 JS bundle **动态发现**当前 queryId，而不是硬编码——这个思路
+  直接解决了"queryId 轮换导致接口失效"的问题，值得抄。项目本身小（issue 只有 2 条，都跟本话题
+  无关），没法从 issue 数量判断风险高低。
+
+**账号风险是真实存在的，不是猜的**：twscrape 的 [issue #175](https://github.com/vladkens/twscrape/issues/175)
+里有用户反馈，账号密码登录 + 定时脚本跑了大概一个月，账号陆续被"de-authenticated"（登录态失效），
+调低脚本频率也没用，社区没人给出确切解法。**结论：真要做，配一个不那么在乎的小号 Cookie 去跑，
+别用主力账号**——这条比知乎/B站的 Cookie 风险高一档。
+
+**怎么用**：如果以后要实现，优先照抄 tweethoarder 的 queryId 动态发现思路自己用 urllib 重写（跟
+`platforms/` 下其它适配器一样零第三方爬虫依赖的风格一致），而不是直接依赖 twscrape——这样接口一变
+不用等别人更新依赖库。按 `match_collection`/`extract_collection` 的模式接进
+`platforms/extractors/twitter.py`。目前只做到调研这一步，接口细节（queryId 当前值、返回 JSON
+形状、分页 cursor 字段名）都还没抓包验证过。
