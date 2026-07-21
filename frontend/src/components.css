@@ -212,6 +212,19 @@
   background: var(--ink-4);
 }
 .vs-tab.active .count { color: var(--fg-2); background: var(--ink-5); }
+.vs-tab-link {
+  margin-left: 4px;
+  padding-inline: 8px;
+  color: var(--fg-subtle);
+  font-size: 11.5px;
+  border-left: 1px solid var(--line);
+  border-radius: 0 5px 5px 0;
+}
+.vs-tab-link.active {
+  background: transparent;
+  color: var(--accent);
+  box-shadow: none;
+}
 
 /* ── Sidebar / nav item ────────────────────────────────────────────── */
 .vs-side {
@@ -667,4 +680,3 @@
   white-space: pre-wrap;
   margin: 0;
 }
-

@@ -54,6 +54,7 @@ function openExport(format) {
 <template>
   <div
     class="vs-recent-card lib-card"
+    :class="{ 'is-document': isDocumentItem(item) }"
     style="cursor: pointer; position: relative;"
     role="button"
     :tabindex="0"

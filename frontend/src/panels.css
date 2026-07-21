@@ -266,6 +266,10 @@
     background: var(--bg-hover);
     color: var(--fg);
 }
+.vs-menu-pop .danger-menu-item,
+.vs-menu-pop .danger-menu-item:hover {
+    color: var(--err);
+}
 #lib-empty {
     animation: fadeIn 0.4s ease-out;
 }
@@ -300,6 +304,13 @@
     background:
         linear-gradient(135deg, rgba(197,155,91,0.10), transparent 55%),
         var(--ink-3);
+}
+.vs-recent-grid .lib-card.is-document .thumb {
+    aspect-ratio: 3.4 / 1;
+    min-height: 72px;
+}
+.vs-recent-grid .lib-card.is-document .lib-thumb-placeholder {
+    font-size: 11px;
 }
 
 .lib-thumb-img {
@@ -475,6 +486,17 @@
 .vs-step.done .chk { background: var(--accent-tint); color: var(--accent); }
 .vs-step.pending .chk { border: 2px solid var(--line-strong); }
 
+.vs-proc-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  transition: grid-template-columns 180ms var(--ease-out);
+}
+.vs-proc-body.log-collapsed { grid-template-columns: minmax(0, 1fr) 220px; }
+.vs-proc-body.log-collapsed .vs-term { align-self: start; }
+
 /* terminal log (dark inset — CLI texture) */
 .vs-term {
   background: #131316;
@@ -493,6 +515,8 @@
 .vs-term .bar .dotr { display: flex; gap: 6px; }
 .vs-term .bar .dotr i { width: 9px; height: 9px; border-radius: 50%; display: block; }
 .vs-term .bar .ttl { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: #6B6B75; margin-left: 6px; }
+.vs-term .bar .vs-btn { margin-left: auto; padding: 3px 7px; color: #A5A5AF; }
+.vs-term .bar .vs-btn:hover { color: #F4F1EA; }
 .vs-term .out {
   flex: 1; min-height: 0; overflow-y: auto;
   padding: 14px 16px;
@@ -727,7 +751,8 @@
   .vs-proc {
     padding: 20px 16px;
   }
-  .vs-proc > div[style*="grid-template-columns"] {
+  .vs-proc-body,
+  .vs-proc-body.log-collapsed {
     grid-template-columns: 1fr !important;
   }
   .vs-chat {

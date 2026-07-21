@@ -92,6 +92,15 @@ describe("ProcessingPanel", () => {
     expect(submitAgentAnalysis).not.toHaveBeenCalled();
   });
 
+  it("keeps diagnostic logs collapsed until the user expands them", async () => {
+    const wrapper = mountPanel();
+    expect(wrapper.get("#proc-log").attributes("style")).toContain("display: none");
+    expect(wrapper.get("#btn-proc-log-toggle").attributes("aria-expanded")).toBe("false");
+    await wrapper.get("#btn-proc-log-toggle").trigger("click");
+    expect(wrapper.get("#proc-log").attributes("style") || "").not.toContain("display: none");
+    expect(wrapper.get("#btn-proc-log-toggle").attributes("aria-expanded")).toBe("true");
+  });
+
   it("startParse(url) emits start", async () => {
     makeJobMock();
     const wrapper = mountPanel();

@@ -137,6 +137,15 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.find("#wb-more-menu").classes()).not.toContain("hidden");
   });
 
+  it("keeps chat primary while secondary actions live in the more menu", () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    const menu = wrapper.get("#wb-more-menu");
+    expect(wrapper.get("#btn-wb-chat").classes()).toContain("primary");
+    expect(menu.find("#btn-wb-sync").exists()).toBe(true);
+    expect(menu.find("#btn-wb-copy").exists()).toBe(true);
+    expect(menu.find("#btn-wb-source").exists()).toBe(true);
+  });
+
   it("shows reanalyze/retranscribe buttons for a remote-platform record", async () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     await wrapper.get("#btn-wb-more").trigger("click");
@@ -201,6 +210,12 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get("#wb-reading-col").attributes("style")).not.toContain("display: none");
     await wrapper.find('[data-tab="chapter"]').trigger("click");
     expect(wrapper.get("#wb-reading-col").attributes("style")).toContain("display: none");
+  });
+
+  it("styles chapter and thinking as in-page links instead of primary tabs", () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    expect(wrapper.get('[data-tab="chapter"]').classes()).toContain("vs-tab-link");
+    expect(wrapper.get('[data-tab="thinking"]').classes()).toContain("vs-tab-link");
   });
 
   it("tabs toggle and sub components receive transcript properly", async () => {

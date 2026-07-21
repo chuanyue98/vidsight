@@ -69,6 +69,15 @@ describe("LibraryPanel", () => {
     expect(wrapper.text()).toContain("还没有任何记录");
   });
 
+  it("keeps clear-all inside the library overflow menu", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    const menu = wrapper.get(".lib-header .vs-menu-pop");
+    expect(menu.classes()).toContain("hidden");
+    await wrapper.get("#btn-library-more").trigger("click");
+    expect(menu.classes()).not.toContain("hidden");
+    expect(menu.text()).toContain("清空全部记录");
+  });
+
   it("filters by platform and dateRange trigger a fresh load", async () => {
     const wrapper = mountPanel();
     await nextTick();
