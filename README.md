@@ -57,7 +57,7 @@ Vite 默认运行在 `http://127.0.0.1:5173`，并把 `/api` 和 `/static` 代�
 npm run build
 ```
 
-构建产物输出到 `web/static/`，由 `./serve` 托管。
+构建产物输出到 `web/static/`（未提交进 git），由 `./serve` 托管；`./serve` 每次启动都会自动重新构建一次（很快，~200ms），保证跑的是最新前端代码，不需要手动执行 `npm run build`。
 
 ## CLI
 
@@ -158,7 +158,7 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 docker compose up --build -d
 ```
 
-镜像基于 `python:3.12-slim`，内置 `ffmpeg`，通过 `uv sync --frozen` 安装锁定依赖，并直接使用已提交的前端产物 `web/static/`。
+镜像分两阶段构建：先用 Node 镜像编译前端（`web/static/` 不提交进 git，构建时现场生成），再拷进基于 `python:3.12-slim`、内置 `ffmpeg`、通过 `uv sync --frozen` 安装锁定依赖的运行时镜像。
 
 端口默认只绑定宿主机本地回环（`127.0.0.1:8527`），在服务器本机访问 `http://127.0.0.1:8527`。这是刻意的安全默认：Docker 发布端口会绕过 UFW 等系统防火墙，直接映射 `8527:8527` 在有公网 IP 的机器上等于公网裸奔。需要从其他设备访问时，把 `docker-compose.yml` 的 ports 改为 `"8527:8527"`，并按下文「暴露边界」加防护（VPN / 反向代理 + 认证）。
 
@@ -216,7 +216,7 @@ CI 会运行：
 
 ## 开发提示
 
-- 修改前端源码后需要运行 `npm run build`，并提交更新后的 `web/static/` 产物。
+- `web/static/` 不提交进 git；`./serve` 每次启动都会自动重新构建前端，Docker 构建时也会自动编译，改完 `frontend/src/` 不需要手动 build 或提交产物。
 - 修改平台解析逻辑时，优先在 `platforms/` 增加适配器测试或 fixture。
 - 修改分析流程时，优先保持 `AnalysisService` 的 URL 分析和本地上传路径行为一致。
 - 本项目默认面向本地运行；如果要部署到局域网或公网，需要重新评估 API Key、Cookie 和归档文件的暴露边界。

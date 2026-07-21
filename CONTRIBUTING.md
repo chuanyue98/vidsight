@@ -42,7 +42,7 @@ npm run format     # Prettier
 
 1. Run `uv run pytest && npm run test` — all must pass
 2. Run `npm run lint` — 0 errors expected
-3. If you change `frontend/src/`, run `npm run build` and commit `web/static/`
+3. `web/static/` (the frontend build) is gitignored, not committed — `./serve` and the Dockerfile build it themselves, so there's nothing to build-and-commit here anymore
 
 ## Commit Conventions
 
