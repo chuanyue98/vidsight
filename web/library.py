@@ -467,6 +467,26 @@ def update_archive(entry_id: str, archive_data: dict[str, Any], db_path: Path) -
                 )
 
 
+def existing_analysis_ids(ids: list[str], db_path: Path) -> set[str]:
+    """Which of these candidate primary keys already have a saved record.
+    Used to flag playlist/collection entries that were already imported, so
+    the picker UI can default them to unchecked instead of re-summarizing
+    (and re-spending LLM tokens on) content that's already in the library."""
+    if not ids:
+        return set()
+    # SQLite caps bound parameters per statement at 999 by default; a large
+    # collection/playlist import can exceed that in one IN (...) clause.
+    chunk_size = 999
+    existing: set[str] = set()
+    with _connect(db_path) as conn:
+        for start in range(0, len(ids), chunk_size):
+            chunk = ids[start : start + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(f"SELECT id FROM analyses WHERE id IN ({placeholders})", chunk).fetchall()
+            existing.update(row[0] for row in rows)
+    return existing
+
+
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row

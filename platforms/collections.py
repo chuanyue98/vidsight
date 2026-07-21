@@ -1,0 +1,24 @@
+from __future__ import annotations
+
+from typing import Any
+
+from core import normalize_url
+
+from .extractors import zhihu
+
+# One-to-many "收藏夹"/collection listers, mirroring resolver.py's one-to-one
+# match/extract pairing. A platform opts in by adding match_collection() and
+# extract_collection() to its extractor module and registering it here.
+COLLECTION_EXTRACTORS = [zhihu]
+
+
+def resolve_collection(url: str, raw_cookies: str | None = None) -> list[dict[str, Any]] | None:
+    """Return a flat list of {title, url, duration, thumbnail, platform}
+    dicts for a collection-listing URL, or None if no extractor claims it."""
+    normalized = normalize_url(url)
+    for extractor in COLLECTION_EXTRACTORS:
+        match_fn = getattr(extractor, "match_collection", None)
+        extract_fn = getattr(extractor, "extract_collection", None)
+        if match_fn and extract_fn and match_fn(normalized):
+            return extract_fn(normalized, raw_cookies=raw_cookies)
+    return None

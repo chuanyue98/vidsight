@@ -1,14 +1,14 @@
 <script setup>
 import { reactive, ref, computed, watch } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
-import { getConfigBool, DEFAULT_CONFIG, resolvePlaylist } from "../lib/api.js";
+import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
   active: { type: Boolean, default: false },
 });
-const emit = defineEmits(["parse", "upload", "open", "parse-batch"]);
+const emit = defineEmits(["parse", "upload", "open", "resolve-list"]);
 
 const url = ref("");
 const urlError = ref("");
@@ -21,9 +21,6 @@ watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
 
 const playlistMode = ref(false);
-const playlistItems = ref([]);
-const selectedPlaylistItems = ref(new Set());
-const playlistLoading = ref(false);
 const urlInputRefPl = ref(null);
 
 const SOURCE_CHIPS = [
@@ -96,38 +93,15 @@ function onFileChange() {
   if (fileInputRef.value.files.length) emit("upload", fileInputRef.value.files[0]);
 }
 
-function togglePlaylistItem(itemUrl) {
-  const set = selectedPlaylistItems.value;
-  if (set.has(itemUrl)) set.delete(itemUrl);
-  else set.add(itemUrl);
-}
-
-async function onResolvePlaylist() {
+function onResolvePlaylist() {
   const error = validateUrl(url.value);
   if (error) {
     urlError.value = error;
     return;
   }
   urlError.value = "";
-  playlistLoading.value = true;
-  playlistItems.value = [];
-  selectedPlaylistItems.value = new Set();
-  try {
-    const data = await resolvePlaylist(firstUrlIn(url.value));
-    playlistItems.value = data.items || [];
-  } catch (e) {
-    urlError.value = e.message || "解析播放列表失败";
-  } finally {
-    playlistLoading.value = false;
-  }
-}
-
-function parseSelectedPlaylist() {
-  const urls = Array.from(selectedPlaylistItems.value);
-  if (!urls.length) return;
-  emit("parse-batch", urls);
-  playlistItems.value = [];
-  selectedPlaylistItems.value = new Set();
+  emit("resolve-list", firstUrlIn(url.value));
+  url.value = "";
 }
 </script>
 
@@ -194,9 +168,8 @@ function parseSelectedPlaylist() {
           ref="urlInputRefPl"
           v-model="url"
           type="text"
-          placeholder="粘贴播放列表链接，如 https://www.bilibili.com/playlist/…"
+          placeholder="粘贴播放列表或收藏夹链接，如 B站播放列表 / 知乎收藏夹"
           spellcheck="false"
-          :disabled="playlistLoading"
           @focus="urlFocused = true"
           @blur="urlFocused = false"
           @keydown.enter="onResolvePlaylist"
@@ -204,57 +177,15 @@ function parseSelectedPlaylist() {
         <button
           id="btn-home-parse-playlist"
           class="vs-btn primary lg"
-          :disabled="playlistLoading"
           @click="onResolvePlaylist"
         >
+          解析列表
           <span
-            v-if="playlistLoading"
-            class="vs-spin"
-            style="border-top-color: currentColor;"
-          />
-          <span>{{ playlistLoading ? '解析列表中…' : '解析列表' }}</span>
+            class="material-symbols-outlined mi-sm"
+            style="margin-left: 4px;"
+          >arrow_forward</span>
         </button>
       </div>
-    </div>
-
-    <div
-      v-if="playlistMode && playlistItems.length > 0"
-      class="vs-playlist"
-    >
-      <div class="vs-playlist-header">
-        <span class="vs-eyebrow">选择要解析的视频</span>
-        <button
-          class="vs-btn sm"
-          @click="selectedPlaylistItems.clear()"
-        >
-          取消全选
-        </button>
-      </div>
-      <div class="vs-playlist-items">
-        <div
-          v-for="item in playlistItems"
-          :key="item.url"
-          class="vs-playlist-item"
-          :class="{ selected: selectedPlaylistItems.has(item.url) }"
-          @click="togglePlaylistItem(item.url)"
-        >
-          <input
-            type="checkbox"
-            :checked="selectedPlaylistItems.has(item.url)"
-            @click.stop
-          >
-          <span class="vs-playlist-title">{{ item.title }}</span>
-          <span class="vs-playlist-duration">{{ formatDuration(item.duration) }}</span>
-        </div>
-      </div>
-      <button
-        id="btn-batch-parse"
-        class="vs-btn primary"
-        :disabled="selectedPlaylistItems.size === 0"
-        @click="parseSelectedPlaylist"
-      >
-        批量解析 ({{ selectedPlaylistItems.size }})
-      </button>
     </div>
 
     <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
@@ -284,7 +215,7 @@ function parseSelectedPlaylist() {
           class="vs-mode-btn"
           :class="{ on: playlistMode }"
           @click="playlistMode = true"
-        >播放列表</button>
+        >播放列表/收藏夹</button>
       </span>
     </div>
 

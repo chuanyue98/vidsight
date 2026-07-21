@@ -95,3 +95,27 @@ URL。具体可参考/复用哪些开源项目见下节。
 
 **怎么用**：改平台适配器之前，先看 yt-dlp/MediaCrawler 对应平台的详情/播放地址接口是怎么处理的；
 遇到我们没有专门适配的通用文章/网站，Jina Reader fallback 通常就够了。
+
+## 收藏夹/播放列表批量导入（2026-07-21 新增）
+
+`platforms/collections.py` 提供一个通用的"一个链接 → 一批 URL"注册表（`COLLECTION_EXTRACTORS`），
+和 `resolver.py` 的 match/extract 单条模式并列。任一平台适配器只要实现
+`match_collection(url)` + `extract_collection(url, raw_cookies=None) -> list[dict]`（返回形状同
+`ytdlp.extract_playlist`：`{title, url, duration, thumbnail, platform}`），就能接入
+`/api/playlist/resolve` → 首页"播放列表/收藏夹"模式那套现成的"解析列表 → 勾选 → 批量解析"UI
+（`HomeScreen.vue` + `ProcessingPanel.startBatchParse`），不需要新写任何前端或 job 队列代码——
+批量解析本质就是把选中的 URL 逐条丢回已有的单条解析流水线，天然带限速（顺序执行）和断点续传
+（每条走独立 job）。
+
+已实现：`platforms/extractors/zhihu.py` 的知乎收藏夹（`extract_collection`），走
+`GET /api/v4/collections/{id}/items?offset&limit=20`，`paging.is_end` 翻页；每条 `content.type`
+为 `answer`/`article` 才转成 URL 塞回现有的单条抓取逻辑，`pin`(想法)/`zvideo` 没有对应的正文
+提取器，先跳过。**注意**：这个 JSON 字段形状是根据 RSSHub `lib/routes/zhihu/collection.ts` 和公开
+知乎 API v4 资料推出来的，没有用真实登录态账号跑通验证过——如果字段名对不上（比如 `content.id`/
+`content.question.id` 不是这个路径），第一步应该是拿真实 Cookie 抓一次
+`https://www.zhihu.com/api/v4/collections/{id}/items?offset=0&limit=20` 的原始响应，照着调整
+`zhihu.collection_entry_from_item()`。
+
+后续加别的平台收藏夹（B站收藏夹、小红书收藏），照抄这个模式：在对应 extractor 里加
+`match_collection`/`extract_collection`，然后把模块加进 `COLLECTION_EXTRACTORS` 列表即可，
+UI 和批量解析管线不用动。

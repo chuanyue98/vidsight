@@ -719,31 +719,67 @@ async def export_batch(request: Request):
     )
 
 
+async def _annotate_in_library(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flag each item that already has a saved record, so the picker UI can
+    default it to unchecked instead of re-summarizing (and re-spending LLM
+    tokens on) content that's already in the library."""
+    from web.library import existing_analysis_ids
+
+    candidate_ids = {
+        f"{item['platform']}:{item['external_id']}"
+        for item in items
+        if item.get("external_id") and item.get("platform")
+    }
+    existing = await run_in_threadpool(existing_analysis_ids, list(candidate_ids), DB_PATH) if candidate_ids else set()
+    for item in items:
+        entry_id = f"{item['platform']}:{item['external_id']}" if item.get("external_id") and item.get("platform") else None
+        item["in_library"] = entry_id in existing if entry_id else False
+    return items
+
+
 @app.post("/api/playlist/resolve")
 async def resolve_playlist(request: Request):
     body = await request.json()
     url = (body or {}).get("url", "").strip()
     if not url:
         raise HTTPException(status_code=400, detail="请提供播放列表链接")
+    zhihu_cookies = (body or {}).get("zhihu_cookies", "").strip() or None
 
+    from platforms.collections import resolve_collection
     from platforms.extractors.ytdlp import extract_playlist
     from platforms.resolver import resolve_content
 
     try:
+        collection_items = await run_in_threadpool(resolve_collection, url, zhihu_cookies)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if collection_items is not None:
+        if not collection_items:
+            raise HTTPException(status_code=404, detail="收藏夹为空，或内容类型暂不支持（目前仅支持回答/文章）")
+        collection_items = await _annotate_in_library(collection_items)
+        return {"items": collection_items, "platform": collection_items[0].get("platform")}
+
+    try:
         items = await run_in_threadpool(extract_playlist, url)
         if items:
+            items = await _annotate_in_library(items)
             return {"items": items, "platform": items[0].get("platform")}
     except VideoSummaryError:
         pass
 
-    content = await run_in_threadpool(resolve_content, url)
+    try:
+        content = await run_in_threadpool(resolve_content, url)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     item = {
         "title": content.info.title,
         "url": content.source_url,
         "duration": content.info.duration,
         "thumbnail": content.info.pic,
         "platform": content.platform,
+        "external_id": content.info.external_id,
     }
+    item = (await _annotate_in_library([item]))[0]
     return {"items": [item], "platform": content.platform}
 
 
