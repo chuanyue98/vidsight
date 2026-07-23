@@ -43,6 +43,10 @@ Authentication is controlled by the server-side environment variable `VIDSIGHT_A
 - **If `VIDSIGHT_AGENT_TOKEN` is NOT set or is empty**:
   No token verification is performed. This is useful for zero-config local development.
 
+### Origin check on writes
+
+All `POST`/`PUT`/`PATCH`/`DELETE` requests to the server — including `/api/agent/*` — are additionally rejected with `403` if the request carries an `Origin` or `Referer` header that doesn't match the server's own `Host` header (this blocks CSRF from a browser tab, see `RejectCrossOriginWritesMiddleware` in `web/app.py`). Typical agent clients (`curl`, `requests`, `httpx`, server-to-server scripts) don't send either header and are unaffected. If your agent runs inside a browser context, or your deployment sits behind a reverse proxy that doesn't forward the original `Host` (so the app sees a different `Host` than what the client's `Origin` reflects), you may need to send a matching `Host`/no `Origin` header, or fix the proxy's `Host` forwarding.
+
 ---
 
 ## Endpoints
@@ -64,7 +68,7 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `url` | string | **Required** | The target URL to analyze (e.g., Bilibili, YouTube, Douyin, web articles). |
 | `use_llm` | boolean | `true` | Set to `true` to use Vidsight's LLM summarizing. Set to `false` for raw transcription/extraction. |
 | `api_base` | string | `"https://api.deepseek.com/v1"` | Custom LLM provider base URL. |
-| `api_key` | string | `""` | Custom LLM API key. If empty, falls back to the server's environment variable `DEEPSEEK_API_KEY`. |
+| `api_key` | string | `""` | Custom LLM API key. If empty **and `api_base` is left at its default**, falls back to the server's environment variable `DEEPSEEK_API_KEY`. A custom `api_base` must bring its own `api_key` — the server never forwards its env key to a caller-specified endpoint. |
 | `model` | string | `"deepseek-chat"` | The LLM model to use. |
 | `temperature` | float | `0.2` | Temperature setting for LLM generation. |
 | `max_tokens` | integer | `4096` | Max output tokens for LLM generation. |
@@ -73,7 +77,7 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `asr_model` | string | `"base"` | ASR model. For `faster-whisper`: `tiny`/`base`/`small`/`medium`/`large-v3`. For `funasr`: `paraformer-zh`/`SenseVoiceSmall`. For `cloud`: whatever model id the target endpoint expects (e.g. `whisper-1`). |
 | `asr_language` | string | `"Chinese"` | Targeted ASR language. |
 | `asr_api_base` | string | `"https://api.openai.com/v1"` | Only used when `asr_backend` is `cloud`. Base URL of the OpenAI-compatible ASR endpoint. |
-| `asr_api_key` | string | `""` | Only used when `asr_backend` is `cloud`. If empty, falls back to the server's environment variable `ASR_API_KEY`. |
+| `asr_api_key` | string | `""` | Only used when `asr_backend` is `cloud`. If empty **and `asr_api_base` is left at its default**, falls back to the server's environment variable `ASR_API_KEY`. A custom `asr_api_base` must bring its own `asr_api_key` — same reasoning as `api_key`/`api_base` above. |
 | `allow_archive` | boolean | `false` | Whether to archive/download media files locally in the archive directory. |
 | `custom_prompt` | string | `""` | Custom system prompt or additional instructions for the LLM. |
 | `key_point_count`| integer | `0` | Expected number of key points to extract (`0` lets the model decide, typically 5–10). |

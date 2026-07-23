@@ -94,7 +94,7 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_LOG_LEVEL` | `INFO` | 后端日志等级 |
 | `VIDSIGHT_ASR_DEVICE` | `cpu` | Faster Whisper 运行设备 |
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
-| `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，客户端未填时使用 |
+| `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
 Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模型服务（API Base/Key、模型、温度）、转写 ASR（开关、后端、模型、语言）、总结偏好（LLM 总结开关、要点条数 `0`=自动 5-10 条、emoji、自定义总结要求）、平台 Cookie（知乎）、归档与笔记同步（原始数据归档、Notion/Obsidian/飞书、完成后自动同步）。所有配置保存在浏览器 localStorage，随请求携带。
@@ -185,6 +185,8 @@ Vidsight 是单用户工作台，**自身没有登录和用户隔离**：能访�
 - 首选 Tailscale/WireGuard 等 VPN，公网零暴露；
 - 或仅在局域网内使用（防火墙不放行）；
 - 必须走公网域名时，前置一层认证（如 Cloudflare Access、反向代理 + Basic Auth）并启用 HTTPS。
+
+服务端会对所有写操作（POST/PUT/PATCH/DELETE）校验请求的 `Origin`/`Referer` 是否与自己看到的 `Host` 一致，不一致直接拒绝——用来挡跨站表单/CSRF 触发的写操作。如果前置了反向代理，务必确保代理把原始 `Host`（或至少一致的值）转发给后端（如 nginx 的 `proxy_set_header Host $host`），否则正常的同源请求也会被误判为跨域而拒绝。
 
 `faster-whisper` 的 ASR 模型在首次转写时按需下载到容器内。可通过环境变量覆盖默认配置（`VIDSIGHT_LOG_LEVEL`、`VIDSIGHT_ASR_DEVICE`、`VIDSIGHT_ASR_COMPUTE_TYPE` 等，见上文「配置」一节）。
 
