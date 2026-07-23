@@ -569,6 +569,18 @@ async def test_cross_origin_write_is_rejected(client):
 
 
 @pytest.mark.anyio
+async def test_null_origin_write_is_rejected(client):
+    # Sandboxed iframes / data: URIs send the literal header "Origin: null" --
+    # urlparse("null").netloc is "", so this must not be treated as "no header".
+    resp = await client.post(
+        "/api/models/list",
+        json={"api_base": "https://api.deepseek.com/v1", "api_key": "k"},
+        headers={"origin": "null"},
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.anyio
 async def test_same_origin_write_is_not_rejected(client):
     # Origin matching this server's own Host must pass through untouched.
     with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):

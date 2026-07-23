@@ -171,8 +171,11 @@ class RejectCrossOriginWritesMiddleware(BaseHTTPMiddleware):
         if request.method in _UNSAFE_METHODS:
             candidate = request.headers.get("origin") or request.headers.get("referer")
             if candidate:
+                # Opaque origins (sandboxed iframes, data: URIs) send the literal
+                # header "Origin: null", which urlparse() turns into an empty,
+                # falsy netloc -- treat that as a mismatch too, not as "no header".
                 candidate_host = urllib.parse.urlparse(candidate).netloc
-                if candidate_host and candidate_host != request.headers.get("host", ""):
+                if candidate_host != request.headers.get("host", ""):
                     return JSONResponse(
                         {"detail": "Cross-origin request rejected"}, status_code=403
                     )
