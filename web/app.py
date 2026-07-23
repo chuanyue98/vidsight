@@ -35,9 +35,10 @@ if os.path.exists(".env"):
 
 import httpx
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from core import (
@@ -151,7 +152,38 @@ async def lifespan(_: FastAPI):
         _HTTPX_CLIENT = None
 
 
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+class RejectCrossOriginWritesMiddleware(BaseHTTPMiddleware):
+    """Rejects state-changing requests whose Origin/Referer doesn't match Host.
+
+    Vidsight has no login/session, so a plain <form> auto-submitted from any
+    page the operator's browser visits can reach POST endpoints like
+    /api/analyze/local (multipart/form-data needs no CORS preflight). Browsers
+    always attach Origin (or at least Referer) on such cross-site form
+    submissions, so rejecting a mismatch blocks that CSRF path. Non-browser
+    clients (curl, the agent API) usually send neither header and pass through
+    unaffected.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method in _UNSAFE_METHODS:
+            candidate = request.headers.get("origin") or request.headers.get("referer")
+            if candidate:
+                # Opaque origins (sandboxed iframes, data: URIs) send the literal
+                # header "Origin: null", which urlparse() turns into an empty,
+                # falsy netloc -- treat that as a mismatch too, not as "no header".
+                candidate_host = urllib.parse.urlparse(candidate).netloc
+                if candidate_host != request.headers.get("host", ""):
+                    return JSONResponse(
+                        {"detail": "Cross-origin request rejected"}, status_code=403
+                    )
+        return await call_next(request)
+
+
 app = FastAPI(title="Video Summarizer", lifespan=lifespan)
+app.add_middleware(RejectCrossOriginWritesMiddleware)
 PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
 PROJECT_ROOT = PACKAGE_DIR.parent

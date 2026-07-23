@@ -13,13 +13,17 @@
 
 ## P0 — 立即处理
 
-### 1.（复核，仍未修复）服务端环境 API Key 可被客户端指定的 `api_base` 外带
+### 1.（2026-07-23 已修复）服务端环境 API Key 可被客户端指定的 `api_base` 外带
 
-状态：**STILL OPEN**。`web/schemas.py` 的 `resolve_api_key()` 依然无条件回退到 `DEEPSEEK_API_KEY`；`web/summarization.py` 的 `normalize_api_base()`/`openai_chat_completion()` 依然只做字符串拼接，无 host allowlist。PR #80-#84 均未触碰这条路径。
+状态：**RESOLVED**。`web/schemas.py` 的 `resolve_api_key()`/`resolve_asr_api_key()` 现在都接收 `api_base` 参数，只有当请求使用的是服务端默认的 `DEFAULT_API_BASE`/`DEFAULT_ASR_API_BASE` 时才会回退到 env key；客户端自定义了 `api_base`/`asr_api_base` 但没带自己的 key 时，直接返回空字符串（后续走"未配置 Key"的正常报错路径，不会把 env key 转发出去）。回归测试见 `tests/test_schemas.py`。
 
-### 1b.（新增）云端 ASR 复刻了同一漏洞模式
+2026-07-23 补充修复：`web/app.py` 新增 `RejectCrossOriginWritesMiddleware`，对所有 POST/PUT/PATCH/DELETE 请求校验 `Origin`（或 `Referer`）与本机 `Host` 是否一致，不一致则 403。这堵住了 `/api/analyze_local`（无认证、`multipart/form-data`，浏览器发起跨站表单提交无需 CORS 预检）的 CSRF 触发路径本身，而不只是 key 外带这一个后果。回归测试见 `tests/test_api.py` 的 `test_cross_origin_write_is_rejected` 等三个用例。局限：只挡 Origin/Referer 存在且不匹配的情况，不能替代真正的 CSRF token；且依赖浏览器诚实上报这两个头（长期看仍应考虑同源加 `SameSite=Strict` 的 session/token 机制，而不是仅靠头部校验）。
 
-状态：**新发现，P0**。
+仍未处理：撤销/轮换已写入 `.env` 且在对话记录中暴露过的真实 `ASR_API_KEY`（这是本仓库无法通过改代码解决的一项，需要去对应服务商后台操作）。
+
+### 1b.（2026-07-23 随 #1 一并修复）云端 ASR 复刻了同一漏洞模式
+
+状态：**之前新发现的 P0，现已随 #1 同一次修复解决**。
 
 影响：`web/schemas.py` 的 `resolve_asr_api_key()`（本次会话 PR #84 新增）：
 
@@ -100,7 +104,7 @@ def resolve_asr_api_key(client_key: str) -> str:
 
 ## 建议处理顺序
 
-1. **立即**：修复 #1 + #1b（服务端 env key 与客户端可控 `api_base`/`asr_api_base` 绑定问题）——这是本仓库仅剩的、且刚被复制了一次的 P0。同时考虑撤销/轮换已写入 `.env` 的 `ASR_API_KEY`。
+1. ~~**立即**：修复 #1 + #1b（服务端 env key 与客户端可控 `api_base`/`asr_api_base` 绑定问题），并给写操作加 CSRF/Origin 防护~~ **2026-07-23 已修复**，见上文。仍建议：撤销/轮换已写入 `.env` 且在对话记录中暴露过的 `ASR_API_KEY`（需在服务商后台操作，代码层面无法完成）。
 2. **P1 批次**：#2（本地上传 job_id 契约）、#3（Agent token 与 Web 流程认证统一）、#5（记录主键命名空间）、#7（本地记录重新解析策略）——四项互相独立，可并行开小 PR。
 3. **P2 批次**：#8 SSRF allowlist、#9 请求边界、#11 真正可中断的 ASR/LLM worker、#18 下载大小/MIME 限制（连带 N2）、#16 结果 schema 校验、#17 `.env` 加载顺序。
 4. **收尾**：#10/#12/#13/#14/#15/#19/#20/#21 的其余项，以及 N1（job 持久化竞态）、docs/agent-api.md 补全。

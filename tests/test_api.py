@@ -557,6 +557,53 @@ async def test_list_models_api_missing_key(client):
 
 
 @pytest.mark.anyio
+async def test_cross_origin_write_is_rejected(client):
+    # Simulates a <form> auto-submitted from an attacker-controlled page: the
+    # browser attaches an Origin that doesn't match this server's Host.
+    resp = await client.post(
+        "/api/models/list",
+        json={"api_base": "https://api.deepseek.com/v1", "api_key": "k"},
+        headers={"origin": "https://evil.example"},
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_null_origin_write_is_rejected(client):
+    # Sandboxed iframes / data: URIs send the literal header "Origin: null" --
+    # urlparse("null").netloc is "", so this must not be treated as "no header".
+    resp = await client.post(
+        "/api/models/list",
+        json={"api_base": "https://api.deepseek.com/v1", "api_key": "k"},
+        headers={"origin": "null"},
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_same_origin_write_is_not_rejected(client):
+    # Origin matching this server's own Host must pass through untouched.
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.post(
+            "/api/models/list",
+            json={"api_base": "https://api.deepseek.com/v1", "api_key": ""},
+            headers={"origin": "http://testserver"},
+        )
+    assert resp.status_code != 403
+
+
+@pytest.mark.anyio
+async def test_write_without_origin_or_referer_is_not_rejected(client):
+    # Non-browser clients (curl, the agent API) typically send neither header.
+    with patch.dict("os.environ", {"DEEPSEEK_API_KEY": "", "DeepSeek-API_KEY": ""}):
+        resp = await client.post(
+            "/api/models/list",
+            json={"api_base": "https://api.deepseek.com/v1", "api_key": ""},
+        )
+    assert resp.status_code != 403
+
+
+@pytest.mark.anyio
 async def test_list_models_api_upstream_error(client):
     from core import VideoSummaryError
     with patch("web.app.list_openai_models", side_effect=VideoSummaryError("获取模型列表失败: HTTP 401")):
