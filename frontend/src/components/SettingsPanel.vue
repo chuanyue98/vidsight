@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
+import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import { useAppStore } from "../stores/app.js";
 import { notify } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
@@ -154,9 +154,10 @@ function loadProviders() {
   onFetchModels(true);
 }
 
-function onSwitchProvider() {
+async function onSwitchProvider() {
   const provider = providers.value.find((p) => p.id === activeProviderId.value);
   if (provider) {
+    suppressDirty.value = true;
     setActiveProvider(provider.id);
     form.api_base = provider.api_base || "";
     form.api_key = provider.api_key || "";
@@ -165,6 +166,12 @@ function onSwitchProvider() {
     availableModels.value = [];
     manualModelEntry.value = false;
     onFetchModels(true);
+    // The deep watch on `form` runs on the next microtask flush, after this
+    // function's synchronous mutations. Reset suppressDirty only once that
+    // flush has happened, otherwise the watcher sees it already false and
+    // marks the form dirty even though nothing here was user-edited.
+    await nextTick();
+    suppressDirty.value = false;
   }
 }
 
@@ -196,7 +203,7 @@ function onDeleteProvider() {
   notify(`Provider「${provider.name}」已删除`, "success");
 }
 
-function load() {
+async function load() {
   suppressDirty.value = true;
   const skipKeys = ["api_base", "api_key", "model", "temperature"];
   for (const k of Object.keys(FIELD_DEFAULTS)) {
@@ -208,6 +215,9 @@ function load() {
     }
   }
   loadProviders();
+  // See onSwitchProvider: the deep watch on `form` flushes on the next
+  // microtask, so suppressDirty must stay true until that flush has run.
+  await nextTick();
   suppressDirty.value = false;
   store.settingsDirty = false;
 }
@@ -328,6 +338,7 @@ onBeforeUnmount(() => observer?.disconnect());
         </h3>
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
           <select
+            id="sel-provider"
             v-model="activeProviderId"
             class="vs-url"
             style="flex: 1; min-width: 120px; padding: 6px 10px; background: var(--ink-2); color: var(--fg);"

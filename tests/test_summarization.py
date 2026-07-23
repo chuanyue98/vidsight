@@ -8,7 +8,7 @@ import web.summarization as summarization
 from core import VideoSummaryError, transcript_lines_to_prompt_text
 from core.models import SubtitleLine
 from platforms.base import ContentInfo
-from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
+from web.schemas import DEFAULT_API_BASE, AnalyzeRequest, AskRequest
 from web.summarization import (
     chunk_text,
     extract_json_object,
@@ -154,7 +154,7 @@ def test_short_transcript_uses_single_call(monkeypatch):
         ContentInfo(title="演示视频"), "[00:00] 开场介绍\n[02:35] 核心论点", config
     )
     assert len(calls) == 1
-    assert result == json.loads(VALID_SUMMARY_JSON)
+    assert result == {**json.loads(VALID_SUMMARY_JSON), "truncated_input": False}
 
 
 def test_long_transcript_uses_map_reduce(monkeypatch):
@@ -172,7 +172,7 @@ def test_long_transcript_uses_map_reduce(monkeypatch):
         ContentInfo(title="长视频"), long_text, config
     )
     assert len(calls) >= 2
-    assert result == json.loads(VALID_SUMMARY_JSON)
+    assert result == {**json.loads(VALID_SUMMARY_JSON), "truncated_input": False}
     # The final (merge) call must consolidate the partial summaries.
     merge_prompt = calls[-1][1]["content"]
     assert "合并" in merge_prompt
@@ -199,13 +199,16 @@ def test_extremely_long_transcript_is_chunk_capped(monkeypatch):
     )
     # Far more than MAX_SUMMARY_CHUNKS (60) chunks of ~7k chars each.
     big_text = " ".join(f"[00:{i:02d}] 内容片段编号{i}。" for i in range(50000))
-    summarization.summarize_with_llm(ContentInfo(title="超长视频"), big_text, config)
+    result = summarization.summarize_with_llm(ContentInfo(title="超长视频"), big_text, config)
     # Capped at 60 partials + 1 merge call.
     assert len(calls) == summarization.MAX_SUMMARY_CHUNKS + 1
     # Only the first 60 chunks' content reaches the LLM, bounding the call count.
     all_content = "".join(m[1]["content"] for m in calls[:-1])
     assert "编号0" in all_content
     assert "编号49999" not in all_content
+    # The UI needs to know content was dropped instead of silently answering
+    # as if the whole transcript was covered.
+    assert result["truncated_input"] is True
 
 
 def test_list_openai_models_returns_sorted_ids(monkeypatch):
@@ -385,3 +388,31 @@ def test_chat_completion_retries_transient_network_error(monkeypatch):
     result = summarization.openai_chat_completion(**_openai_chat_completion_args())
     assert calls["n"] == 2
     assert result == VALID_SUMMARY_JSON
+
+
+def test_answer_question_reports_truncation(monkeypatch):
+    def fake_completion(**kwargs):
+        return "答案"
+
+    monkeypatch.setattr(summarization, "openai_chat_completion", fake_completion)
+    config = AskRequest(question="q", api_key="k", max_input_chars=10)
+
+    answer, truncated = summarization.answer_question(
+        "标题", "0123456789" * 5, "问题", [], config
+    )
+    assert answer == "答案"
+    assert truncated is True
+
+
+def test_answer_question_not_truncated_when_content_fits(monkeypatch):
+    def fake_completion(**kwargs):
+        return "答案"
+
+    monkeypatch.setattr(summarization, "openai_chat_completion", fake_completion)
+    config = AskRequest(question="q", api_key="k", max_input_chars=1000)
+
+    answer, truncated = summarization.answer_question(
+        "标题", "短内容", "问题", [], config
+    )
+    assert answer == "答案"
+    assert truncated is False

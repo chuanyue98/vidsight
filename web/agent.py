@@ -8,11 +8,12 @@ import os
 import secrets
 import tempfile
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
 from web.analysis import AnalysisService
@@ -416,9 +417,30 @@ class JobManager:
 
 job_manager = JobManager()
 
-async def verify_agent_token(authorization: Optional[str] = Header(None)) -> None:
+def _is_same_origin_browser_request(request: Request) -> bool:
+    """True when Origin/Referer is present and matches Host.
+
+    Mirrors the check in web.app.RejectCrossOriginWritesMiddleware: browsers
+    reliably attach one of these headers, non-browser HTTP clients (curl, the
+    agent skill) normally send neither. VIDSIGHT_AGENT_TOKEN exists to gate
+    programmatic access to the agent surface; it was never meant to also
+    force the operator's own browser (which already has unauthenticated
+    access to every other endpoint — analyze, library, settings) to know and
+    send a server-side env secret just to use its own web UI.
+    """
+    candidate = request.headers.get("origin") or request.headers.get("referer")
+    if not candidate:
+        return False
+    return urllib.parse.urlparse(candidate).netloc == request.headers.get("host", "")
+
+
+async def verify_agent_token(
+    request: Request, authorization: Optional[str] = Header(None)
+) -> None:
     token = os.environ.get("VIDSIGHT_AGENT_TOKEN")
     if not token or not token.strip():
+        return
+    if _is_same_origin_browser_request(request):
         return
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(

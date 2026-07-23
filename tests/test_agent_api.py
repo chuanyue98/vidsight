@@ -20,6 +20,17 @@ from web.schemas import AnalyzeRequest
 def clean_env(monkeypatch):
     monkeypatch.delenv("VIDSIGHT_AGENT_TOKEN", raising=False)
 
+
+def _fake_request(origin=None, host="127.0.0.1:8527"):
+    """Minimal stand-in for a Starlette Request, just enough for the
+    same-origin header check in verify_agent_token. No Origin/Referer means
+    "not a browser call" (an external agent/curl client), matching how a
+    real request with neither header behaves."""
+    headers = {"host": host}
+    if origin is not None:
+        headers["origin"] = origin
+    return MagicMock(headers=headers)
+
 @pytest.fixture
 def app():
     app = FastAPI()
@@ -38,31 +49,45 @@ def test_imports():
 @pytest.mark.anyio
 async def test_verify_agent_token_no_env(clean_env):
     # Should not raise exception
-    await verify_agent_token(None)
-    await verify_agent_token("Bearer some-token")
+    await verify_agent_token(_fake_request(), None)
+    await verify_agent_token(_fake_request(), "Bearer some-token")
 
 @pytest.mark.anyio
 async def test_verify_agent_token_with_env(clean_env, monkeypatch):
     monkeypatch.setenv("VIDSIGHT_AGENT_TOKEN", "secret-token")
-    
+
     # Valid token
-    await verify_agent_token("Bearer secret-token")
-    await verify_agent_token("bearer secret-token")
-    await verify_agent_token("Bearer  secret-token ")
-    
+    await verify_agent_token(_fake_request(), "Bearer secret-token")
+    await verify_agent_token(_fake_request(), "bearer secret-token")
+    await verify_agent_token(_fake_request(), "Bearer  secret-token ")
+
     # Missing header
     with pytest.raises(HTTPException) as exc_info:
-        await verify_agent_token(None)
+        await verify_agent_token(_fake_request(), None)
     assert exc_info.value.status_code == 401
-    
+
     # Invalid format
     with pytest.raises(HTTPException) as exc_info:
-        await verify_agent_token("Basic secret-token")
+        await verify_agent_token(_fake_request(), "Basic secret-token")
     assert exc_info.value.status_code == 401
-    
+
     # Incorrect token
     with pytest.raises(HTTPException) as exc_info:
-        await verify_agent_token("Bearer wrong-token")
+        await verify_agent_token(_fake_request(), "Bearer wrong-token")
+    assert exc_info.value.status_code == 401
+
+@pytest.mark.anyio
+async def test_verify_agent_token_exempts_same_origin_browser_calls(clean_env, monkeypatch):
+    # A token is configured to gate external/programmatic agent access, but
+    # the operator's own browser (same Origin as Host) must still be able to
+    # use the web UI without knowing this server-side secret — it already has
+    # unauthenticated access to every other endpoint (analyze, library, ...).
+    monkeypatch.setenv("VIDSIGHT_AGENT_TOKEN", "secret-token")
+    await verify_agent_token(_fake_request(origin="http://127.0.0.1:8527"), None)
+
+    # A mismatched Origin (a browser on a *different* site) is not exempt.
+    with pytest.raises(HTTPException) as exc_info:
+        await verify_agent_token(_fake_request(origin="http://evil.example"), None)
     assert exc_info.value.status_code == 401
 
 def test_job_manager_cleanup():
