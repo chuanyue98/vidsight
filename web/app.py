@@ -361,12 +361,12 @@ async def ask_question(id: str, request: AskRequest):
     title = (data.get("video") or {}).get("title") or ""
 
     try:
-        answer = await run_in_threadpool(
+        answer, truncated = await run_in_threadpool(
             answer_question, title, context, question, request.history, request
         )
     except VideoSummaryError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return {"answer": answer}
+    return {"answer": answer, "truncated": truncated}
 
 
 @app.post("/api/analyses/{id}/sync")

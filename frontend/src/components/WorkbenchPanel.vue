@@ -762,6 +762,14 @@ defineExpose({
                 >{{ highlights.length }}<span class="u">条</span></span>
               </div>
             </div>
+            <div
+              v-if="summary?.truncated_input"
+              id="wb-summary-truncated-warning"
+              style="margin-top: 26px; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px;"
+            >
+              <span class="material-symbols-outlined mi-sm">warning</span>
+              <span>内容过长，本次总结只覆盖了前面一部分，后续内容未参与总结。</span>
+            </div>
             <section
               class="vs-block"
               style="margin-top: 26px;"

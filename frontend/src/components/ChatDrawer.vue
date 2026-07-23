@@ -103,7 +103,7 @@ async function sendChatMessage() {
 
   const signal = chatAbortController.value.signal;
   try {
-    const { answer } = await Promise.race([
+    const { answer, truncated } = await Promise.race([
       askQuestion(activeId, q, [...chatHistory]),
       new Promise((_, reject) => {
         if (signal.aborted) {
@@ -125,7 +125,10 @@ async function sendChatMessage() {
     // conversation.
     if (props.videoId !== activeId) return;
     const text = (answer || "").trim() || "(模型未返回内容)";
-    pending.html = renderInlineMarkdown(text);
+    const truncatedNote = truncated
+      ? '<div style="margin-top:6px;font-size:11px;color:var(--warn);">⚠️ 内容较长，本次回答只依据前面一部分内容，如果问题涉及后续内容，回答可能不准确。</div>'
+      : "";
+    pending.html = renderInlineMarkdown(text) + truncatedNote;
     chatHistory.push({ role: "user", content: q });
     chatHistory.push({ role: "assistant", content: text });
   } catch (err) {

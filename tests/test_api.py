@@ -314,13 +314,14 @@ async def test_ask_question(client):
             json.dumps({"title": "Summary"}),
         ))
 
-    with patch("web.app.answer_question", return_value="因为瑞利散射。") as mock_ask:
+    with patch("web.app.answer_question", return_value=("因为瑞利散射。", False)) as mock_ask:
         resp = await client.post(
             "/api/analyses/BVask/ask",
             json={"question": "天空为什么是蓝色的？", "api_key": "test-key"},
         )
     assert resp.status_code == 200
     assert resp.json()["answer"] == "因为瑞利散射。"
+    assert resp.json()["truncated"] is False
     assert mock_ask.called
 
     # Empty question is rejected.

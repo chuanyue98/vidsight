@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 import SettingsPanel from "../SettingsPanel.vue";
+import { useAppStore } from "../../stores/app.js";
 
 vi.mock("../../lib/ui.js", () => ({ notify: vi.fn() }));
 import { notify } from "../../lib/ui.js";
@@ -155,6 +156,20 @@ describe("SettingsPanel", () => {
     const wrapper = mountSettingsPanel( { props: { active: true } });
     await wrapper.find("select").setValue("prov-2");
     expect(wrapper.get("#api_base").element.value).toBe("https://other.com/v1");
+  });
+
+  it("打开设置面板或切换 provider 不应误标为未保存改动", async () => {
+    const second = { id: "prov-2", name: "Second", api_base: "https://other.com/v1", api_key: "key-2", model: "claude", temperature: 0.8 };
+    getProviders.mockReturnValue([MOCK_PROVIDER, second]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+    const wrapper = mountSettingsPanel( { props: { active: true } });
+    const store = useAppStore();
+    await flushPromises();
+    expect(store.settingsDirty).toBe(false);
+
+    await wrapper.get("#sel-provider").setValue("prov-2");
+    await flushPromises();
+    expect(store.settingsDirty).toBe(false);
   });
 });
 

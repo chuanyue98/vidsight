@@ -436,7 +436,8 @@ def summarize_with_llm(
     config: AnalyzeRequest,
 ) -> dict[str, Any]:
     chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
-    if len(chunks) > MAX_SUMMARY_CHUNKS:
+    truncated_input = len(chunks) > MAX_SUMMARY_CHUNKS
+    if truncated_input:
         logger.warning(
             "Transcript produced %d chunks; summarizing the first %d to bound LLM calls.",
             len(chunks),
@@ -446,8 +447,13 @@ def summarize_with_llm(
     joined = "\n\n".join(chunks)
     if len(joined) <= config.max_input_chars:
         merged_prompt, kind_label = _build_summary_prompt(info, joined, config)
-        return _call_llm_and_parse(merged_prompt, kind_label, config, info)
-    return _summarize_long(info, chunks, config)
+        result = _call_llm_and_parse(merged_prompt, kind_label, config, info)
+    else:
+        result = _summarize_long(info, chunks, config)
+    # Surfaced to the UI so an extremely long transcript reads as "summary covers
+    # the first N chars" instead of silently answering as if nothing was dropped.
+    result["truncated_input"] = truncated_input
+    return result
 
 
 def answer_question(
@@ -456,13 +462,20 @@ def answer_question(
     question: str,
     history: list[dict[str, str]],
     config: Any,
-) -> str:
+) -> tuple[str, bool]:
     """Answer a question grounded ONLY in a single record's transcript/body.
 
     `config` must expose api_base/model/temperature/max_tokens/request_timeout,
     `effective_api_key()` and `max_input_chars` (see web.schemas.AskRequest).
+
+    Returns `(answer, truncated)` — `truncated` is True when the record's
+    transcript/body exceeds `max_input_chars` and the tail was dropped before
+    being sent to the model, so callers can warn the user the answer may be
+    based on incomplete content instead of failing silently.
     """
-    context = (transcript_text or "")[: config.max_input_chars]
+    full_text = transcript_text or ""
+    truncated = len(full_text) > config.max_input_chars
+    context = full_text[: config.max_input_chars]
     system = (
         "你是一个严谨的内容问答助手。只能依据用户提供的内容回答问题；"
         "如果内容中没有相关信息，请明确说明无法从内容中找到答案，不要编造。"
@@ -480,7 +493,7 @@ def answer_question(
             messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": question})
 
-    return openai_chat_completion(
+    answer = openai_chat_completion(
         api_base=config.api_base,
         api_key=config.effective_api_key(),
         model=config.model,
@@ -489,6 +502,7 @@ def answer_question(
         max_tokens=config.max_tokens,
         timeout=config.request_timeout,
     )
+    return answer, truncated
 
 
 def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
