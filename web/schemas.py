@@ -15,20 +15,32 @@ DEFAULT_MAX_INPUT_CHARS = 20000
 DEFAULT_CHUNK_CHARS = 7000
 
 
-def resolve_api_key(client_key: str) -> str:
+def resolve_api_key(client_key: str, api_base: str = "") -> str:
     """The client-supplied key, falling back to the server's env key. The server
     key is never sent to the client (see /api/config); it is only used internally
-    so a server-configured key still enables LLM mode."""
-    return (
-        client_key.strip()
-        or os.getenv("DEEPSEEK_API_KEY")
-        or os.getenv("DeepSeek-API_KEY", "")
-    )
+    so a server-configured key still enables LLM mode.
+
+    The fallback only applies when the request targets the server's own default
+    api_base. A client-chosen api_base must bring its own key -- otherwise a
+    request with an empty key and an attacker-controlled api_base would make the
+    server forward its real env key to that third-party endpoint (CSRF-reachable
+    via the plain, unauthenticated /api/analyze_local form)."""
+    client_key = client_key.strip()
+    if client_key:
+        return client_key
+    if api_base.strip().rstrip("/") != DEFAULT_API_BASE:
+        return ""
+    return os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY", "")
 
 
-def resolve_asr_api_key(client_key: str) -> str:
+def resolve_asr_api_key(client_key: str, api_base: str = "") -> str:
     """Same fallback pattern as resolve_api_key, for the cloud ASR endpoint."""
-    return client_key.strip() or os.getenv("ASR_API_KEY", "")
+    client_key = client_key.strip()
+    if client_key:
+        return client_key
+    if api_base.strip().rstrip("/") != DEFAULT_ASR_API_BASE:
+        return ""
+    return os.getenv("ASR_API_KEY", "")
 
 
 class AnalyzeRequest(BaseModel):
@@ -69,10 +81,10 @@ class AnalyzeRequest(BaseModel):
     sync_on_complete: bool = False
 
     def effective_api_key(self) -> str:
-        return resolve_api_key(self.api_key)
+        return resolve_api_key(self.api_key, self.api_base)
 
     def effective_asr_api_key(self) -> str:
-        return resolve_asr_api_key(self.asr_api_key)
+        return resolve_asr_api_key(self.asr_api_key, self.asr_api_base)
 
 
 class AskRequest(BaseModel):
@@ -89,7 +101,7 @@ class AskRequest(BaseModel):
     request_timeout: float = 60.0
 
     def effective_api_key(self) -> str:
-        return resolve_api_key(self.api_key)
+        return resolve_api_key(self.api_key, self.api_base)
 
 
 class SyncRequest(BaseModel):
@@ -112,7 +124,7 @@ class RewriteRequest(BaseModel):
     request_timeout: float = 60.0
 
     def effective_api_key(self) -> str:
-        return resolve_api_key(self.api_key)
+        return resolve_api_key(self.api_key, self.api_base)
 
 
 class RewriteCommitRequest(BaseModel):
@@ -130,7 +142,7 @@ class ProofreadRequest(BaseModel):
     request_timeout: float = 120.0
 
     def effective_api_key(self) -> str:
-        return resolve_api_key(self.api_key)
+        return resolve_api_key(self.api_key, self.api_base)
 
 
 class ModelListRequest(BaseModel):
@@ -138,7 +150,7 @@ class ModelListRequest(BaseModel):
     api_key: str = ""
 
     def effective_api_key(self) -> str:
-        return resolve_api_key(self.api_key)
+        return resolve_api_key(self.api_key, self.api_base)
 
 
 class DeleteRequest(BaseModel):
