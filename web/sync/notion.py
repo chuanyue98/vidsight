@@ -110,6 +110,8 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
                 }
             })
 
+    if len(children) > 99:
+        logger.warning("Notion content truncated from %d to 99 blocks (API limit)", len(children))
     children = children[:99]
 
     body_db = {

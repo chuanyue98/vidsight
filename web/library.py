@@ -734,19 +734,28 @@ def delete_analyses(ids: list[str], db_path: Path, archive_dir: Path) -> dict[st
 
     total_deleted = 0
     chunk_size = 500
+    deleted_ids: list[str] = []
     with _connect(db_path) as conn:
         for i in range(0, len(ids), chunk_size):
             chunk = ids[i : i + chunk_size]
             placeholders = ",".join(["?"] * len(chunk))
-            for entry_id in chunk:
-                delete_archive(entry_id, archive_dir)
             cursor = conn.execute(f"DELETE FROM analyses WHERE id IN ({placeholders})", chunk)
             total_deleted += cursor.rowcount
+            deleted_ids.extend(chunk)
+
+    # Delete archive files only after the DB transaction has committed.
+    for entry_id in deleted_ids:
+        delete_archive(entry_id, archive_dir)
 
     return {"status": "ok", "deleted": total_deleted}
 
 
 def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
+    with _connect(db_path) as conn:
+        cursor = conn.execute("DELETE FROM analyses")
+        deleted = cursor.rowcount
+
+    # Delete archive files only after the DB transaction has committed.
     if archive_dir.exists():
         for item in archive_dir.iterdir():
             if item.is_dir():
@@ -755,9 +764,7 @@ def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
                 except Exception:
                     logger.exception("Failed to clear archive %s", item)
 
-    with _connect(db_path) as conn:
-        cursor = conn.execute("DELETE FROM analyses")
-        return {"status": "ok", "deleted": cursor.rowcount}
+    return {"status": "ok", "deleted": deleted}
 
 
 def delete_analysis(id: str, db_path: Path) -> None:

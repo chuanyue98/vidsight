@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
@@ -49,11 +50,11 @@ class AnalyzeRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
-    temperature: float = 0.2
-    max_tokens: int = 4096
-    max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
-    chunk_chars: int = DEFAULT_CHUNK_CHARS
-    request_timeout: float = 60.0
+    temperature: float = Field(0.2, ge=0.0, le=2.0)
+    max_tokens: int = Field(4096, ge=1, le=32768)
+    max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
+    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=500, le=50000)
+    request_timeout: float = Field(60.0, ge=1.0, le=600.0)
     asr_model: str = DEFAULT_ASR_MODEL
     asr_language: str = DEFAULT_ASR_LANGUAGE
     asr_backend: str = DEFAULT_ASR_BACKEND
@@ -80,6 +81,26 @@ class AnalyzeRequest(BaseModel):
     feishu_folder_token: str = ""
     sync_on_complete: bool = False
 
+    @field_validator("work_dir")
+    @classmethod
+    def _validate_work_dir(cls, v: str) -> str:
+        """Reject path-traversal attempts and system directories."""
+        if not v or not v.strip():
+            return ""
+        resolved = Path(v).expanduser().resolve()
+        # Block system-sensitive directories
+        blocked_prefixes = [
+            Path("/etc"), Path("/usr"), Path("/bin"), Path("/sbin"),
+            Path("/var"), Path("/sys"), Path("/proc"), Path("/boot"),
+            Path("/dev"), Path("/root"), Path("/lib"),
+        ]
+        for prefix in blocked_prefixes:
+            if resolved == prefix or prefix in resolved.parents:
+                raise ValueError(f"work_dir must not point to a system directory: {resolved}")
+        if resolved == Path("/"):
+            raise ValueError("work_dir must not point to the filesystem root")
+        return v
+
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
 
@@ -95,10 +116,10 @@ class AskRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
-    temperature: float = 0.3
-    max_tokens: int = 2048
-    max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
-    request_timeout: float = 60.0
+    temperature: float = Field(0.3, ge=0.0, le=2.0)
+    max_tokens: int = Field(2048, ge=1, le=32768)
+    max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
+    request_timeout: float = Field(60.0, ge=1.0, le=600.0)
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
@@ -119,9 +140,9 @@ class RewriteRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
-    temperature: float = 0.2
-    max_tokens: int = 4096
-    request_timeout: float = 60.0
+    temperature: float = Field(0.2, ge=0.0, le=2.0)
+    max_tokens: int = Field(4096, ge=1, le=32768)
+    request_timeout: float = Field(60.0, ge=1.0, le=600.0)
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
@@ -137,9 +158,9 @@ class ProofreadRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
-    temperature: float = 0.1
-    max_tokens: int = 4096
-    request_timeout: float = 120.0
+    temperature: float = Field(0.1, ge=0.0, le=2.0)
+    max_tokens: int = Field(4096, ge=1, le=32768)
+    request_timeout: float = Field(120.0, ge=1.0, le=600.0)
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
@@ -155,6 +176,31 @@ class ModelListRequest(BaseModel):
 
 class DeleteRequest(BaseModel):
     ids: list[str]
+
+
+class ReanalyzeRequest(BaseModel):
+    """Subset of AnalyzeRequest fields that make sense for re-analysis.
+    The ``url`` is always taken from the stored record, never from user input."""
+    use_llm: bool = True
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    temperature: float = Field(0.2, ge=0.0, le=2.0)
+    max_tokens: int = Field(4096, ge=1, le=32768)
+    max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
+    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=500, le=50000)
+    request_timeout: float = Field(60.0, ge=1.0, le=600.0)
+    asr_model: str = DEFAULT_ASR_MODEL
+    asr_language: str = DEFAULT_ASR_LANGUAGE
+    asr_backend: str = DEFAULT_ASR_BACKEND
+    asr_api_base: str = DEFAULT_ASR_API_BASE
+    asr_api_key: str = ""
+    allow_asr: bool = True
+    allow_archive: bool = False
+    custom_prompt: str = ""
+    force_asr: bool = False
+    key_point_count: int = 0
+    show_emoji: bool = False
 
 
 class PlaylistItem(BaseModel):

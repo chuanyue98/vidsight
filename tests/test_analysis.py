@@ -312,7 +312,7 @@ class TestAnalyzeLocalFile:
                 background_tasks=MagicMock(),
             )]
 
-        assert "错误" in events[-1]["error"]
+        assert "转写结果为空" in events[-1]["error"]
 
     async def test_sync_on_complete(self, service, deps, config):
         config.sync_on_complete = True

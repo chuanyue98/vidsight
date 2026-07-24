@@ -31,7 +31,7 @@ if os.path.exists(".env"):
                 continue
             if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
                 v = v[1:-1]
-            os.environ[k] = v
+            os.environ.setdefault(k, v)
 
 import httpx
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, UploadFile
@@ -114,6 +114,7 @@ from web.schemas import (
     DeleteRequest,
     ModelListRequest,
     ProofreadRequest,
+    ReanalyzeRequest,
     RewriteCommitRequest,
     RewriteRequest,
     SyncRequest,
@@ -316,7 +317,7 @@ async def resummarize(
 
 
 @app.post("/api/analyses/{id}/reanalyze")
-async def reanalyze_analysis(id: str, body: dict = Body(None)):
+async def reanalyze_analysis(id: str, body: ReanalyzeRequest = Body(default=ReanalyzeRequest())):
     try:
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
     except AnalysisNotFound:
@@ -326,14 +327,14 @@ async def reanalyze_analysis(id: str, body: dict = Body(None)):
             status_code=400,
             detail="本地上传的文件未保留原始文件，无法重新解析，请重新上传。",
         )
-    merged = {k: v for k, v in (body or {}).items() if v is not None}
+    merged = body.model_dump(exclude_none=True)
     config = AnalyzeRequest(url=row["source_url"], **merged)
     job_id = job_manager.submit_job(config)
     return {"job_id": job_id}
 
 
 @app.post("/api/analyses/{id}/retranscribe")
-async def retranscribe_analysis(id: str, body: dict = Body(None)):
+async def retranscribe_analysis(id: str, body: ReanalyzeRequest = Body(default=ReanalyzeRequest())):
     try:
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
     except AnalysisNotFound:
@@ -343,7 +344,8 @@ async def retranscribe_analysis(id: str, body: dict = Body(None)):
             status_code=400,
             detail="本地上传的文件未保留原始文件，无法重新转写，请重新上传。",
         )
-    merged = {**{k: v for k, v in (body or {}).items() if v is not None}, "force_asr": True}
+    merged = body.model_dump(exclude_none=True)
+    merged["force_asr"] = True
     config = AnalyzeRequest(url=row["source_url"], **merged)
     job_id = job_manager.submit_job(config)
     return {"job_id": job_id}
@@ -868,6 +870,12 @@ async def media_proxy(request: Request, platform: str, id: str):
         if not persistent:
             await client.aclose()
         raise HTTPException(status_code=502, detail=f"拉取视频失败: {exc}")
+
+    if upstream.status_code >= 400:
+        await upstream.aclose()
+        if not persistent:
+            await client.aclose()
+        raise HTTPException(status_code=502, detail=f"上游返回错误状态码: {upstream.status_code}")
 
     out_headers = {
         "Accept-Ranges": "bytes",

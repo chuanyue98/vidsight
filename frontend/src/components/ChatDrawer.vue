@@ -15,6 +15,25 @@ const emit = defineEmits(["close"]);
 
 const GREETING_HTML = "嗨！关于这条记录，你想深入了解什么？";
 
+// Basic HTML sanitizer used when restoring chat history from localStorage.
+// The stored message format is pre-rendered HTML, so we can't re-run the
+// markdown renderer on it; instead we use DOMParser to strip the most
+// dangerous constructs (script elements and on* event-handler attributes)
+// to defend against tampered localStorage being rendered via v-html.
+function sanitizeHtml(html) {
+  if (typeof html !== "string") return "";
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // Remove all script elements entirely.
+  doc.querySelectorAll("script").forEach((el) => el.remove());
+  // Strip inline on* event-handler attributes (onclick, onload, onerror, …).
+  doc.querySelectorAll("*").forEach((el) => {
+    [...el.attributes].forEach((attr) => {
+      if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+    });
+  });
+  return doc.body.innerHTML;
+}
+
 function freshGreeting() {
   return [{ role: "assistant", who: "VIDSIGHT · 刚刚", html: GREETING_HTML }];
 }
@@ -55,7 +74,14 @@ function loadMessages() {
   try {
     const saved = localStorage.getItem(`chat_${props.videoId}`);
     if (saved) {
-      messages.value = JSON.parse(saved);
+      const parsed = JSON.parse(saved);
+      // Re-sanitize stored HTML on load to defend against tampered
+      // localStorage being rendered via v-html.
+      if (Array.isArray(parsed)) {
+        messages.value = parsed.map((m) => ({ ...m, html: sanitizeHtml(m.html) }));
+      } else {
+        messages.value = freshGreeting();
+      }
       return;
     }
   } catch { /* corrupt data — fall through to fresh */ }

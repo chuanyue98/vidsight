@@ -147,7 +147,7 @@ class AnalysisService:
                         progress.current = current
                         progress.total = total
 
-                loop = asyncio.get_event_loop()
+                loop = asyncio.get_running_loop()
                 future = loop.run_in_executor(
                     None,
                     self._run_remote_asr,
@@ -226,6 +226,9 @@ class AnalysisService:
             yield {"done": True, "payload": payload}
         except VideoSummaryError as exc:
             yield {"error": str(exc)}
+        except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
+            logger.warning("Network/IO error during analysis: %s", exc)
+            yield {"error": f"网络或 IO 错误: {exc}"}
         except Exception as exc:
             logger.exception("URL analysis failed")
             yield {"error": f"系统错误: {exc}"}
@@ -286,7 +289,7 @@ class AnalysisService:
                     progress.current = current
                     progress.total = total
 
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             future = loop.run_in_executor(
                 None,
                 self._run_local_asr,
@@ -345,6 +348,11 @@ class AnalysisService:
                 )
 
             yield {"done": True, "payload": payload}
+        except VideoSummaryError as exc:
+            yield {"error": str(exc)}
+        except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
+            logger.warning("Network/IO error during local analysis: %s", exc)
+            yield {"error": f"网络或 IO 错误: {exc}"}
         except Exception as exc:
             logger.exception("Local file analysis failed")
             yield {"error": f"本地解析错误: {exc}"}

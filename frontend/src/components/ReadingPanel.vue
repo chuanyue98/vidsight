@@ -103,11 +103,13 @@ watch(paragraphs, () => {
 const flatLines = computed(() => paragraphs.value.flat());
 
 function updatePlaybackTime(currentTime) {
-  if (paragraphs.value.length === 0) return;
+  if (currentTime == null || paragraphs.value.length === 0) return;
 
   let newActiveParaIndex = -1;
   for (let i = 0; i < paragraphs.value.length; i++) {
-    if (currentTime >= paragraphs.value[i][0].start) {
+    const para = paragraphs.value[i];
+    if (!para || !para[0] || para[0].start == null) continue;
+    if (currentTime >= para[0].start) {
       newActiveParaIndex = i;
     } else {
       break;
@@ -126,8 +128,8 @@ function updatePlaybackTime(currentTime) {
   const lines = flatLines.value;
   if (lines.length > 0) {
     let idx = lastActiveLineIndex;
-    while (idx + 1 < lines.length && currentTime >= lines[idx + 1].start) idx++;
-    while (idx >= 0 && currentTime < lines[idx].start) idx--;
+    while (idx + 1 < lines.length && lines[idx + 1]?.start != null && currentTime >= lines[idx + 1].start) idx++;
+    while (idx >= 0 && lines[idx]?.start != null && currentTime < lines[idx].start) idx--;
     lastActiveLineIndex = idx;
     activeLineIndex.value = idx;
   }
