@@ -69,10 +69,19 @@ function seekTo(seconds) {
 
   if (!iframe || !iframe.src || iframe.src === "about:blank") return;
 
+  // Derive the exact origin of the embedded iframe so postMessage only
+  // targets the intended frame instead of broadcasting to any origin.
+  let targetOrigin;
+  try {
+    targetOrigin = new URL(iframe.src).origin;
+  } catch {
+    return;
+  }
+
   if (iframe.src.includes("bilibili.com")) {
-    iframe.contentWindow.postMessage({ type: "seek", data: seconds }, "*");
+    iframe.contentWindow.postMessage({ type: "seek", data: seconds }, targetOrigin);
   } else if (iframe.src.includes("youtube.com")) {
-    iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }), "*");
+    iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }), targetOrigin);
   }
 }
 

@@ -149,6 +149,12 @@ function onRewriteSuccess() {
 }
 
 function onMessage(event) {
+  // Only accept messages from the same origin to prevent untrusted
+  // cross-origin frames from driving playback state.
+  if (event.origin !== window.location.origin) {
+    console.warn("Rejected postMessage from untrusted origin:", event.origin);
+    return;
+  }
   try {
     const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
     if (data.event === "infoDelivery" && data.info && data.info.currentTime) {

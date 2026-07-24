@@ -30,6 +30,14 @@ class _CaptureRedirect(urllib.request.HTTPRedirectHandler):
         raise _Redirected(newurl)
 
 
+def _fetch_json(url: str, referer: str = "") -> dict:
+    """Fetch a URL and parse JSON, raising VideoSummaryError on decode failure."""
+    try:
+        return json.loads(fetch_text(url, referer=referer))
+    except json.JSONDecodeError as exc:
+        raise VideoSummaryError(f"Bilibili 接口返回了无效的 JSON 数据: {exc}") from exc
+
+
 def resolve_b23_short_url(url: str) -> str:
     """Resolve a b23.tv short link to its canonical bilibili URL by reading the
     first redirect target."""
@@ -105,7 +113,7 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
     if video_id.lower().startswith("av"):
         params = {"aid": video_id[2:]}
     api = "https://api.bilibili.com/x/web-interface/view?" + urllib.parse.urlencode(params)
-    payload = json.loads(fetch_text(api, referer="https://www.bilibili.com/"))
+    payload = _fetch_json(api, referer="https://www.bilibili.com/")
     if payload.get("code") != 0:
         raise VideoSummaryError(f"视频信息接口返回错误: {payload.get('message') or payload.get('code')}")
 
@@ -150,7 +158,7 @@ def get_subtitle_url(info: ContentInfo) -> str:
     api = "https://api.bilibili.com/x/player/v2?" + urllib.parse.urlencode(
         {"bvid": bvid, "cid": cid}
     )
-    payload = json.loads(fetch_text(api, referer=f"https://www.bilibili.com/video/{bvid}"))
+    payload = _fetch_json(api, referer=f"https://www.bilibili.com/video/{bvid}")
     if payload.get("code") != 0:
         raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
 
@@ -176,7 +184,7 @@ def get_subtitle_url(info: ContentInfo) -> str:
 def load_bilibili_subtitles(info: ContentInfo) -> list[SubtitleLine]:
     bvid = (info.metadata or {}).get("bvid")
     subtitle_url = get_subtitle_url(info)
-    payload = json.loads(fetch_text(subtitle_url, referer=f"https://www.bilibili.com/video/{bvid}"))
+    payload = _fetch_json(subtitle_url, referer=f"https://www.bilibili.com/video/{bvid}")
     lines = []
     for item in payload.get("body") or []:
         text = clean_text(str(item.get("content") or ""))

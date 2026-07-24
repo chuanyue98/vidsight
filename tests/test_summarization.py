@@ -395,10 +395,10 @@ def test_answer_question_reports_truncation(monkeypatch):
         return "答案"
 
     monkeypatch.setattr(summarization, "openai_chat_completion", fake_completion)
-    config = AskRequest(question="q", api_key="k", max_input_chars=10)
+    config = AskRequest(question="q", api_key="k", max_input_chars=100)
 
     answer, truncated = summarization.answer_question(
-        "标题", "0123456789" * 5, "问题", [], config
+        "标题", "0123456789" * 15, "问题", [], config
     )
     assert answer == "答案"
     assert truncated is True

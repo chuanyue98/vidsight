@@ -140,6 +140,8 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
                 }
             })
 
+    if len(children) > 50:
+        logger.warning("Feishu content truncated from %d to 50 blocks (API limit)", len(children))
     children = children[:50]
 
     append_url = f"https://open.feishu.cn/open-apis/docx/v1/documents/{doc_id}/blocks/root/children"

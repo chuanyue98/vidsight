@@ -270,6 +270,7 @@ describe("App.vue", () => {
 
     window.dispatchEvent(new MessageEvent("message", {
       data: JSON.stringify({ event: "infoDelivery", info: { currentTime: 5 } }),
+      origin: window.location.origin,
     }));
     await wrapper.vm.$nextTick();
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);

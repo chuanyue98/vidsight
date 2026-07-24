@@ -10,10 +10,12 @@ without touching any extractor.
 from __future__ import annotations
 
 import os
+import threading
 
 # platform -> flat "name=value; ..." header, injected at runtime (e.g. by a
 # cookie-sync endpoint). Checked before on-disk env files.
 _RUNTIME: dict[str, str] = {}
+_RUNTIME_LOCK = threading.Lock()
 
 GENERIC_ENV = "VIDSIGHT_COOKIE_FILE"
 
@@ -21,17 +23,20 @@ GENERIC_ENV = "VIDSIGHT_COOKIE_FILE"
 def set_cookies(platform: str, raw_cookies: str) -> None:
     """Inject cookies for a platform at runtime (overrides env files)."""
     header = parse_cookie_header(raw_cookies)
-    if header:
-        _RUNTIME[platform.lower()] = header
-    else:
-        _RUNTIME.pop(platform.lower(), None)
+    key = platform.lower()
+    with _RUNTIME_LOCK:
+        if header:
+            _RUNTIME[key] = header
+        else:
+            _RUNTIME.pop(key, None)
 
 
 def clear_cookies(platform: str | None = None) -> None:
-    if platform is None:
-        _RUNTIME.clear()
-    else:
-        _RUNTIME.pop(platform.lower(), None)
+    with _RUNTIME_LOCK:
+        if platform is None:
+            _RUNTIME.clear()
+        else:
+            _RUNTIME.pop(platform.lower(), None)
 
 
 def platform_env(platform: str) -> str:
@@ -52,8 +57,9 @@ def cookie_header(platform: str, raw_cookies: str | None = None) -> str:
         if header:
             return header
 
-    if key in _RUNTIME:
-        return _RUNTIME[key]
+    with _RUNTIME_LOCK:
+        if key in _RUNTIME:
+            return _RUNTIME[key]
 
     for env in (platform_env(platform), GENERIC_ENV):
         path = os.environ.get(env, "").strip()

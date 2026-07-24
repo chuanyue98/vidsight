@@ -44,10 +44,12 @@ const hasLastAction = ref(false);
 const tracker = createRunTracker();
 let startTime = 0;
 let intervalHandle = null;
-// Clear the elapsed-time ticker if the component is torn down mid-run
-// (e.g. user navigates away while the hidden stream is still going).
+// Clear the elapsed-time ticker and cancel any in-flight task tracker if the
+// component is torn down mid-run (e.g. user navigates away while the hidden
+// stream is still going) so polling loops don't continue against a detached UI.
 onUnmounted(() => {
   if (intervalHandle) clearInterval(intervalHandle);
+  tracker.cancel();
 });
 let lastAction = null;
 let finalData = null;
