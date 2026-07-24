@@ -4,10 +4,14 @@ import urllib.request
 from pathlib import Path
 
 from core.archive import _resolve_archive_base_dir, _safe_id, archive_content, archive_cover
+from core.net import MAX_IMAGE_DOWNLOAD_BYTES
 
 
 class FakeResponse:
     headers = {}
+
+    def __init__(self):
+        self._consumed = False
 
     def __enter__(self):
         return self
@@ -15,7 +19,10 @@ class FakeResponse:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def read(self):
+    def read(self, size=-1):
+        if self._consumed:
+            return b""
+        self._consumed = True
         return b"image_data"
 
 
@@ -175,6 +182,58 @@ def test_archive_image_download_failure_skipped(tmp_path, monkeypatch):
     )
     assert "images" in result
     assert result["images"] == []
+
+
+def test_archive_image_oversize_skipped(tmp_path, monkeypatch):
+    """Images exceeding the download size limit are skipped, not written to disk."""
+    oversized_chunk = b"x" * (MAX_IMAGE_DOWNLOAD_BYTES + 1)
+
+    class OversizeResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self, size=-1):
+            return oversized_chunk
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10: OversizeResponse())
+    result = archive_content(
+        "https://example.com/p",
+        "twitter",
+        "oversize",
+        images=["https://example.com/big.jpg"],
+        archive_base_dir=tmp_path,
+    )
+    assert result["images"] == []
+    assert not (tmp_path / "oversize" / "image_0.jpg").exists()
+
+
+def test_archive_cover_oversize_returns_none(tmp_path, monkeypatch):
+    oversized_chunk = b"x" * (MAX_IMAGE_DOWNLOAD_BYTES + 1)
+
+    class OversizeResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self, size=-1):
+            return oversized_chunk
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10: OversizeResponse())
+    result = archive_cover(
+        "https://example.com/cover.jpg",
+        "oversize_cover",
+        archive_base_dir=tmp_path,
+    )
+    assert result is None
 
 
 def test_archive_cover_success(tmp_path, monkeypatch):

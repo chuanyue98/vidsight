@@ -231,7 +231,7 @@ class TestDownloadImage:
 
     def test_url_error_raises(self, tmp_path):
         with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("boom")):
-            with pytest.raises(VideoSummaryError, match="下载图片失败"):
+            with pytest.raises(VideoSummaryError, match="下载失败"):
                 download_image("https://example.com/pic.jpg", tmp_path)
 
 

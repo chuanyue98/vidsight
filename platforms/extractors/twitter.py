@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import urllib.error
 import urllib.parse
@@ -11,6 +12,8 @@ from core import SubtitleLine, VideoSummaryError, clean_text
 
 from ..base import ContentInfo, ContentItem
 from . import ytdlp
+
+logger = logging.getLogger(__name__)
 
 TWITTER_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"}
 
@@ -328,6 +331,10 @@ def fxtwitter_images(media: dict[str, Any]) -> list[str]:
 
 def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
     if not article_url:
+        return {}
+    parsed = urllib.parse.urlparse(article_url)
+    if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in TWITTER_HOSTS:
+        logger.warning("Rejected article URL from untrusted host: %s", article_url)
         return {}
     request = urllib.request.Request(
         article_url,

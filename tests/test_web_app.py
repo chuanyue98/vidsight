@@ -167,6 +167,17 @@ async def test_resummarize_not_found(client):
     assert "未找到" in resp.json()["detail"]
 
 
+@pytest.mark.anyio
+async def test_resummarize_null_lines_json_returns_400(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "BVnull-lines",
+                         source_url="https://bilibili.com/video/BV123",
+                         lines_json=None)
+    resp = await client.post("/api/analyses/BVnull-lines/resummarize", json={})
+    assert resp.status_code == 400
+    assert "没有可重新总结" in resp.json()["detail"]
+
+
 # ---- POST /api/analyses/{id}/reanalyze, /retranscribe ----
 
 @pytest.mark.anyio

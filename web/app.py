@@ -279,7 +279,13 @@ async def resummarize(
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 
-    lines_data = json.loads(row["lines_json"])
+    lines_json = row.get("lines_json")
+    if not lines_json:
+        raise HTTPException(
+            status_code=400,
+            detail="该记录没有可重新总结的字幕内容",
+        )
+    lines_data = json.loads(lines_json)
     lines = [SubtitleLine(**l) for l in lines_data]
 
     info = ContentInfo(
@@ -700,6 +706,13 @@ async def export_batch(request: Request):
     fmt = body.get("format", "markdown")
     if not ids:
         raise HTTPException(status_code=400, detail="请选择要导出的记录")
+
+    MAX_EXPORT_ITEMS = 200
+    if len(ids) > MAX_EXPORT_ITEMS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"最多支持导出 {MAX_EXPORT_ITEMS} 条记录",
+        )
 
     valid_formats = {"markdown", "srt", "vtt", "text"}
     if fmt not in valid_formats:

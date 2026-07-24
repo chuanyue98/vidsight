@@ -66,6 +66,14 @@ async def test_batch_export_empty_ids_returns_400(client):
 
 
 @pytest.mark.anyio
+async def test_batch_export_too_many_ids_returns_400(client):
+    ids = [f"BV{i}" for i in range(201)]
+    resp = await client.post("/api/analyses/export/batch", json={"ids": ids, "format": "markdown"})
+    assert resp.status_code == 400
+    assert "最多支持导出" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
 async def test_batch_export_invalid_format_returns_400(client):
     with sqlite3.connect(web.app.DB_PATH) as conn:
         _insert_analysis(conn, "BVfmt", title="Format Test")
