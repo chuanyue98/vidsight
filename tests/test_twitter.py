@@ -500,6 +500,14 @@ def test_fetch_article_metadata_none_url():
     assert twitter.fetch_article_metadata(None) == {}
 
 
+def test_fetch_article_metadata_untrusted_domain():
+    assert twitter.fetch_article_metadata("https://evil.com/i/article/1") == {}
+
+
+def test_fetch_article_metadata_non_http_scheme():
+    assert twitter.fetch_article_metadata("file:///etc/passwd") == {}
+
+
 def test_tweet_text_full_text():
     assert twitter.tweet_text({"full_text": "full body"}) == "full body"
 

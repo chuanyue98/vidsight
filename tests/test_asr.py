@@ -468,6 +468,18 @@ class TestNormalizeAsrApiBase:
             == "http://localhost:8080/custom/path"
         )
 
+    def test_rejects_file_scheme(self):
+        with pytest.raises(VideoSummaryError, match="不支持的 ASR 接口地址协议"):
+            normalize_asr_api_base("file:///etc/passwd")
+
+    def test_rejects_ftp_scheme(self):
+        with pytest.raises(VideoSummaryError, match="不支持的 ASR 接口地址协议"):
+            normalize_asr_api_base("ftp://example.com/asr")
+
+    def test_rejects_empty_scheme(self):
+        with pytest.raises(VideoSummaryError, match="不支持的 ASR 接口地址协议"):
+            normalize_asr_api_base("not-a-url")
+
 
 def _mock_httpx_client(response):
     mock_client = MagicMock()

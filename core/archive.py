@@ -7,15 +7,16 @@ import os
 import re
 import shutil
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
+from core.models import VideoSummaryError
 from core.net import (
-    USER_AGENT,
+    MAX_IMAGE_DOWNLOAD_BYTES,
     build_ytdlp_download_command,
     run_command,
     should_write_danmaku,
+    stream_download,
 )
 from core.textproc import normalize_url
 
@@ -110,13 +111,15 @@ def archive_content(
             local_path = f"/static/archives/{safe_id}/{img_name}"
             if not img_path.exists():
                 try:
-                    headers = {"User-Agent": USER_AGENT, "Referer": url}
-                    req = urllib.request.Request(img_url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=10) as resp:
-                        img_path.write_bytes(resp.read())
+                    stream_download(
+                        img_url, img_path,
+                        headers={"Referer": url},
+                        max_bytes=MAX_IMAGE_DOWNLOAD_BYTES,
+                        timeout=10,
+                    )
                     results["images"].append(local_path)
                     results["image_map"][img_url] = local_path
-                except (urllib.error.URLError, OSError) as e:
+                except (VideoSummaryError, OSError) as e:
                     logger.error("Archiving image %s failed: %s", img_url, e)
             else:
                 results["images"].append(local_path)
@@ -156,13 +159,14 @@ def archive_cover(
             return local_path
 
         archive_dir.mkdir(parents=True, exist_ok=True)
-        headers = {"User-Agent": USER_AGENT}
-        if referer:
-            headers["Referer"] = referer
-        req = urllib.request.Request(cover_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            cover_path.write_bytes(resp.read())
+        headers = {"Referer": referer} if referer else None
+        stream_download(
+            cover_url, cover_path,
+            headers=headers,
+            max_bytes=MAX_IMAGE_DOWNLOAD_BYTES,
+            timeout=10,
+        )
         return local_path
-    except (urllib.error.URLError, OSError) as e:
+    except (VideoSummaryError, OSError) as e:
         logger.error("Archiving cover %s failed: %s", cover_url, e)
         return None

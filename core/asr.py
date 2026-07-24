@@ -335,9 +335,13 @@ def transcribe_with_funasr(
 
 def normalize_asr_api_base(api_base: str) -> str:
     value = api_base.strip().rstrip("/")
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme not in ("http", "https"):
+        raise VideoSummaryError(
+            f"不支持的 ASR 接口地址协议: {parsed.scheme or '(空)'}，仅支持 http/https"
+        )
     # Only append /v1 when the URL has no path of its own, so custom endpoints
     # (e.g. a proxy at https://host/v2 or https://host/custom/path) are left intact.
-    parsed = urllib.parse.urlparse(value)
     if not parsed.path or parsed.path == "/":
         value = value + "/v1"
     return value

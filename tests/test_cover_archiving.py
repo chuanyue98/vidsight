@@ -21,6 +21,7 @@ from web.analysis import AnalysisDependencies, AnalysisService
 class FakeResponse:
     def __init__(self, data: bytes = b"cover-bytes"):
         self._data = data
+        self._consumed = False
 
     def __enter__(self):
         return self
@@ -28,7 +29,10 @@ class FakeResponse:
     def __exit__(self, exc_type, exc, tb):
         return False
 
-    def read(self):
+    def read(self, size=-1):
+        if self._consumed:
+            return b""
+        self._consumed = True
         return self._data
 
 

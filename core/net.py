@@ -169,6 +169,41 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
 
 
 MAX_IMAGE_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20MB, generous for a single note/cover image
+_DOWNLOAD_CHUNK = 65536
+
+
+def stream_download(
+    url: str,
+    dest: Path,
+    *,
+    headers: dict[str, str] | None = None,
+    max_bytes: int = MAX_IMAGE_DOWNLOAD_BYTES,
+    timeout: int = 30,
+) -> None:
+    """Download *url* to *dest* in chunks, raising VideoSummaryError if the
+    response exceeds *max_bytes*. A huge or malicious response can't be pulled
+    fully into memory/disk before the cap trips."""
+    all_headers: dict[str, str] = {"User-Agent": USER_AGENT}
+    if headers:
+        all_headers.update(headers)
+    req = urllib.request.Request(url, headers=all_headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = response.read(_DOWNLOAD_CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise VideoSummaryError(
+                        f"下载内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}"
+                    )
+                chunks.append(chunk)
+            dest.write_bytes(b"".join(chunks))
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"下载失败: {exc}") from exc
 
 
 def download_image(url: str, work_dir: Path, filename: str | None = None) -> Path:
@@ -177,24 +212,5 @@ def download_image(url: str, work_dir: Path, filename: str | None = None) -> Pat
         suffix = Path(urllib.parse.urlparse(url).path).suffix or ".jpg"
         filename = f"image_{hash(url) & 0xFFFFFFFFFFFFFFFF}{suffix}"
     dest = work_dir / filename
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            # Stream in chunks with a hard cap instead of response.read(), so a
-            # huge or malicious response can't be pulled fully into memory/disk.
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_IMAGE_DOWNLOAD_BYTES:
-                    raise VideoSummaryError(
-                        f"图片超过 {MAX_IMAGE_DOWNLOAD_BYTES // 1024 // 1024}MB 大小限制: {url}"
-                    )
-                chunks.append(chunk)
-            dest.write_bytes(b"".join(chunks))
-            return dest
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"下载图片失败: {exc}") from exc
+    stream_download(url, dest, timeout=30)
+    return dest

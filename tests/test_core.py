@@ -119,6 +119,7 @@ def test_archive_twitter_article_skips_video_download(tmp_path, monkeypatch):
 
     class FakeResponse:
         headers = {}
+        _consumed = False
 
         def __enter__(self):
             return self
@@ -126,7 +127,10 @@ def test_archive_twitter_article_skips_video_download(tmp_path, monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, size=-1):
+            if self._consumed:
+                return b""
+            self._consumed = True
             return b"image"
 
     monkeypatch.setattr(core_archive, "run_command", fail_run_command)
