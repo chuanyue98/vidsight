@@ -26,7 +26,7 @@ onBeforeUnmount(() => {
 });
 
 function onEscape(e) {
-  if (e.key === "Escape") emit("close");
+  if (e.key === "Escape" && !submitting.value) emit("close");
 }
 
 async function onApprove() {
@@ -79,6 +79,9 @@ async function onSubmit() {
     id="rewrite-modal"
     ref="overlayRef"
     tabindex="-1"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="rewrite-title"
     class="vs-screen"
     style="position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 101; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);"
   >
@@ -91,7 +94,10 @@ async function onSubmit() {
           class="material-symbols-outlined"
           style="color: var(--accent);"
         >edit_note</span>
-        <h2 style="font-size: 16px; font-weight: 600;">
+        <h2
+          id="rewrite-title"
+          style="font-size: 16px; font-weight: 600;"
+        >
           AI 总结改写
         </h2>
         <button

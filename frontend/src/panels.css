@@ -711,6 +711,9 @@
 }
 
 @media (max-width: 980px) {
+  .vs-chat {
+    width: min(356px, 42vw) !important;
+  }
   .workbench-grid {
     grid-template-columns: 1fr;
     overflow-y: auto;

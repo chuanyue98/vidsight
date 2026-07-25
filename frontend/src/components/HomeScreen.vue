@@ -130,6 +130,7 @@ function onResolvePlaylist() {
         spellcheck="false"
         @focus="urlFocused = true"
         @blur="urlFocused = false"
+        @input="urlError = ''"
         @keydown="onUrlKeydown"
       >
       <button

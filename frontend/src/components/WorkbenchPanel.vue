@@ -541,9 +541,10 @@ defineExpose({
             <button
               id="btn-wb-proofread"
               type="button"
+              :disabled="readingPanelRef?.isProofreading"
               @click="onProofread"
             >
-              <span class="material-symbols-outlined mi-sm">spellcheck</span>AI 字幕校对
+              <span class="material-symbols-outlined mi-sm">spellcheck</span>{{ readingPanelRef?.isProofreading ? '校对中...' : 'AI 字幕校对' }}
             </button>
             <div style="height: 1px; background: var(--line); margin: 4px 0;" />
             <button
