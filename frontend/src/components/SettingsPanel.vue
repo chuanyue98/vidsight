@@ -1,7 +1,7 @@
 <script setup>
 import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import { useAppStore } from "../stores/app.js";
-import { notify } from "../lib/ui.js";
+import { notify, confirmDialog, promptDialog } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
 import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
 
@@ -33,7 +33,24 @@ const SECTIONS = [
 ];
 
 const form = reactive({ ...FIELD_DEFAULTS });
+const errors = reactive({ api_base: "", api_key: "", model: "" });
 const suppressDirty = ref(false);
+
+function validateField(field) {
+  const v = String(form[field] || "").trim();
+  if (field === "api_base" && !v) { errors.api_base = "请填写 API Base 地址"; return false; }
+  if (field === "api_key" && !v) { errors.api_key = "请填写 API Key"; return false; }
+  if (field === "model" && !v) { errors.model = "请选择或填写模型名称"; return false; }
+  errors[field] = "";
+  return true;
+}
+function validateAll() {
+  let ok = true;
+  if (!validateField("api_base")) ok = false;
+  if (!validateField("api_key")) ok = false;
+  if (!validateField("model")) ok = false;
+  return ok;
+}
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
@@ -175,8 +192,13 @@ async function onSwitchProvider() {
   }
 }
 
-function onAddProvider() {
-  const name = prompt("请输入新 provider 名称：");
+async function onAddProvider() {
+  const name = await promptDialog({
+    title: "新建 Provider",
+    message: "请输入新 provider 名称：",
+    placeholder: "例如：deepseek-prod",
+    okText: "创建",
+  });
   if (!name || !name.trim()) return;
   const provider = saveProvider({
     id: "",
@@ -191,13 +213,19 @@ function onAddProvider() {
   onSwitchProvider();
 }
 
-function onDeleteProvider() {
+async function onDeleteProvider() {
   const provider = providers.value.find((p) => p.id === activeProviderId.value);
   if (!provider) return;
   if (providers.value.length <= 1) {
     notify("至少保留一个 provider", "error");
     return;
   }
+  const confirmed = await confirmDialog({
+    title: "删除 Provider",
+    message: `将删除 Provider「${provider.name}」及其 API Key 等配置，此操作不可撤销。`,
+    okText: "删除",
+  });
+  if (!confirmed) return;
   deleteProvider(provider.id);
   loadProviders();
   notify(`Provider「${provider.name}」已删除`, "success");
@@ -225,16 +253,8 @@ async function load() {
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
 function onSaveAll() {
-  if (!String(form.api_base || "").trim()) {
-    notify("请填写 API Base 地址后再保存", "error");
-    return;
-  }
-  if (!String(form.api_key || "").trim()) {
-    notify("请填写 API Key 后再保存", "error");
-    return;
-  }
-  if (!String(form.model || "").trim()) {
-    notify("请选择或填写模型名称后再保存", "error");
+  if (!validateAll()) {
+    notify("请修正标红的字段后再保存", "error");
     return;
   }
   const active = getActiveProvider();
@@ -399,7 +419,13 @@ onBeforeUnmount(() => observer?.disconnect());
             class="vs-url"
             style="width: 100%; padding: 8px 12px;"
             placeholder="https://api.deepseek.com/v1"
+            @blur="validateField('api_base')"
+            @input="errors.api_base = ''"
           >
+          <span
+            v-if="errors.api_base"
+            style="color: var(--err); font-size: 11px; margin-top: 4px;"
+          >{{ errors.api_base }}</span>
         </div>
         <div>
           <label
@@ -414,6 +440,8 @@ onBeforeUnmount(() => observer?.disconnect());
               class="vs-url"
               style="flex: 1; padding: 8px 12px;"
               placeholder="保存在浏览器本地"
+              @blur="validateField('api_key')"
+              @input="errors.api_key = ''"
             >
             <span
               v-if="form.api_key"
@@ -449,6 +477,7 @@ onBeforeUnmount(() => observer?.disconnect());
               class="vs-url"
               style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
               @change="onModelSelectChange"
+              @blur="validateField('model')"
             >
               <option
                 v-for="m in modelOptions"
@@ -469,7 +498,13 @@ onBeforeUnmount(() => observer?.disconnect());
                 class="vs-url"
                 style="width: 100%; padding: 8px 12px;"
                 placeholder="点击「获取模型列表」自动获取，或手动输入模型名称"
+                @blur="validateField('model')"
+                @input="errors.model = ''"
               >
+              <span
+                v-if="errors.model"
+                style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
+              >{{ errors.model }}</span>
               <button
                 v-if="modelOptions.length"
                 type="button"

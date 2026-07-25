@@ -59,13 +59,68 @@ export function confirmDialog({ title = "确认操作", message = "此操作不�
         const onBackdrop = (e) => { if (e.target === modal) finish(false); };
         const onKeydown = (e) => {
             if (e.key === "Escape") { finish(false); return; }
-            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); }
         };
         cancelBtn?.addEventListener("click", onCancel);
         okBtn?.addEventListener("click", onOk);
         modal.addEventListener("click", onBackdrop);
         document.addEventListener("keydown", onKeydown, true);
         cancelBtn?.focus();
+    });
+    currentDialogPromise = promise;
+    return promise;
+}
+
+// P1-6: self-hosted input dialog to replace native prompt()
+export function promptDialog({ title = "请输入", message = "", placeholder = "", defaultValue = "", okText = "确认" } = {}) {
+    if (currentDialogPromise) return currentDialogPromise;
+    const modal = document.createElement("div");
+    modal.className = "vs-confirm";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "prompt-title");
+    modal.innerHTML = `
+      <div class="vs-confirm-card">
+        <div class="vs-confirm-icon"><span class="material-symbols-outlined">edit</span></div>
+        <div class="vs-confirm-body">
+          <h2 id="prompt-title">${escapeHtml(title)}</h2>
+          ${message ? `<p>${escapeHtml(message)}</p>` : ""}
+          <input id="prompt-input" type="text" class="vs-url" style="width:100%;padding:8px 12px;margin-top:8px;" placeholder="${escapeHtml(placeholder)}" />
+          <div class="vs-confirm-actions">
+            <button id="prompt-cancel" class="vs-btn" type="button">取消</button>
+            <button id="prompt-ok" class="vs-btn primary" type="button">${escapeHtml(okText)}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    setInertExcept(modal, true);
+    const inputEl = modal.querySelector("#prompt-input");
+    const cancelBtn = modal.querySelector("#prompt-cancel");
+    const okBtn = modal.querySelector("#prompt-ok");
+    if (defaultValue) inputEl.value = defaultValue;
+    let resolved = false;
+    const promise = new Promise((resolve) => {
+        const finish = (value) => {
+            if (resolved) return;
+            resolved = true;
+            modal.remove();
+            setInertExcept(modal, false);
+            document.removeEventListener("keydown", onKeydown, true);
+            if (currentDialogPromise === promise) currentDialogPromise = null;
+            resolve(value);
+        };
+        const onCancel = () => finish(null);
+        const onOk = () => { const v = (inputEl.value || "").trim(); finish(v || null); };
+        const onKeydown = (e) => {
+            if (e.key === "Escape") { finish(null); return; }
+            if (e.key === "Enter" && document.activeElement === inputEl) { onOk(); }
+        };
+        cancelBtn.addEventListener("click", onCancel);
+        okBtn.addEventListener("click", onOk);
+        modal.addEventListener("click", (e) => { if (e.target === modal) finish(null); });
+        document.addEventListener("keydown", onKeydown, true);
+        inputEl.focus();
+        inputEl.select();
     });
     currentDialogPromise = promise;
     return promise;

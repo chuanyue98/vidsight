@@ -269,7 +269,10 @@ defineExpose({
             v-for="item in store.libraryItems.slice(0, 15)"
             :key="item.id"
             class="vs-history-item"
+            role="button"
+            :tabindex="0"
             @click="viewDetail(item.id)"
+            @keydown.enter="viewDetail(item.id)"
           >
             <div class="thumb">
               <img

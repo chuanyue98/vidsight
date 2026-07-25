@@ -129,8 +129,12 @@ function openDetail(id) {
   emit("open", id);
 }
 
+const exporting = ref(false);
+const deleting = ref(false);
+
 async function deleteSelected() {
-  if (selectedIds.value.size === 0) return;
+  if (selectedIds.value.size === 0 || deleting.value) return;
+  deleting.value = true;
   const confirmed = await confirmDialog({
     title: "删除选中记录",
     message: `将永久删除选中的 ${selectedIds.value.size} 项记录（当前共加载 ${items.value.length} 项，库内共 ${total.value} 项），此操作不可撤销。如需删除全部 ${total.value} 项，请改用“清空所有”。`,
@@ -148,6 +152,8 @@ async function deleteSelected() {
   } catch (e) {
     reportError("Delete selected failed:", e);
     notify("删除失败: " + e.message, "error");
+  } finally {
+    deleting.value = false;
   }
 }
 
@@ -188,7 +194,8 @@ async function clearAll() {
 }
 
 async function exportSelected() {
-  if (selectedIds.value.size === 0) return;
+  if (selectedIds.value.size === 0 || exporting.value) return;
+  exporting.value = true;
   try {
     const blob = await exportBatch(Array.from(selectedIds.value), exportFormat.value);
     const url = URL.createObjectURL(blob);
@@ -200,6 +207,8 @@ async function exportSelected() {
     notify(`已导出 ${selectedIds.value.size} 条记录`, "success");
   } catch (e) {
     notify("导出失败: " + e.message, "error");
+  } finally {
+    exporting.value = false;
   }
 }
 
@@ -266,18 +275,20 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       <button
         v-if="batchMode && selectedIds.size > 0"
         class="vs-btn"
+        :disabled="exporting"
         @click="exportSelected"
       >
         <span class="material-symbols-outlined mi-sm">download</span>
-        导出选中 ({{ selectedIds.size }})
+        {{ exporting ? '导出中...' : '导出选中' }} ({{ selectedIds.size }})
       </button>
       <button
         v-if="selectedIds.size > 0"
         class="vs-btn danger"
+        :disabled="deleting"
         @click="deleteSelected"
       >
         <span class="material-symbols-outlined mi-sm">delete</span>
-        删除选中 ({{ selectedIds.size }})
+        {{ deleting ? '删除中...' : '删除选中' }} ({{ selectedIds.size }})
       </button>
       <div
         ref="libraryActionMenuRef"
