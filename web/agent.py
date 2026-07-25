@@ -230,6 +230,7 @@ class JobManager:
             "status": "queued",
             "message": "已入队，等待调度...",
             "step": None,
+            "asr_progress": None,
             "video": None,
             "record_id": None,
             "error": None,
@@ -290,6 +291,8 @@ class JobManager:
             self._jobs[job_id]["message"] = event["msg"]
         if "step" in event:
             self._jobs[job_id]["step"] = event["step"]
+        if "asr_progress" in event:
+            self._jobs[job_id]["asr_progress"] = event["asr_progress"]
         if "video" in event:
             self._jobs[job_id]["video"] = event["video"]
         terminal = False

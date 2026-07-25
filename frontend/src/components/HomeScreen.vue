@@ -73,9 +73,7 @@ function onParseClick() {
 
 function onUrlKeydown(e) {
   if (e.key === "Enter") {
-    const target = firstUrlIn(url.value) || url.value.trim();
-    urlError.value = "";
-    emit("parse", target);
+    onParseClick();
   }
 }
 
