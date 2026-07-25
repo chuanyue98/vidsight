@@ -13,6 +13,20 @@ else
   exit 1
 fi
 
+# nvm installs npm as a lazy-loading shell function defined only in interactive
+# shells, so `command -v npm` below finds nothing here even when Node is
+# installed -- and we'd silently serve a stale build. Source nvm to put its
+# default version on PATH first. (nvm.sh trips over `set -u`, hence set +u.)
+if ! command -v npm >/dev/null 2>&1; then
+  NVM_SH="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+  if [ -s "$NVM_SH" ]; then
+    set +u
+    # shellcheck source=/dev/null
+    . "$NVM_SH" >/dev/null 2>&1 || true
+    set -u
+  fi
+fi
+
 # web/static/ (the frontend build) isn't committed, so rebuild every launch
 # rather than only when missing -- the build is fast (~200ms) and this is the
 # only way to guarantee it reflects the current frontend/src/, e.g. right
