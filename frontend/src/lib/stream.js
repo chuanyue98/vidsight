@@ -44,38 +44,3 @@ export function createRunTracker() {
 
   return { begin, isActive, cancel, hasActive };
 }
-
-export async function readSSEStream(res, { onData, onError } = {}) {
-  if (!res.body) throw new Error("未收到有效的响应流");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith("data: ")) continue;
-
-        let data;
-        try {
-          data = JSON.parse(trimmed.slice(6));
-        } catch {
-          onError?.(trimmed);
-          continue;
-        }
-        onData?.(data);
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return buffer;
-}

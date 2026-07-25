@@ -105,4 +105,27 @@ describe("CollectionPanel", () => {
     expect(resolvePlaylist).toHaveBeenCalledWith("https://www.zhihu.com/collection/456");
     expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
   });
+
+  it("ignores a stale resolve when url changes mid-flight (race guard)", async () => {
+    // First url resolves slowly with 3 items; a faster second url with 1 item
+    // must supersede it and the stale 3-item result must be discarded.
+    let resolveFirst;
+    const firstPromise = new Promise((r) => { resolveFirst = r; });
+    resolvePlaylist.mockImplementation((url) => {
+      if (url.includes("/123")) return firstPromise;
+      return Promise.resolve({ items: [ITEMS[0]], platform: "zhihu" });
+    });
+    const wrapper = mount(CollectionPanel, { props: { url: "https://www.zhihu.com/collection/123" } });
+    await flushPromises();
+    // switch url before the first request finishes
+    await wrapper.setProps({ url: "https://www.zhihu.com/collection/456" });
+    await flushPromises();
+    // the second url returned 1 item -> UI shows 1, not waiting for first
+    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
+    // now let the stale first request resolve with 3 items
+    resolveFirst({ items: ITEMS, platform: "zhihu" });
+    await flushPromises();
+    // stale result must be ignored; UI still shows 1 item
+    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
+  });
 });

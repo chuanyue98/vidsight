@@ -16,14 +16,17 @@ const platformName = ref("");
 const query = ref("");
 const selected = ref(new Set());
 let lastResolvedUrl = "";
+let resolveSeq = 0;
 
 async function resolve(targetUrl) {
+  const seq = ++resolveSeq;
   loading.value = true;
   error.value = "";
   items.value = [];
   selected.value = new Set();
   try {
     const data = await resolvePlaylist(targetUrl);
+    if (seq !== resolveSeq) return;
     items.value = data.items || [];
     platformName.value = data.platform || "";
     // 默认全选；已经在库中的条目默认不选，避免重复解析浪费 LLM token。
