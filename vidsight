@@ -13,4 +13,11 @@ else
   exit 1
 fi
 
-UV_CACHE_DIR=.uv-cache "$UV_BIN" run python -m cli "$@"
+# Mirrors ./serve: funasr is an opt-in dependency group, and a plain `uv run`
+# would prune it from .venv.
+UV_GROUPS=()
+if [ "${VIDSIGHT_ASR:-}" = "funasr" ]; then
+  UV_GROUPS=(--group funasr)
+fi
+
+UV_CACHE_DIR=.uv-cache "$UV_BIN" run "${UV_GROUPS[@]+"${UV_GROUPS[@]}"}" python -m cli "$@"

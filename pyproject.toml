@@ -42,6 +42,16 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.6.0",
 ]
+# Optional local ASR backend. Not in default-groups: it pulls torch (~2GB), so
+# a plain `uv run` must not drag it in. Declaring it here is what keeps it from
+# being pruned -- `uv sync` removes anything not in the lockfile, so a bare
+# `uv pip install funasr` silently vanishes on the next `./serve`.
+# Enable with VIDSIGHT_ASR=funasr (see ./serve and ./vidsight).
+funasr = [
+    "funasr>=1.3.14",
+    "torch",
+    "torchaudio",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

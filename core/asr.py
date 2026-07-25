@@ -9,6 +9,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -42,18 +43,36 @@ _FUNASR_STARTUP_TIMEOUT = 10
 _FUNASR_READ_TIMEOUT = 3600
 
 
+_FUNASR_INSTALL_HINT = (
+    "请用 `VIDSIGHT_ASR=funasr ./serve` 启动（会自动装上 funasr 依赖组），"
+    f"或把 {_FUNASR_PYTHON_ENV} 指向一个已安装 funasr 的 Python 解释器。"
+)
+
+
 def _resolve_funasr_python() -> str:
+    """Locate a Python interpreter with funasr importable.
+
+    Raises VideoSummaryError with an actionable message when there is none.
+    Callers must invoke this lazily: funasr is an optional backend, so probing
+    (and failing) at import time would penalise/break the faster-whisper path.
+    """
     env_path = os.environ.get(_FUNASR_PYTHON_ENV)
     if env_path:
+        if not _check_funasr_available(env_path):
+            raise VideoSummaryError(
+                f"{_FUNASR_PYTHON_ENV}={env_path} 指向的解释器无法 import funasr。"
+                "请确认路径正确且该环境已安装 funasr。"
+            )
         return env_path
-    candidates = [
-        shutil.which("python3"),
-        shutil.which("python"),
-    ]
-    for candidate in candidates:
+    # sys.executable first: when funasr is installed into this project's .venv
+    # (the VIDSIGHT_ASR=funasr path) the running interpreter is the one that
+    # has it. PATH lookups only agree by luck -- `uv run` happens to prepend
+    # .venv/bin, but a direct `.venv/bin/python` call does not, and there
+    # `which python3` finds a system Python with no funasr.
+    for candidate in (sys.executable, shutil.which("python3"), shutil.which("python")):
         if candidate and _check_funasr_available(candidate):
             return candidate
-    return "python3"
+    raise VideoSummaryError(f"未找到已安装 funasr 的 Python 解释器。{_FUNASR_INSTALL_HINT}")
 
 
 def _check_funasr_available(python: str) -> bool:
@@ -68,11 +87,8 @@ def _check_funasr_available(python: str) -> bool:
         return False
 
 
-_FUNASR_PYTHON = _resolve_funasr_python()
-
-
 class _FunASRWorker:
-    def __init__(self, python: str) -> None:
+    def __init__(self, python: str | None = None) -> None:
         self._python = python
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
@@ -87,7 +103,16 @@ class _FunASRWorker:
                 self._proc = None
             if self._proc is None:
                 script = '''
-import sys, json
+import sys, json, os
+
+# stdout is the request/response protocol channel: one JSON line per result.
+# funasr prints a "funasr version: x.y.z" banner to stdout on import, and its
+# deps are free to print too -- any of it would be read as a malformed
+# response. Hand the real stdout to us alone and point sys.stdout at stderr,
+# which the parent already drains.
+_protocol_out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+sys.stdout = sys.stderr
+
 from pathlib import Path
 from funasr import AutoModel
 
@@ -129,9 +154,14 @@ for line in sys.stdin:
             "text": (seg.get("text") or "").strip(),
             "speaker": seg.get("spk", 0),
         })
-    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\\n")
-    sys.stdout.flush()
+    _protocol_out.write(json.dumps(out, ensure_ascii=False) + "\\n")
+    _protocol_out.flush()
 '''
+                if self._python is None:
+                    # Resolved on first use, not at import: raises a clear
+                    # error instead of launching a doomed subprocess whose
+                    # ModuleNotFoundError surfaces as "FunASR 输出为空".
+                    self._python = _resolve_funasr_python()
                 self._proc = subprocess.Popen(
                     [self._python, "-c", script],
                     stdin=subprocess.PIPE,
@@ -226,7 +256,7 @@ for line in sys.stdin:
             self._proc = None
 
 
-_FUNASR_WORKER = _FunASRWorker(_FUNASR_PYTHON)
+_FUNASR_WORKER = _FunASRWorker()
 
 
 def _get_funasr_worker() -> _FunASRWorker:
