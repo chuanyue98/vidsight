@@ -130,7 +130,7 @@ function resetUi() {
   if (intervalHandle) clearInterval(intervalHandle);
   intervalHandle = setInterval(() => {
     elapsedStr.value = ((Date.now() - startTime) / 1000).toFixed(1);
-  }, 100);
+  }, 500);
 }
 
 function finish(newPhase, message) {

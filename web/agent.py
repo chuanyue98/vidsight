@@ -278,6 +278,40 @@ class JobManager:
         summary = {**(payload.get("summary") or {}), "elapsed_seconds": elapsed_seconds}
         await run_in_threadpool(update_analysis_summary, record_id, summary, DB_PATH)
 
+    async def _handle_job_event(self, job_id: str, event: dict) -> bool:
+        """Apply one analysis event to job state.
+
+        Returns False when the job has been removed (caller should stop
+        iterating); True otherwise (terminal or progress event processed).
+        """
+        if job_id not in self._jobs:
+            return False
+        if "msg" in event:
+            self._jobs[job_id]["message"] = event["msg"]
+        if "step" in event:
+            self._jobs[job_id]["step"] = event["step"]
+        if "video" in event:
+            self._jobs[job_id]["video"] = event["video"]
+        terminal = False
+        if event.get("done") and "payload" in event:
+            payload = event["payload"]
+            record_id = payload["video"]["id"]
+            self._jobs[job_id]["status"] = "done"
+            self._jobs[job_id]["record_id"] = record_id
+            self._jobs[job_id]["completed_at"] = time.time()
+            await self._persist_elapsed(job_id, record_id, payload)
+            terminal = True
+        elif "error" in event:
+            self._jobs[job_id]["status"] = "error"
+            self._jobs[job_id]["error"] = event["error"]
+            self._jobs[job_id]["completed_at"] = time.time()
+            terminal = True
+        if terminal:
+            await self._persist_now(job_id)
+        else:
+            self._persist_throttled(job_id)
+        return True
+
     async def _run_job(
         self,
         job_id: str,
@@ -321,64 +355,15 @@ class JobManager:
                             digest=digest,
                             background_tasks=bg_tasks,
                         ):
-                            if job_id not in self._jobs:
+                            if not await self._handle_job_event(job_id, event):
                                 return
-                            if "msg" in event:
-                                self._jobs[job_id]["message"] = event["msg"]
-                            if "step" in event:
-                                self._jobs[job_id]["step"] = event["step"]
-                            if "video" in event:
-                                self._jobs[job_id]["video"] = event["video"]
-                            terminal = False
-                            if event.get("done") and "payload" in event:
-                                payload = event["payload"]
-                                record_id = payload["video"]["id"]
-                                self._jobs[job_id]["status"] = "done"
-                                self._jobs[job_id]["record_id"] = record_id
-                                self._jobs[job_id]["completed_at"] = time.time()
-                                await self._persist_elapsed(job_id, record_id, payload)
-                                terminal = True
-                            elif "error" in event:
-                                self._jobs[job_id]["status"] = "error"
-                                self._jobs[job_id]["error"] = event["error"]
-                                self._jobs[job_id]["completed_at"] = time.time()
-                                terminal = True
-                            if terminal:
-                                await self._persist_now(job_id)
-                            else:
-                                self._persist_throttled(job_id)
 
                     await asyncio.wait_for(run_local_analysis(), timeout=1800.0)
                 else:
                     async def run_analysis() -> None:
                         async for event in service.analyze_url(config, bg_tasks):
-                            if job_id not in self._jobs:
+                            if not await self._handle_job_event(job_id, event):
                                 return
-                            if "msg" in event:
-                                self._jobs[job_id]["message"] = event["msg"]
-                            if "step" in event:
-                                self._jobs[job_id]["step"] = event["step"]
-                            if "video" in event:
-                                self._jobs[job_id]["video"] = event["video"]
-
-                            terminal = False
-                            if event.get("done") and "payload" in event:
-                                payload = event["payload"]
-                                record_id = payload["video"]["id"]
-                                self._jobs[job_id]["status"] = "done"
-                                self._jobs[job_id]["record_id"] = record_id
-                                self._jobs[job_id]["completed_at"] = time.time()
-                                await self._persist_elapsed(job_id, record_id, payload)
-                                terminal = True
-                            elif "error" in event:
-                                self._jobs[job_id]["status"] = "error"
-                                self._jobs[job_id]["error"] = event["error"]
-                                self._jobs[job_id]["completed_at"] = time.time()
-                                terminal = True
-                            if terminal:
-                                await self._persist_now(job_id)
-                            else:
-                                self._persist_throttled(job_id)
 
                     await asyncio.wait_for(run_analysis(), timeout=1800.0)
 
