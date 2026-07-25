@@ -74,7 +74,7 @@ describe("getAnalysisConfig", () => {
   it("returns default config when no provider exists", () => {
     const config = getAnalysisConfig();
     expect(config.api_base).toBe("https://api.deepseek.com/v1");
-    expect(config.model).toBe("deepseek-chat");
+    expect(config.model).toBe("deepseek-v4-flash");
   });
 
   it("returns active provider values", () => {

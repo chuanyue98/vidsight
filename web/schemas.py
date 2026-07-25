@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
-DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_MODEL = "deepseek-v4-flash"
 DEFAULT_ASR_MODEL = "base"
 DEFAULT_ASR_LANGUAGE = "Chinese"
 DEFAULT_ASR_BACKEND = "faster-whisper"

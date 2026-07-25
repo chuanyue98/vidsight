@@ -55,7 +55,7 @@ describe("getAnalysisConfig", () => {
     localStorage.setItem("temperature", "");
     const config = getAnalysisConfig();
     expect(config.api_base).toBe("https://api.deepseek.com/v1");
-    expect(config.model).toBe("deepseek-chat");
+    expect(config.model).toBe("deepseek-v4-flash");
     expect(config.temperature).toBe(0.2);
   });
 
@@ -236,7 +236,7 @@ describe("createAnalyzePayload", () => {
     const payload = createAnalyzePayload("https://example.com/video");
     expect(payload.url).toBe("https://example.com/video");
     expect(payload.api_base).toBe("https://api.deepseek.com/v1");
-    expect(payload.model).toBe("deepseek-chat");
+    expect(payload.model).toBe("deepseek-v4-flash");
   });
 });
 
@@ -350,7 +350,7 @@ describe("API endpoint functions", () => {
           history: [],
           api_base: "https://api.deepseek.com/v1",
           api_key: "",
-          model: "deepseek-chat",
+          model: "deepseek-v4-flash",
           temperature: 0.2,
         }),
       }),

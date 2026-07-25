@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -139,6 +140,16 @@ def openai_chat_completion(
             # Retry transient server errors and rate limits; 4xx (except 429)
             # are client errors and won't succeed on retry.
             if exc.code == 429 or 500 <= exc.code < 600:
+                try:
+                    retry_body = exc.read().decode("utf-8", errors="replace").strip()[:200]
+                except Exception:
+                    retry_body = ""
+                host = urllib.parse.urlparse(url).netloc
+                logger.warning(
+                    "LLM request transient error (will retry): "
+                    "model=%s, host=%s, HTTP %s, attempt=%d/%d, body=%r",
+                    model, host, exc.code, attempt + 1, max_retries, retry_body,
+                )
                 last_err = VideoSummaryError(
                     f"模型接口请求失败（将重试）: HTTP {exc.code}"
                 )
@@ -148,21 +159,63 @@ def openai_chat_completion(
                     )
                     _backoff_sleep(attempt, retry_after)
                 continue
-            raise VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}") from exc
+            try:
+                body = exc.read().decode("utf-8", errors="replace").strip()[:500]
+            except Exception:
+                body = ""
+            host = urllib.parse.urlparse(url).netloc
+            request_summary = f"model={model}, host={host}"
+            logger.error(
+                "LLM request failed: %s, HTTP %s, body=%r",
+                request_summary, exc.code, body,
+            )
+            if body:
+                detail = f" HTTP {exc.code}: {body}"
+            else:
+                detail = (
+                    f" HTTP {exc.code}（响应体为空，请检查 API Key 是否有效、"
+                    f"模型名 {model!r} 是否正确、api_base 是否匹配该服务商）"
+                )
+            raise VideoSummaryError(
+                f"模型接口请求失败 ({request_summary}){detail}"
+            ) from exc
         except urllib.error.URLError as exc:
-            last_err = VideoSummaryError(f"模型接口请求失败: {exc.reason}")
+            host = urllib.parse.urlparse(url).netloc
+            logger.warning(
+                "LLM request network error (will retry): "
+                "model=%s, host=%s, reason=%s",
+                model, host, exc.reason,
+            )
+            last_err = VideoSummaryError(
+                f"模型接口请求失败 (model={model}, host={host}): {exc.reason}"
+            )
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)
             continue
         except TimeoutError:
-            last_err = VideoSummaryError("模型接口请求超时")
+            host = urllib.parse.urlparse(url).netloc
+            logger.warning(
+                "LLM request timeout (will retry): "
+                "model=%s, host=%s, timeout=%ss",
+                model, host, timeout,
+            )
+            last_err = VideoSummaryError(
+                f"模型接口请求超时 (model={model}, host={host}, timeout={timeout}s)"
+            )
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)
             continue
         except json.JSONDecodeError as exc:
             # A 200 with a non-JSON body is unlikely to succeed on retry, so
             # surface it as a typed error rather than a raw stack trace.
-            raise VideoSummaryError("模型接口返回了无法解析的 JSON") from exc
+            host = urllib.parse.urlparse(url).netloc
+            logger.error(
+                "LLM returned non-JSON response: model=%s, host=%s, error=%s",
+                model, host, exc,
+            )
+            raise VideoSummaryError(
+                f"模型接口返回了无法解析的 JSON (model={model}, host={host})"
+            ) from exc
     else:
         # All retries exhausted; surface the last transient error.
         assert last_err is not None
@@ -173,7 +226,15 @@ def openai_chat_completion(
     try:
         return res["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
-        raise VideoSummaryError("模型接口返回了无法解析的响应") from exc
+        host = urllib.parse.urlparse(url).netloc
+        logger.error(
+            "LLM returned 200 but malformed body: "
+            "model=%s, host=%s, body=%r",
+            model, host, str(res)[:500],
+        )
+        raise VideoSummaryError(
+            f"模型接口返回了无法解析的响应 (model={model}, host={host})"
+        ) from exc
 
 
 def list_openai_models(api_base: str, api_key: str, timeout: float = 15.0) -> list[str]:
