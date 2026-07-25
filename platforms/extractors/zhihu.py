@@ -22,6 +22,7 @@ from ..htmlblocks import (
     html_to_blocks,
     images_from_blocks,
 )
+from . import extract_script_json
 
 __all__ = [
     "match",
@@ -33,6 +34,8 @@ __all__ = [
 
 COLLECTION_ITEMS_PAGE_SIZE = 20
 COLLECTION_ITEMS_MAX = 500
+COLLECTION_MAX_PAGES = 60
+COLLECTION_MAX_DUP_PAGES = 3
 
 
 def match(url: str) -> bool:
@@ -86,8 +89,11 @@ def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[st
     items: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     offset = 0
+    page_no = 0
+    consecutive_dup_pages = 0
 
-    while len(items) < COLLECTION_ITEMS_MAX:
+    while len(items) < COLLECTION_ITEMS_MAX and page_no < COLLECTION_MAX_PAGES:
+        page_no += 1
         api_url = (
             f"https://www.zhihu.com/api/v4/collections/{collection_id}/items"
             f"?offset={offset}&limit={COLLECTION_ITEMS_PAGE_SIZE}"
@@ -107,11 +113,19 @@ def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[st
         page_items = payload.get("data") or []
         if not page_items:
             break
+        new_count = 0
         for raw_item in page_items:
             entry = collection_entry_from_item(raw_item)
             if entry and entry["url"] not in seen_urls:
                 seen_urls.add(entry["url"])
                 items.append(entry)
+                new_count += 1
+        if new_count == 0:
+            consecutive_dup_pages += 1
+            if consecutive_dup_pages >= COLLECTION_MAX_DUP_PAGES:
+                break
+        else:
+            consecutive_dup_pages = 0
 
         paging = payload.get("paging") or {}
         if paging.get("is_end", True):
@@ -237,24 +251,21 @@ def decode_response_body(data: bytes, encoding: str | None) -> bytes:
 
 
 def extract_initial_state(page_html: str) -> dict:
-    # Match id="js-initialData" with various type attributes
-    match_obj = re.search(r'id="js-initialData" type="[^"]+">(.*?)</script>', page_html, re.S)
-    if not match_obj:
-        # Fallback to window.__INITIAL_STATE__
-        match_obj = re.search(r'window\.__INITIAL_STATE__\s*=\s*(.*?)</script>', page_html, re.S)
-        
-    if not match_obj:
-        raise VideoSummaryError("未能解析知乎页面信息，未找到 initialData 或 INITIAL_STATE。")
-    
-    raw = match_obj.group(1).strip().rstrip(";")
-    try:
-        return json.loads(raw).get("initialState", {})
-    except json.JSONDecodeError as exc:
-        try:
-            return json.loads(raw)
-        except (json.JSONDecodeError, TypeError, KeyError):
-            raise VideoSummaryError("知乎页面状态不是有效 JSON。") from exc
-
+    # Try each known embedding prefix; for each, iterate over every
+    # `</script>` boundary so JSON payloads containing the literal
+    # string `</script>` (e.g. inside article content) are not
+    # truncated prematurely.
+    for prefix in (
+        r'id="js-initialData" type="[^"]+">',
+        r'window\.__INITIAL_STATE__\s*=\s*',
+    ):
+        data = extract_script_json(page_html, prefix)
+        if data is None:
+            continue
+        if isinstance(data, dict):
+            return data.get("initialState", {})
+        return data  # type: ignore[return-value]
+    raise VideoSummaryError("未能解析知乎页面信息，未找到 initialData 或 INITIAL_STATE。")
 
 def extract_answer(state: dict, url: str) -> ContentItem:
     answers = state.get("entities", {}).get("answers", {})

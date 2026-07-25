@@ -42,12 +42,14 @@ const logOpen = ref(false);
 const hasLastAction = ref(false);
 
 const tracker = createRunTracker();
+const isMounted = ref(true);
 let startTime = 0;
 let intervalHandle = null;
 // Clear the elapsed-time ticker and cancel any in-flight task tracker if the
 // component is torn down mid-run (e.g. user navigates away while the hidden
 // stream is still going) so polling loops don't continue against a detached UI.
 onUnmounted(() => {
+  isMounted.value = false;
   if (intervalHandle) clearInterval(intervalHandle);
   tracker.cancel();
 });
@@ -132,6 +134,7 @@ function resetUi() {
 }
 
 function finish(newPhase, message) {
+  if (!isMounted.value) return;
   clearInterval(intervalHandle);
   tracker.cancel();
   phase.value = newPhase;
@@ -271,6 +274,7 @@ async function runJobPipeline(url, resumeJobId = null) {
       await abortableSleep(req.signal, 1500);
     }
   } catch (e) {
+    if (!isMounted.value) return false;
     if (!tracker.isActive(req.runId)) return false;
     const aborted = e.name === "AbortError";
     if (!aborted) clearActiveJob();
@@ -438,6 +442,7 @@ async function handleFileUpload(file) {
       await abortableSleep(req.signal, 1500);
     }
   } catch (e) {
+    if (!isMounted.value) return;
     if (!tracker.isActive(req.runId)) return;
     const aborted = e.name === "AbortError";
     if (!aborted) clearActiveJob();

@@ -6,6 +6,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import queue
 import shutil
 import subprocess
 import tempfile
@@ -38,6 +39,7 @@ _FUNASR_MODEL_ALIASES = {
 _FUNASR_FALLBACK_MODEL = "paraformer-zh"
 _FUNASR_IDLE_TIMEOUT = 300
 _FUNASR_STARTUP_TIMEOUT = 10
+_FUNASR_READ_TIMEOUT = 3600
 
 
 def _resolve_funasr_python() -> str:
@@ -75,6 +77,9 @@ class _FunASRWorker:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._last_used = 0.0
+        # stderr drain: avoid pipe-buffer-full deadlock
+        self._stderr_lines: list[str] = []
+        self._stderr_thread: threading.Thread | None = None
 
     def _ensure_alive(self) -> None:
         with self._lock:
@@ -136,6 +141,48 @@ for line in sys.stdin:
                     bufsize=1,
                 )
                 self._last_used = time.time()
+                self._start_stderr_drain()
+
+    def _start_stderr_drain(self) -> None:
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return
+        self._stderr_lines = []
+        stderr = proc.stderr
+
+        def _drain() -> None:
+            try:
+                for line in iter(stderr.readline, ""):
+                    self._stderr_lines.append(line)
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=_drain, name="funasr-stderr-drain", daemon=True)
+        self._stderr_thread = thread
+        thread.start()
+
+    def _read_stdout_line(self, timeout: float) -> str:
+        proc = self._proc
+        if proc is None or proc.stdout is None:
+            return ""
+        stdout = proc.stdout
+        result_q: queue.Queue = queue.Queue()
+
+        def _reader() -> None:
+            try:
+                result_q.put(stdout.readline())
+            except Exception as exc:
+                result_q.put(exc)
+
+        reader = threading.Thread(target=_reader, name="funasr-stdout-reader", daemon=True)
+        reader.start()
+        try:
+            result = result_q.get(timeout=timeout)
+        except queue.Empty:
+            return ""
+        if isinstance(result, Exception):
+            return ""
+        return result
 
     def transcribe(self, audio_path: Path, model_id: str) -> list[dict[str, Any]]:
         self._ensure_alive()
@@ -150,14 +197,10 @@ for line in sys.stdin:
             self._proc = None
             raise VideoSummaryError("FunASR 子进程已终止，请重试。") from None
         self._last_used = time.time()
-        line = self._proc.stdout.readline()
+        # timeout-protected readline: avoid caller blocking forever
+        line = self._read_stdout_line(timeout=_FUNASR_READ_TIMEOUT)
         if not line:
-            stderr = ""
-            if self._proc.stderr:
-                try:
-                    stderr = self._proc.stderr.read()
-                except Exception:
-                    pass
+            stderr = "".join(self._stderr_lines)
             self._proc = None
             raise VideoSummaryError(f"FunASR 输出为空。{stderr[:200]}")
         try:

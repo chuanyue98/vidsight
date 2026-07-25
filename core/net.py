@@ -82,9 +82,12 @@ def require_command(name: str, install_hint: str) -> str:
     path = shutil.which(name)
     if path:
         return path
-    venv_path = PROJECT_DIR / ".venv" / "bin" / name
-    if venv_path.exists():
-        return str(venv_path)
+    # Windows venv: Scripts/ vs bin/
+    venv_dir = PROJECT_DIR / ".venv"
+    for subdir in ("bin", "Scripts"):
+        venv_path = venv_dir / subdir / name
+        if venv_path.exists():
+            return str(venv_path)
     raise VideoSummaryError(f"缺少命令 `{name}`。\n安装参考:\n{install_hint}")
 
 

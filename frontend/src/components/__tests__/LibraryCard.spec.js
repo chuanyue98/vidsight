@@ -61,7 +61,7 @@ describe("LibraryCard", () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     const wrapper = mount(LibraryCard, { props: { item: baseItem } });
     await wrapper.find('button[title="导出 Markdown"]').trigger("click");
-    expect(openSpy).toHaveBeenCalledWith("/api/analyses/id-1/export/markdown", "_blank");
+    expect(openSpy).toHaveBeenCalledWith("/api/analyses/id-1/export/markdown", "_blank", "noopener,noreferrer");
     expect(wrapper.emitted("open")).toBeUndefined();
   });
 
@@ -71,7 +71,7 @@ describe("LibraryCard", () => {
       props: { item: { ...baseItem, source_url: "https://example.com/original" } },
     });
     await wrapper.find('button[title="原文"]').trigger("click");
-    expect(openSpy).toHaveBeenCalledWith("https://example.com/original", "_blank");
+    expect(openSpy).toHaveBeenCalledWith("https://example.com/original", "_blank", "noopener,noreferrer");
     expect(wrapper.emitted("open")).toBeUndefined();
   });
 

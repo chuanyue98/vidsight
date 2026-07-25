@@ -14,6 +14,7 @@ from .. import signing
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
 from ..htmlblocks import blocks_to_text, images_from_blocks
+from . import extract_script_json
 
 # Douyin gates content by client. A current mobile Safari UA gets the full
 # aweme detail; an old/desktop one is served a filtered shell (empty item_list).
@@ -252,15 +253,13 @@ def fetch_detail_from_share_page(aweme_id: str) -> dict:
     author.nickname, video.play_addr/duration/cover, images.
     """
     html = fetch_text(SHARE_PAGE.format(aweme_id=aweme_id), headers={"User-Agent": MOBILE_UA})
-    match_obj = re.search(r"window\._ROUTER_DATA\s*=\s*(.*?)</script>", html, re.S)
-    if not match_obj:
-        raise VideoSummaryError("抖音分享页中未找到作品数据。")
-    raw = match_obj.group(1).strip().rstrip(";")
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise VideoSummaryError("抖音分享页数据解析失败。") from exc
-
+    # First check the prefix is present so we can distinguish
+    # # page layout changed (no _ROUTER_DATA) from JSON malformed.
+    if not re.search(r"window\._ROUTER_DATA\s*=", html):
+        raise VideoSummaryError("抛音分享页中未找到作品数据。")
+    data = extract_script_json(html, r"window\._ROUTER_DATA\s*=\s*")
+    if not isinstance(data, dict):
+        raise VideoSummaryError("抛音分享页面数据解析失败。")
     for value in (data.get("loaderData") or {}).values():
         if not isinstance(value, dict):
             continue

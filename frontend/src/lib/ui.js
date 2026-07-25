@@ -75,8 +75,21 @@ function fallbackCopy(text) {
     }
 }
 
+// Allow only http(s) URLs to be opened in a new tab. Without this guard,
+// a tampered record could pass `javascript:` or `data:` URLs through openUrl,
+// which window.open happily executes in the new browsing context (XSS).
 export function openUrl(url) {
-    if (url) window.open(url, "_blank");
+    if (!url) return;
+    try {
+        const u = new URL(url, window.location.href);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return;
+    } catch {
+        return;
+    }
+    // noopener/noreferrer prevents the opened page from reaching back into
+    // VidSight via window.opener (reverse tabnabbing).
+    const w = window.open(url, "_blank", "noopener,noreferrer");
+    if (w) w.opener = null;
 }
 
 export async function copyToClipboard(text) {
