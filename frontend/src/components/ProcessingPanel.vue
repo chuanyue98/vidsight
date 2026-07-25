@@ -231,6 +231,12 @@ async function runJobPipeline(url, resumeJobId = null) {
         statusTitle.value = STEPS[status.step]?.label || "解析中";
         statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
       }
+      if (typeof status.asr_progress === "number") {
+        asrProgress.value = status.asr_progress;
+        asrActive.value = true;
+      } else if (typeof status.step === "number" && status.step !== 1) {
+        asrActive.value = false;
+      }
       if (status.message && status.message !== lastSeenMessage) {
         lastSeenMessage = status.message;
         addLog("ar", `→ ${status.message}`);
@@ -256,6 +262,8 @@ async function runJobPipeline(url, resumeJobId = null) {
         doneStepCount.value = STEPS.length;
         progressWidth.value = "100%";
         percentText.value = "100%";
+        asrActive.value = false;
+        asrProgress.value = 0;
         finish("done", "解析完成，可以查看结果。");
         return true;
       }
@@ -295,14 +303,29 @@ const batchRunning = ref(false);
 
 async function runBatchParse() {
   batchRunning.value = true;
+  const total = parseQueue.value.length;
+  let succeeded = 0;
+  let failed = 0;
+  let cancelled = false;
   while (parseQueue.value.length > 0) {
     const url = parseQueue.value.shift();
     currentQueueItem.value = url;
     const cont = await runJobPipeline(url);
-    if (cont === false) break;
+    if (cont === false) { cancelled = true; break; }
+    if (phase.value === "done") succeeded++;
+    else failed++;
   }
   currentQueueItem.value = null;
   batchRunning.value = false;
+  if (total > 1) {
+    if (cancelled) {
+      notify(`已取消批量解析：成功 ${succeeded} 项，剩余 ${total - succeeded - failed} 项未处理。`, "warning");
+    } else if (failed === 0) {
+      notify(`批量解析完成：全部 ${succeeded} 项成功。`, "success");
+    } else {
+      notify(`批量解析完成：成功 ${succeeded} 项，失败 ${failed} 项。`, failed > succeeded ? "error" : "warning");
+    }
+  }
 }
 
 function startBatchParse(urls) {
@@ -399,6 +422,12 @@ async function handleFileUpload(file) {
         statusTitle.value = STEPS[status.step]?.label || "解析中";
         statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
       }
+      if (typeof status.asr_progress === "number") {
+        asrProgress.value = status.asr_progress;
+        asrActive.value = true;
+      } else if (typeof status.step === "number" && status.step !== 1) {
+        asrActive.value = false;
+      }
       if (status.message && status.message !== lastSeenMessage) {
         lastSeenMessage = status.message;
         addLog("ar", `→ ${status.message}`);
@@ -424,6 +453,8 @@ async function handleFileUpload(file) {
         doneStepCount.value = STEPS.length;
         progressWidth.value = "100%";
         percentText.value = "100%";
+        asrActive.value = false;
+        asrProgress.value = 0;
         finish("done", "解析完成，可以查看结果。");
         return;
       }

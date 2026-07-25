@@ -101,7 +101,10 @@ function loadMessages() {
       // Re-sanitize stored HTML on load to defend against tampered
       // localStorage being rendered via v-html.
       if (Array.isArray(parsed)) {
-        messages.value = parsed.map((m) => ({ ...m, html: sanitizeHtml(m.html) }));
+        const restored = parsed.map((m) => ({ ...m, html: sanitizeHtml(m.html) }));
+        messages.value = restored.filter((m, i) =>
+          !(m.role === "assistant" && i === restored.length - 1 && /思考中/.test(m.html || ""))
+        );
       } else {
         messages.value = freshGreeting();
       }
@@ -181,7 +184,13 @@ async function sendChatMessage() {
     chatHistory.push({ role: "user", content: q });
     chatHistory.push({ role: "assistant", content: text });
   } catch (err) {
-    if (err.name === "AbortError") return;
+    if (err.name === "AbortError") {
+      if (props.videoId === activeId) {
+        pending.html = '<span style="color:var(--fg-muted);">已取消</span>';
+        saveMessages();
+      }
+      return;
+    }
     if (props.videoId !== activeId) return;
     reportError("[Chat] ask failed", err);
     pending.html = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;

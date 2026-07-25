@@ -21,42 +21,54 @@ export function notify(msg, type = "info") {
     setTimeout(close, type === "error" ? 7000 : 3600);
 }
 
+let currentDialogPromise = null;
+function setInertExcept(except, on) {
+    for (const node of Array.from(document.body.children)) {
+        if (node === except) continue;
+        const tag = (node.tagName || "").toLowerCase();
+        if (tag === "script" || tag === "style" || tag === "link") continue;
+        if (on) { if (!node.hasAttribute("inert")) node.setAttribute("inert", ""); }
+        else { node.removeAttribute("inert"); }
+    }
+}
 export function confirmDialog({ title = "确认操作", message = "此操作不可撤销。", okText = "确认", danger = true } = {}) {
     const modal = $("confirm-modal");
     if (!modal) return Promise.resolve(false);
+    if (currentDialogPromise) return currentDialogPromise;
     const titleEl = $("confirm-title");
     const msgEl = $("confirm-message");
     const cancelBtn = $("confirm-cancel");
     const okBtn = $("confirm-ok");
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
-    if (okBtn) {
-        okBtn.textContent = okText;
-        okBtn.classList.toggle("danger", danger);
-    }
+    if (okBtn) { okBtn.textContent = okText; okBtn.classList.toggle("danger", danger); }
     modal.classList.remove("hidden");
-
-    return new Promise(resolve => {
+    setInertExcept(modal, true);    const promise = new Promise(resolve => {
         const finish = (value) => {
             modal.classList.add("hidden");
+            setInertExcept(modal, false);
             cancelBtn?.removeEventListener("click", onCancel);
             okBtn?.removeEventListener("click", onOk);
             modal.removeEventListener("click", onBackdrop);
-            document.removeEventListener("keydown", onKeydown);
+            document.removeEventListener("keydown", onKeydown, true);
+            if (currentDialogPromise === promise) currentDialogPromise = null;
             resolve(value);
         };
         const onCancel = () => finish(false);
         const onOk = () => finish(true);
         const onBackdrop = (e) => { if (e.target === modal) finish(false); };
         const onKeydown = (e) => {
-            if (e.key === "Escape") finish(false);
+            if (e.key === "Escape") { finish(false); return; }
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); }
         };
         cancelBtn?.addEventListener("click", onCancel);
         okBtn?.addEventListener("click", onOk);
         modal.addEventListener("click", onBackdrop);
-        document.addEventListener("keydown", onKeydown);
+        document.addEventListener("keydown", onKeydown, true);
         cancelBtn?.focus();
     });
+    currentDialogPromise = promise;
+    return promise;
 }
 
 function fallbackCopy(text) {

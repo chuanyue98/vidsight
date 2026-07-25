@@ -133,7 +133,7 @@ async function deleteSelected() {
   if (selectedIds.value.size === 0) return;
   const confirmed = await confirmDialog({
     title: "删除选中记录",
-    message: `将永久删除选中的 ${selectedIds.value.size} 项分析记录，此操作不可撤销。`,
+    message: `将永久删除选中的 ${selectedIds.value.size} 项记录（当前共加载 ${items.value.length} 项，库内共 ${total.value} 项），此操作不可撤销。如需删除全部 ${total.value} 项，请改用“清空所有”。`,
     okText: "删除",
   });
   if (!confirmed) return;
@@ -243,7 +243,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
         @click="toggleSelectAll"
       >
         <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
-        {{ allLoadedSelected ? "取消全选" : "全选" }}
+        {{ allLoadedSelected ? "取消全选" : "全选本页" }}
       </button>
       <select
         v-if="batchMode && selectedIds.size > 0"

@@ -70,9 +70,19 @@ describe("confirmDialog", () => {
     await expect(promise).resolves.toBe(false);
   });
 
-  it("focuses the Cancel button by default, not the destructive OK button", () => {
-    confirmDialog({ title: "t", message: "m", okText: "清空" });
+  it("focuses the Cancel button by default, not the destructive OK button", async () => {
+    const promise = confirmDialog({ title: "t", message: "m", okText: "清空" });
     expect(document.activeElement).toBe(document.getElementById("confirm-cancel"));
+    document.getElementById("confirm-cancel").click();
+    await promise;
+  });
+
+  it("returns the same promise when called while a dialog is already open", async () => {
+    const first = confirmDialog({ title: "t", message: "m" });
+    const second = confirmDialog({ title: "t2", message: "m2" });
+    expect(second).toBe(first);
+    document.getElementById("confirm-cancel").click();
+    await first;
   });
 
   it("resolves false when no modal element exists", async () => {

@@ -225,6 +225,18 @@ async function load() {
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
 function onSaveAll() {
+  if (!String(form.api_base || "").trim()) {
+    notify("请填写 API Base 地址后再保存", "error");
+    return;
+  }
+  if (!String(form.api_key || "").trim()) {
+    notify("请填写 API Key 后再保存", "error");
+    return;
+  }
+  if (!String(form.model || "").trim()) {
+    notify("请选择或填写模型名称后再保存", "error");
+    return;
+  }
   const active = getActiveProvider();
   if (active) {
     const temp = parseFloat(form.temperature);

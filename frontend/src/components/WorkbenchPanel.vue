@@ -215,6 +215,8 @@ async function onSync() {
 // --- Export / more menu ---
 const moreMenuOpen = ref(false);
 const actionMenuRef = ref(null);
+const reanalyzing = ref(false);
+const retranscribing = ref(false);
 
 function onDocClick(e) {
   if (actionMenuRef.value && !actionMenuRef.value.contains(e.target)) {
@@ -229,6 +231,21 @@ function onMoreMenuEscape(e) {
 }
 onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
 onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
+
+function onReanalyze() {
+  if (reanalyzing.value) return;
+  moreMenuOpen.value = false;
+  reanalyzing.value = true;
+  emit("reanalyze", props.data.video?.id || props.videoId);
+  setTimeout(() => { reanalyzing.value = false; }, 1500);
+}
+function onRetranscribe() {
+  if (retranscribing.value) return;
+  moreMenuOpen.value = false;
+  retranscribing.value = true;
+  emit("retranscribe", props.data.video?.id || props.videoId);
+  setTimeout(() => { retranscribing.value = false; }, 1500);
+}
 
 function wbExport(format) {
   moreMenuOpen.value = false;
@@ -490,17 +507,19 @@ defineExpose({
               v-if="video?.platform !== 'local'"
               id="btn-wb-reanalyze"
               type="button"
-              @click="emit('reanalyze', props.data.video?.id || props.videoId)"
+              :disabled="reanalyzing"
+              @click="onReanalyze"
             >
-              <span class="material-symbols-outlined mi-sm">refresh</span>重新解析
+              <span class="material-symbols-outlined mi-sm">refresh</span>{{ reanalyzing ? '重新解析中...' : '重新解析' }}
             </button>
             <button
               v-if="video?.platform !== 'local'"
               id="btn-wb-retranscribe"
               type="button"
-              @click="emit('retranscribe', props.data.video?.id || props.videoId)"
+              :disabled="retranscribing"
+              @click="onRetranscribe"
             >
-              <span class="material-symbols-outlined mi-sm">mic</span>重新 ASR
+              <span class="material-symbols-outlined mi-sm">mic</span>{{ retranscribing ? '重新 ASR 中...' : '重新 ASR' }}
             </button>
             <button
               v-else
