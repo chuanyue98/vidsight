@@ -59,9 +59,13 @@ router.beforeEach((to) => {
     }
     store.settingsDirty = false;
   }
-  if (to.name === 'workbench' && store.isProofreading) {
-    const newId = to.params.id;
-    if (newId && String(newId) !== String(store.proofreadingTargetId)) {
+  if (store.isProofreading) {
+    const currentId = store.proofreadingTargetId;
+    const targetIsSameWorkbench =
+      to.name === 'workbench' &&
+      to.params.id &&
+      String(to.params.id) === String(currentId);
+    if (!targetIsSameWorkbench) {
       notify("AI 字幕校对进行中，请稍候再切换", "info");
       return false;
     }

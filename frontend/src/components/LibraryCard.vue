@@ -47,7 +47,7 @@ function onCardClick() {
 }
 
 function openExport(format) {
-  window.open(`/api/analyses/${encodeURIComponent(props.item.id)}/export/${format}`, "_blank");
+  openUrl(`/api/analyses/${encodeURIComponent(props.item.id)}/export/${format}`);
 }
 </script>
 

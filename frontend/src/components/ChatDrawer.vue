@@ -15,22 +15,45 @@ const emit = defineEmits(["close"]);
 
 const GREETING_HTML = "嗨！关于这条记录，你想深入了解什么？";
 
-// Basic HTML sanitizer used when restoring chat history from localStorage.
-// The stored message format is pre-rendered HTML, so we can't re-run the
-// markdown renderer on it; instead we use DOMParser to strip the most
-// dangerous constructs (script elements and on* event-handler attributes)
-// to defend against tampered localStorage being rendered via v-html.
+// Allowlist-based HTML sanitizer used when restoring chat history from
+// localStorage. The stored message format is pre-rendered HTML, so we cannot
+// re-run the markdown renderer on it; instead we parse with DOMParser and
+// keep only the tags/attributes our own renderer (renderInlineMarkdown) and
+// UI wrappers actually emit. Anything else is removed along with its subtree,
+// which closes the usual XSS bypass paths (iframe/srcdoc, <svg>, <style>,
+// javascript:/data: URLs, CSS expression(), etc.).
+const SANITIZE_ALLOWED_TAGS = new Set(["p", "br", "strong", "em", "code", "span", "div"]);
+const SANITIZE_ALLOWED_ATTRS = new Set(["style", "class"]);
+const SANITIZE_DANGEROUS_URL = /^\s*(javascript|vbscript|data|file):/i;
+const SANITIZE_DANGEROUS_CSS = /(expression\s*\(|url\s*\(\s*['"]?\s*(javascript|vbscript|data):|@import|behavior\s*:)/i;
 function sanitizeHtml(html) {
   if (typeof html !== "string") return "";
   const doc = new DOMParser().parseFromString(html, "text/html");
-  // Remove all script elements entirely.
-  doc.querySelectorAll("script").forEach((el) => el.remove());
-  // Strip inline on* event-handler attributes (onclick, onload, onerror, …).
-  doc.querySelectorAll("*").forEach((el) => {
-    [...el.attributes].forEach((attr) => {
-      if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+  const toRemove = [];
+  const walk = (node) => {
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (!SANITIZE_ALLOWED_TAGS.has(tag)) {
+      toRemove.push(node);
+      return;
+    }
+    [...node.attributes].forEach((attr) => {
+      const name = attr.name.toLowerCase();
+      if (!SANITIZE_ALLOWED_ATTRS.has(name)) {
+        node.removeAttribute(attr.name);
+        return;
+      }
+      const value = attr.value;
+      if ((name === "href" || name === "src") && SANITIZE_DANGEROUS_URL.test(value)) {
+        node.removeAttribute(attr.name);
+      } else if (name === "style" && SANITIZE_DANGEROUS_CSS.test(value)) {
+        node.removeAttribute(attr.name);
+      }
     });
-  });
+    [...node.childNodes].forEach(walk);
+  };
+  walk(doc.body);
+  toRemove.forEach((el) => el.remove());
   return doc.body.innerHTML;
 }
 

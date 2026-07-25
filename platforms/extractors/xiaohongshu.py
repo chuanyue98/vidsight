@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import re
 import tempfile
@@ -13,6 +12,7 @@ from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
+from . import extract_script_json
 
 logger = logging.getLogger(__name__)
 
@@ -155,16 +155,16 @@ def fetch_page(url: str) -> tuple[str, str]:
 
 
 def extract_initial_state(page_html: str) -> dict:
-    match_obj = re.search(r"window\.__INITIAL_STATE__\s*=\s*(.*?)</script>", page_html, re.S)
-    if not match_obj:
+    def _normalize(raw: str) -> str:
+        return re.sub(r":undefined(?=[,}])", ":null", raw)
+    data = extract_script_json(
+        page_html,
+        r"window\.__INITIAL_STATE__\s*=\s*",
+        raw_processor=_normalize,
+    )
+    if not data:
         raise VideoSummaryError("未能解析小红书页面信息，未找到 INITIAL_STATE。")
-    raw = match_obj.group(1).strip().rstrip(";")
-    raw = re.sub(r":undefined(?=[,}])", ":null", raw)
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise VideoSummaryError("小红书页面状态不是有效 JSON。") from exc
-
+    return data  # type: ignore[return-value]
 
 def extract_note(state: dict) -> dict:
     note_map = (((state.get("note") or {}).get("noteDetailMap")) or {})

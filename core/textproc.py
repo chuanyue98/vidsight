@@ -237,7 +237,8 @@ def build_outline(lines: list[SubtitleLine], video_duration: int | None = None) 
         if line.start > boundary and current:
             buckets.append(current)
             current = []
-            boundary += bucket_size
+            while line.start > boundary:
+                boundary += bucket_size
         current.append(line)
     if current:
         buckets.append(current)

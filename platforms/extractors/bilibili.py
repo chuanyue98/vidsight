@@ -143,7 +143,7 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
         metadata={
             "bvid": bvid,
             "aid": video.get("aid"),
-            "cid": int(page["cid"]),
+            "cid": int(page.get("cid") or 0),
             "page_no": int(page.get("page") or 1),
             "page_title": html.unescape(page.get("part") or "") or None,
         },

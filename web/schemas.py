@@ -16,6 +16,35 @@ DEFAULT_MAX_INPUT_CHARS = 20000
 DEFAULT_CHUNK_CHARS = 7000
 
 
+def get_allowed_api_bases() -> tuple[str, ...] | None:
+    """Return the server-configured allowlist of api_base URLs, or None to
+    allow any (default, for backwards compatibility). Set the
+    VIDSIGHT_ALLOWED_API_BASES env var (comma-separated) to restrict which
+    api_base values clients may target. Closes the SSRF surface where a
+    browser could make the server issue authenticated requests to an
+    attacker-controlled or internal endpoint."""
+    raw = os.getenv("VIDSIGHT_ALLOWED_API_BASES", "").strip()
+    if not raw:
+        return None
+    return tuple(b.strip().rstrip("/") for b in raw.split(",") if b.strip())
+
+
+def validate_api_base(api_base: str) -> str:
+    """Reject a client-supplied api_base that is not on the server allowlist
+    (when configured). Without this, a browser can make the server issue
+    requests to any URL -- including internal IPs (SSRF) -- even if the env
+    key fallback already refuses to attach credentials."""
+    allowed = get_allowed_api_bases()
+    if allowed is None:
+        return api_base
+    normalized = api_base.strip().rstrip("/")
+    if normalized not in allowed:
+        raise ValueError(
+            f"api_base not allowed by server policy: {api_base!r}"
+        )
+    return api_base
+
+
 def resolve_api_key(client_key: str, api_base: str = "") -> str:
     """The client-supplied key, falling back to the server's env key. The server
     key is never sent to the client (see /api/config); it is only used internally
@@ -101,8 +130,18 @@ class AnalyzeRequest(BaseModel):
             raise ValueError("work_dir must not point to the filesystem root")
         return v
 
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
+
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
+
+    @field_validator("asr_api_base")
+    @classmethod
+    def _validate_asr_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
 
     def effective_asr_api_key(self) -> str:
         return resolve_asr_api_key(self.asr_api_key, self.asr_api_base)
@@ -120,6 +159,11 @@ class AskRequest(BaseModel):
     max_tokens: int = Field(2048, ge=1, le=32768)
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
     request_timeout: float = Field(60.0, ge=1.0, le=600.0)
+
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
@@ -144,6 +188,11 @@ class RewriteRequest(BaseModel):
     max_tokens: int = Field(4096, ge=1, le=32768)
     request_timeout: float = Field(60.0, ge=1.0, le=600.0)
 
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
+
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
 
@@ -162,6 +211,11 @@ class ProofreadRequest(BaseModel):
     max_tokens: int = Field(4096, ge=1, le=32768)
     request_timeout: float = Field(120.0, ge=1.0, le=600.0)
 
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
+
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
 
@@ -169,6 +223,11 @@ class ProofreadRequest(BaseModel):
 class ModelListRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
+
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
 
     def effective_api_key(self) -> str:
         return resolve_api_key(self.api_key, self.api_base)
@@ -201,6 +260,16 @@ class ReanalyzeRequest(BaseModel):
     force_asr: bool = False
     key_point_count: int = 0
     show_emoji: bool = False
+
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
+
+    @field_validator("asr_api_base")
+    @classmethod
+    def _validate_asr_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
 
 
 class PlaylistItem(BaseModel):
