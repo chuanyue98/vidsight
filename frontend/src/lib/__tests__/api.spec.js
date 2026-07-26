@@ -8,6 +8,7 @@ import {
   deleteAnalyses, clearAllAnalyses, syncAnalysis, rewriteSummary,
   proofreadSubtitles, listAvailableModels, submitAgentAnalysis,
   getAgentJobStatus, submitLocalAnalysis, resolvePlaylist,
+  isAgentEndpoint,
 } from "../api.js";
 
 beforeEach(() => {
@@ -449,5 +450,101 @@ describe("API endpoint functions", () => {
     );
     expect(result).not.toBeInstanceOf(Response);
     expect(result.job_id).toBe("local-job-1");
+  });
+});
+
+describe("isAgentEndpoint", () => {
+  it("matches relative /api/agent/* URLs", () => {
+    expect(isAgentEndpoint("/api/agent/analyze")).toBe(true);
+    expect(isAgentEndpoint("/api/agent/jobs/abc")).toBe(true);
+    expect(isAgentEndpoint("/api/agent/analyze/local")).toBe(true);
+  });
+
+  it("matches absolute http(s) URLs that contain /api/agent/", async () => {
+    expect(isAgentEndpoint("http://localhost:8000/api/agent/analyze")).toBe(true);
+    expect(isAgentEndpoint("https://example.com/api/agent/jobs/x")).toBe(true);
+  });
+
+  it("rejects non-agent /api/* URLs", () => {
+    expect(isAgentEndpoint("/api/analyses")).toBe(false);
+    expect(isAgentEndpoint("/api/analyses/123/ask")).toBe(false);
+    expect(isAgentEndpoint("/api/models/list")).toBe(false);
+    expect(isAgentEndpoint("/api/playlist/resolve")).toBe(false);
+  });
+
+  it("rejects non-string inputs", () => {
+    expect(isAgentEndpoint(null)).toBe(false);
+    expect(isAgentEndpoint(undefined)).toBe(false);
+    expect(isAgentEndpoint(123)).toBe(false);
+    expect(isAgentEndpoint({})).toBe(false);
+  });
+});
+
+describe("checkedFetch 401 handling for agent endpoints", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalThis.fetch = vi.fn();
+  });
+
+  it("agent endpoint 401 is replaced with a friendly Agent Token prompt", async () => {
+    // 后端在 401 时返回 "Bearer ..." 之类的原始 detail，会向用户泄露
+    // 鉴权方案且不可操作；checkedFetch 应替换为可操作的中文提示。
+    const resp = {
+      ok: false,
+      status: 401,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ detail: "Bearer token is missing or invalid" })),
+    };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/agent/analyze")).rejects.toThrow(
+      "Agent Token 鉴权失败：请在服务端配置有效的 Agent Token 后重试。",
+    );
+  });
+
+  it("agent endpoint 401 message must not leak the Bearer detail from the backend", async () => {
+    const resp = {
+      ok: false,
+      status: 401,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ detail: "Bearer xyz123 not authorized" })),
+    };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/agent/jobs/job-1")).rejects.toThrow(
+      "Agent Token 鉴权失败：请在服务端配置有效的 Agent Token 后重试。",
+    );
+    // 验证错误消息里不包含后端返回的 Bearer 字样
+    try {
+      await checkedFetch("/api/agent/analyze");
+    } catch (e) {
+      expect(e.message).not.toMatch(/Bearer/i);
+    }
+  });
+
+  it("non-agent endpoint 401 surfaces the original detail transparently", async () => {
+    const resp = {
+      ok: false,
+      status: 401,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ detail: "Not authenticated" })),
+    };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/analyses/123/ask")).rejects.toThrow("Not authenticated");
+  });
+
+  it("non-agent endpoint 401 with empty body falls back to the fallback message", async () => {
+    const resp = {
+      ok: false,
+      status: 401,
+      text: vi.fn().mockResolvedValue(""),
+    };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/analyses", {}, "API Error")).rejects.toThrow("API Error");
+  });
+
+  it("agent endpoint non-401 errors are NOT replaced (only 401 is special-cased)", async () => {
+    const resp = {
+      ok: false,
+      status: 500,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ detail: "Internal server error" })),
+    };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/agent/analyze")).rejects.toThrow("Internal server error");
   });
 });
