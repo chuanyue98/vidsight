@@ -33,14 +33,28 @@ const SECTIONS = [
 ];
 
 const form = reactive({ ...FIELD_DEFAULTS });
-const errors = reactive({ api_base: "", api_key: "", model: "" });
+const errors = reactive({ api_base: "", api_key: "", model: "", temperature: "" });
 const suppressDirty = ref(false);
 
 function validateField(field) {
   const v = String(form[field] || "").trim();
-  if (field === "api_base" && !v) { errors.api_base = "请填写 API Base 地址"; return false; }
+  if (field === "api_base") {
+    if (!v) { errors.api_base = "请填写 API Base 地址"; return false; }
+    if (!/^https?:\/\//i.test(v)) { errors.api_base = "API Base 必须以 http:// 或 https:// 开头"; return false; }
+    errors.api_base = "";
+    return true;
+  }
   if (field === "api_key" && !v) { errors.api_key = "请填写 API Key"; return false; }
   if (field === "model" && !v) { errors.model = "请选择或填写模型名称"; return false; }
+  if (field === "temperature") {
+    // 允许空值（保存时回退到默认）；非空时必须是 0–2 范围内的数字。
+    if (v === "") { errors.temperature = ""; return true; }
+    const num = Number(v);
+    if (!Number.isFinite(num)) { errors.temperature = "Temperature 必须是数字"; return false; }
+    if (num < 0 || num > 2) { errors.temperature = "Temperature 取值范围为 0–2"; return false; }
+    errors.temperature = "";
+    return true;
+  }
   errors[field] = "";
   return true;
 }
@@ -49,11 +63,31 @@ function validateAll() {
   if (!validateField("api_base")) ok = false;
   if (!validateField("api_key")) ok = false;
   if (!validateField("model")) ok = false;
+  if (!validateField("temperature")) ok = false;
   return ok;
 }
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
+
+// "测试连接" 仅验证当前配置与 LLM 服务的连通性，不会替换模型下拉，避免
+// 把已选好的模型被一次成功的连通性测试覆盖掉。
+const testing = ref(false);
+async function onTestConnection() {
+  if (!validateField("api_base") || !validateField("api_key")) {
+    notify("请先填写 API Base 与 API Key", "error");
+    return;
+  }
+  testing.value = true;
+  try {
+    const res = await listAvailableModels(form.api_base, form.api_key);
+    notify(`连接成功：检测到 ${res.models.length} 个可用模型`, "success");
+  } catch (err) {
+    notify("连接失败：" + (err.message || "未知错误"), "error");
+  } finally {
+    testing.value = false;
+  }
+}
 
 const ASR_BACKENDS = {
   "faster-whisper": [
@@ -257,6 +291,8 @@ function onSaveAll() {
     notify("请修正标红的字段后再保存", "error");
     return;
   }
+  // validateAll() already enforces temperature range; we only need to
+  // guard against the empty case so we fall back to the default below.
   const active = getActiveProvider();
   if (active) {
     const temp = parseFloat(form.temperature);
@@ -343,6 +379,7 @@ onBeforeUnmount(() => observer?.disconnect());
             <input
               v-model="theme"
               type="radio"
+              name="theme-radio"
               :value="'light'"
               @change="() => onThemeChange()"
             >
@@ -352,6 +389,7 @@ onBeforeUnmount(() => observer?.disconnect());
             <input
               v-model="theme"
               type="radio"
+              name="theme-radio"
               :value="'dark'"
               @change="() => onThemeChange()"
             >
@@ -401,7 +439,7 @@ onBeforeUnmount(() => observer?.disconnect());
           <button
             type="button"
             class="vs-btn sm"
-            style="color: var(--danger, #e74c3c);"
+            style="color: var(--err);"
             @click="onDeleteProvider"
           >
             删除
@@ -449,21 +487,36 @@ onBeforeUnmount(() => observer?.disconnect());
             >✓ 已配置</span>
           </div>
         </div>
-        <button
-          id="btn-fetch-models"
-          type="button"
-          class="vs-btn sm"
-          :disabled="fetchingModels"
-          style="align-self: flex-start;"
-          @click="onFetchModels(false)"
-        >
-          <span
-            v-if="fetchingModels"
-            class="vs-spin"
-            style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
-          />
-          {{ fetchingModels ? '获取中...' : '获取模型列表' }}
-        </button>
+        <div style="display: flex; gap: 8px; align-self: flex-start; flex-wrap: wrap;">
+          <button
+            id="btn-fetch-models"
+            type="button"
+            class="vs-btn sm"
+            :disabled="fetchingModels"
+            @click="onFetchModels(false)"
+          >
+            <span
+              v-if="fetchingModels"
+              class="vs-spin"
+              style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+            />
+            {{ fetchingModels ? '获取中...' : '获取模型列表' }}
+          </button>
+          <button
+            id="btn-test-connection"
+            type="button"
+            class="vs-btn sm ghost"
+            :disabled="testing"
+            @click="onTestConnection"
+          >
+            <span
+              v-if="testing"
+              class="vs-spin"
+              style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+            />
+            {{ testing ? '测试中...' : '测试连接' }}
+          </button>
+        </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label
@@ -524,12 +577,18 @@ onBeforeUnmount(() => observer?.disconnect());
             <input
               id="temperature"
               v-model="form.temperature"
-              type="number"
-              step="0.1"
+              type="text"
+              inputmode="decimal"
               class="vs-url"
               style="width: 100%; padding: 8px 12px;"
               placeholder="0.2"
+              @blur="validateField('temperature')"
+              @input="errors.temperature = ''"
             >
+            <span
+              v-if="errors.temperature"
+              style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
+            >{{ errors.temperature }}</span>
           </div>
         </div>
       </div>
@@ -734,14 +793,14 @@ onBeforeUnmount(() => observer?.disconnect());
           <label
             class="vs-eyebrow"
             style="display: block; margin-bottom: 6px;"
-          >Zhihu Cookies (可选)</label>
+          >知乎 Cookie（仅知乎平台使用，可选）</label>
           <textarea
             id="zhihu_cookies"
             v-model="form.zhihu_cookies"
             class="vs-url"
             rows="4"
             style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;"
-            placeholder="粘贴浏览器导出的 Cookie：支持 Netscape 文件格式，或 name=value; name2=value2 字符串"
+            placeholder="仅解析知乎专栏/收藏夹时使用。粘贴 z_c0=... 或浏览器导出的 Cookie 串"
           />
         </div>
       </div>
