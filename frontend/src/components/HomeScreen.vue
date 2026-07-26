@@ -1,12 +1,20 @@
 <script setup>
 import { reactive, ref, computed } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
+import { getActiveProvider } from "../lib/api.js";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
 });
-const emit = defineEmits(["parse", "upload", "open", "resolve-list"]);
+const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings"]);
+
+// 新用户引导：若当前 provider 没填 API Key，解析时 LLM 总结会失败。
+// 在首页顶部展示一条温和的 banner，引导用户前往设置。
+const llmReady = computed(() => {
+  const provider = getActiveProvider();
+  return !!(provider && provider.api_key);
+});
 
 const url = ref("");
 const urlError = ref("");
@@ -114,6 +122,33 @@ function onResolvePlaylist() {
 
 <template>
   <div class="inner">
+    <div
+      v-if="!llmReady"
+      id="home-config-banner"
+      class="vs-config-banner"
+      role="status"
+    >
+      <span
+        class="material-symbols-outlined mi-sm"
+        style="color: var(--warn); flex-shrink: 0;"
+      >key</span>
+      <div style="flex: 1; min-width: 0;">
+        <div style="font-size: 12.5px; font-weight: 600; color: var(--fg);">
+          还没配置 LLM 模型
+        </div>
+        <div style="font-size: 11.5px; color: var(--fg-muted); margin-top: 2px;">
+          填写 API Key 后才能生成智能总结与问答。本地视频转写不受影响。
+        </div>
+      </div>
+      <button
+        id="btn-home-open-settings"
+        class="vs-btn sm primary"
+        type="button"
+        @click="emit('open-settings')"
+      >
+        前往设置
+      </button>
+    </div>
     <span class="vs-eyebrow">新建解析</span>
     <h1>把任意视频，<br>变成可检索的知识。</h1>
     <p class="lead">

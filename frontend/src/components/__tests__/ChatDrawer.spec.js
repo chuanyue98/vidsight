@@ -5,7 +5,12 @@ import { createPinia, setActivePinia } from "pinia";
 import ChatDrawer from "../ChatDrawer.vue";
 
 vi.mock("../../lib/api.js", () => ({ askQuestion: vi.fn() }));
+vi.mock("../../lib/ui.js", () => ({
+  notify: vi.fn(),
+  confirmDialog: vi.fn().mockResolvedValue(false),
+}));
 import { askQuestion } from "../../lib/api.js";
+import { notify, confirmDialog } from "../../lib/ui.js";
 
 describe("ChatDrawer", () => {
   beforeEach(() => {
@@ -171,5 +176,96 @@ describe("ChatDrawer", () => {
     const errorBubble = wrapper.findAll(".bubble .txt").at(-1);
     expect(errorBubble.html()).toContain("color:var(--err);");
     expect(errorBubble.text()).toContain("问答失败了");
+  });
+
+  // ── P1-23: 清空会话 ──────────────────────────────────────────────
+  it("hides the clear button until the conversation has more than the greeting", async () => {
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    expect(wrapper.find("#btn-chat-clear").exists()).toBe(false);
+
+    // Send a real question so the conversation has content beyond the
+    // greeting — that should expose the clear button.
+    askQuestion.mockResolvedValueOnce({ answer: "答案" });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("#btn-chat-clear").exists()).toBe(true);
+  });
+
+  it("does not clear when the confirm dialog is cancelled", async () => {
+    confirmDialog.mockResolvedValueOnce(false);
+    askQuestion.mockResolvedValueOnce({ answer: "答案" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    await wrapper.get("#btn-chat-clear").trigger("click");
+    await flushPromises();
+
+    expect(notify).not.toHaveBeenCalled();
+    // Conversation is untouched.
+    expect(wrapper.text()).toContain("问题");
+    expect(wrapper.text()).toContain("答案");
+  });
+
+  it("clears the in-memory conversation, persists the cleared state, and notifies on confirm", async () => {
+    confirmDialog.mockResolvedValueOnce(true);
+    askQuestion.mockResolvedValueOnce({ answer: "答案" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("答案");
+
+    await wrapper.get("#btn-chat-clear").trigger("click");
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("已清空当前会话", "success");
+    // Visible messages are reduced to just the fresh greeting.
+    expect(wrapper.text()).not.toContain("问题");
+    expect(wrapper.text()).not.toContain("答案");
+    expect(wrapper.text()).toContain("嗨！关于这条记录，你想深入了解什么？");
+    // The persisted state is overwritten with the greeting-only array, so a
+    // re-open does not bring back the old conversation.
+    const persisted = JSON.parse(localStorage.getItem("chat_v1"));
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0].role).toBe("assistant");
+  });
+
+  it("clearing while a request is in-flight aborts it, frees chatBusy, and discards the late reply", async () => {
+    confirmDialog.mockResolvedValueOnce(true);
+    // The request never resolves — it gets aborted when the user clears.
+    // We intentionally don't keep a resolve handle; the test below drives
+    // a follow-up question to verify chatBusy was freed.
+    askQuestion.mockReturnValueOnce(new Promise(() => {}));
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await nextTick();
+    // Send button is disabled while the request is in flight.
+    expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("思考中");
+
+    // Clear the conversation while the request is still pending.
+    await wrapper.get("#btn-chat-clear").trigger("click");
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("已清空当前会话", "success");
+    expect(wrapper.text()).not.toContain("思考中");
+    expect(wrapper.text()).not.toContain("问题");
+    // chatBusy must be reset so a new question is sendable right away.
+    expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeUndefined();
+
+    // The stale request resolves late — its reply must not pollute the
+    // cleared conversation, and must not get pushed into chatHistory for
+    // the next question.
+    askQuestion.mockResolvedValueOnce({ answer: "第二个答案" });
+    await wrapper.get("#chat-input").setValue("追问");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    expect(askQuestion).toHaveBeenLastCalledWith("v1", "追问", []);
+    expect(wrapper.text()).toContain("第二个答案");
   });
 });

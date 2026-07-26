@@ -38,6 +38,13 @@ describe("RewriteModal", () => {
     await flushPromises();
     expect(commitRewriteSummary).toHaveBeenCalledWith("v1", "改写的总结");
     expect(notify).toHaveBeenCalledWith("改写成功", "success");
+    // After approve the modal enters the "已保存 · 可撤销" state instead of
+    // closing immediately, so success is not emitted until the user clicks
+    // 完成 (or 撤销).
+    expect(wrapper.emitted("success")).toBeUndefined();
+    expect(wrapper.find("#rewrite-saved-state").exists()).toBe(true);
+
+    await wrapper.get("#btn-rewrite-done").trigger("click");
     expect(wrapper.emitted("success")).toHaveLength(1);
   });
 

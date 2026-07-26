@@ -1,8 +1,9 @@
 <script setup>
-import { ref, watch, nextTick, onMounted, onUnmounted } from "vue";
+import { ref, watch, nextTick, computed, onMounted, onUnmounted } from "vue";
 import { askQuestion } from "../lib/api.js";
 import { escapeHtml, renderInlineMarkdown } from "../lib/content.js";
 import { reportError } from "../lib/debug.js";
+import { confirmDialog, notify } from "../lib/ui.js";
 
 const props = defineProps({
   videoId: { type: [String, Number], default: null },
@@ -66,10 +67,56 @@ const messagesBoxRef = ref(null);
 const inputRef = ref(null);
 const chatAbortController = ref(null);
 
+// Conversation generation counter — bumped every time the user clears the
+// chat. Captured at request start and checked after each await so an in-flight
+// reply that resolves after the user cleared (and may have started a new
+// question) doesn't pollute the new conversation or wipe a freshly-set
+// chatBusy. Mirrors how the existing `props.videoId !== activeId` check guards
+// against cross-video races.
+let chatGen = 0;
+
+// Whether there's anything beyond the default greeting worth clearing. We
+// surface the "清空会话" button only when this is true so the user isn't
+// offered a destructive no-op.
+const canClear = computed(() => messages.value.length > 1 || chatBusy.value);
+
 function resetChat() {
   chatHistory = [];
   messages.value = freshGreeting();
   chatBusy.value = false;
+}
+
+// P1-23: explicit "clear conversation" entry point. Confirms, aborts any
+// in-flight request, invalidates it via the generation counter so its
+// catch/finally can't touch the new state, then wipes in-memory history and
+// the persisted localStorage entry. Re-opening the drawer will start fresh.
+async function clearConversation() {
+  if (!canClear.value) return;
+
+  const ok = await confirmDialog({
+    title: "清空当前会话",
+    message: "确定要清空当前记录的对话历史吗？此操作不可撤销。",
+    okText: "清空",
+    danger: true,
+  });
+  if (!ok) return;
+
+  // Bump generation first so the in-flight request's tail (catch/finally)
+  // becomes a no-op for this conversation.
+  chatGen++;
+  if (chatAbortController.value) {
+    chatAbortController.value.abort();
+    chatAbortController.value = null;
+  }
+  chatHistory = [];
+  chatBusy.value = false;
+  messages.value = freshGreeting();
+  // Persist the cleared (greeting-only) state so a re-open doesn't bring
+  // back the old conversation. If videoId is missing we never persisted
+  // anyway, so skip the write.
+  saveMessages();
+  nextTick(() => inputRef.value?.focus());
+  notify("已清空当前会话", "success");
 }
 
 function saveMessages() {
@@ -147,9 +194,16 @@ async function sendChatMessage() {
   if (chatAbortController.value) {
     chatAbortController.value.abort();
   }
-  chatAbortController.value = new AbortController();
+  const myController = new AbortController();
+  chatAbortController.value = myController;
 
-  const signal = chatAbortController.value.signal;
+  // Capture the conversation generation at request start so we can detect
+  // that the user has cleared (and possibly started a new question) while
+  // this request was in flight. Combined with the existing videoId check,
+  // this lets us discard the stale reply without touching the new state.
+  const myGen = chatGen;
+
+  const signal = myController.signal;
   try {
     const { answer, truncated } = await Promise.race([
       askQuestion(activeId, q, [...chatHistory]),
@@ -167,11 +221,10 @@ async function sendChatMessage() {
         });
       }),
     ]);
-    // The user may have switched to a different record while this request
-    // was in flight (resetChat already cleared chatHistory/chatBusy for the
-    // new one) — discard the stale result instead of polluting the new
-    // conversation.
-    if (props.videoId !== activeId) return;
+    // The user may have switched to a different record or cleared the
+    // conversation while this request was in flight — discard the stale
+    // result instead of polluting the new conversation.
+    if (props.videoId !== activeId || chatGen !== myGen) return;
     const text = (answer || "").trim() || "(模型未返回内容)";
     const truncatedNote = truncated
       ? '<div style="margin-top:6px;font-size:11px;color:var(--warn);">⚠️ 内容较长，本次回答只依据前面一部分内容，如果问题涉及后续内容，回答可能不准确。</div>'
@@ -181,18 +234,22 @@ async function sendChatMessage() {
     chatHistory.push({ role: "assistant", content: text });
   } catch (err) {
     if (err.name === "AbortError") {
-      if (props.videoId === activeId) {
+      if (props.videoId === activeId && chatGen === myGen) {
         pending.html = '<span style="color:var(--fg-muted);">已取消</span>';
         saveMessages();
       }
       return;
     }
-    if (props.videoId !== activeId) return;
+    if (props.videoId !== activeId || chatGen !== myGen) return;
     reportError("[Chat] ask failed", err);
     pending.html = `<span style="color:var(--err);">${escapeHtml(err.message || "问答失败")}</span>`;
   } finally {
-    chatAbortController.value = null;
-    if (props.videoId === activeId) {
+    // Only null the controller if it's still ours — a newer request may
+    // have already swapped in its own controller while we were awaiting.
+    if (chatAbortController.value === myController) {
+      chatAbortController.value = null;
+    }
+    if (props.videoId === activeId && chatGen === myGen) {
       chatBusy.value = false;
       inputRef.value?.focus();
     }
@@ -237,6 +294,17 @@ onUnmounted(() => window.removeEventListener("keydown", onEscape));
           AI CHAT ASSISTANT
         </div>
       </div>
+      <button
+        v-if="canClear"
+        id="btn-chat-clear"
+        class="vs-btn ghost icon"
+        type="button"
+        title="清空当前会话"
+        aria-label="清空当前会话"
+        @click="clearConversation"
+      >
+        <span class="material-symbols-outlined mi-sm">cleaning_services</span>
+      </button>
       <button
         id="btn-chat-close"
         class="vs-btn ghost icon"

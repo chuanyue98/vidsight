@@ -337,6 +337,21 @@ const highlights = computed(() => {
 
 const keywords = computed(() => summary.value?.keywords || []);
 const thoughts = computed(() => summary.value?.action_items || summary.value?.thoughts || []);
+
+// 关键词标签可筛选：点击一个关键词时跳到"原文细读"标签页并把搜索框填上
+// 这个关键词，让用户立刻看到这个词在字幕/原文里出现的位置（带高亮和上/下
+// 一处导航）。本地文档或没有转写时仍然切到该 tab，搜索框只是显示 0/0。
+function filterByKeyword(keyword) {
+  if (!keyword) return;
+  // 已经在 reading/subs 时不重复切，避免破坏当前滚动位置；其它情况切到 reading
+  if (activeTab.value !== "reading" && activeTab.value !== "subs") {
+    activeTab.value = "reading";
+  }
+  // 等待切换后的内容渲染完再设置 query，否则 scrollToCurrentMatch 拿不到 dom ref
+  nextTick(() => {
+    readingPanelRef.value?.setSearchQuery?.(keyword);
+  });
+}
 const parsedAtLabel = computed(() => formatDate(summary.value?.created_at || new Date()));
 const modelLabel = computed(() => {
   const m = summary.value;
@@ -885,6 +900,13 @@ defineExpose({
                 v-for="(k, i) in keywords"
                 :key="i"
                 class="vs-tag-inline"
+                :data-keyword="k"
+                role="button"
+                tabindex="0"
+                :aria-label="`在原文中查找 “${k}”`"
+                :title="`在原文中查找 “${k}”`"
+                @click="filterByKeyword(k)"
+                @keydown.enter.prevent="filterByKeyword(k)"
               ><span class="hash">#</span>{{ k }}</span>
             </div>
             <section
