@@ -17,6 +17,22 @@ const STEPS = [
   { label: "提取亮点", detail: "正在提取关键观点和可复用片段。" },
 ];
 
+// Progress bar mapping. Each step owns a 20%-wide slice of the bar; for
+// non-ASR steps we jump straight to the top of the slice as soon as the
+// step is reported. The ASR step (step 1) is the only one that can sit
+// for minutes waiting on local whisper/funasr, so we interpolate its
+// slice from asr_progress (0..1) instead of parking at 40% the whole
+// time. This both removes the "stuck at 40%" perception and gives the
+// user a real sense of how far through transcription is.
+function computePercent(step, asrProgress) {
+  if (typeof step !== "number") return 0;
+  if (step === 1) {
+    const p = typeof asrProgress === "number" ? Math.max(0, Math.min(1, asrProgress)) : 0;
+    return Math.min(20 + p * 20, 95);
+  }
+  return Math.min((step + 1) * 20, 95);
+}
+
 // 初始默认值对应原静态 HTML 里屏幕在任何交互之前的样子；这个屏幕在
 // 首次触发解析前始终被 `showScreen` 隐藏，所以这里的默认值只影响
 // 代码可读性，不影响用户可见行为。
@@ -224,18 +240,24 @@ async function runJobPipeline(url, resumeJobId = null) {
         lastSeenStep = status.step;
         activeStepIdx.value = status.step;
         doneStepCount.value = status.step;
-        progressWidth.value = `${(status.step + 1) * 20}%`;
         stepsDoneText.value = String(Math.min(status.step + 1, STEPS.length));
-        percentText.value = `${Math.min((status.step + 1) * 20, 95)}%`;
         footerMsg.value = STEPS[status.step]?.detail || "正在处理解析结果。";
         statusTitle.value = STEPS[status.step]?.label || "解析中";
         statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
       }
+      // Recompute progress every poll from step + asr_progress so the
+      // bar visibly advances during long ASR runs instead of sitting at
+      // 40% for minutes.
       if (typeof status.asr_progress === "number") {
         asrProgress.value = status.asr_progress;
         asrActive.value = true;
       } else if (typeof status.step === "number" && status.step !== 1) {
         asrActive.value = false;
+      }
+      if (typeof status.step === "number") {
+        const pct = computePercent(status.step, status.asr_progress);
+        progressWidth.value = `${pct}%`;
+        percentText.value = `${pct}%`;
       }
       if (status.message && status.message !== lastSeenMessage) {
         lastSeenMessage = status.message;
@@ -300,15 +322,26 @@ async function runJobPipeline(url, resumeJobId = null) {
 const parseQueue = ref([]);
 const currentQueueItem = ref(null);
 const batchRunning = ref(false);
+// Track batch position so the UI can show "批量 N/M" while a multi-URL
+// parse is running. 0/0 means "not in a batch" (single parse).
+const batchTotal = ref(0);
+const batchIndex = ref(0);
+
+const batchLabel = computed(() =>
+  batchTotal.value > 1 ? `批量 ${batchIndex.value}/${batchTotal.value}` : "",
+);
 
 async function runBatchParse() {
   batchRunning.value = true;
   const total = parseQueue.value.length;
+  batchTotal.value = total;
+  batchIndex.value = 0;
   let succeeded = 0;
   let failed = 0;
   let cancelled = false;
   while (parseQueue.value.length > 0) {
     const url = parseQueue.value.shift();
+    batchIndex.value = total - parseQueue.value.length;
     currentQueueItem.value = url;
     const cont = await runJobPipeline(url);
     if (cont === false) { cancelled = true; break; }
@@ -317,6 +350,8 @@ async function runBatchParse() {
   }
   currentQueueItem.value = null;
   batchRunning.value = false;
+  batchTotal.value = 0;
+  batchIndex.value = 0;
   if (total > 1) {
     if (cancelled) {
       notify(`已取消批量解析：成功 ${succeeded} 项，剩余 ${total - succeeded - failed} 项未处理。`, "warning");
@@ -326,6 +361,15 @@ async function runBatchParse() {
       notify(`批量解析完成：成功 ${succeeded} 项，失败 ${failed} 项。`, failed > succeeded ? "error" : "warning");
     }
   }
+}
+
+// Drop every queued URL so a running batch finishes its current item but
+// nothing else is pulled from the queue. Mirrors the "stop after this one"
+// semantics users expect from a Cancel button on a batch run.
+function cancelBatch() {
+  parseQueue.value = [];
+  batchTotal.value = 0;
+  batchIndex.value = 0;
 }
 
 function startBatchParse(urls) {
@@ -415,9 +459,7 @@ async function handleFileUpload(file) {
         lastSeenStep = status.step;
         activeStepIdx.value = status.step;
         doneStepCount.value = status.step;
-        progressWidth.value = `${(status.step + 1) * 20}%`;
         stepsDoneText.value = String(Math.min(status.step + 1, STEPS.length));
-        percentText.value = `${Math.min((status.step + 1) * 20, 95)}%`;
         footerMsg.value = STEPS[status.step]?.detail || "正在处理上传文件。";
         statusTitle.value = STEPS[status.step]?.label || "解析中";
         statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
@@ -427,6 +469,11 @@ async function handleFileUpload(file) {
         asrActive.value = true;
       } else if (typeof status.step === "number" && status.step !== 1) {
         asrActive.value = false;
+      }
+      if (typeof status.step === "number") {
+        const pct = computePercent(status.step, status.asr_progress);
+        progressWidth.value = `${pct}%`;
+        percentText.value = `${pct}%`;
       }
       if (status.message && status.message !== lastSeenMessage) {
         lastSeenMessage = status.message;
@@ -489,13 +536,20 @@ async function handleFileUpload(file) {
 
 async function onCancelClick() {
   if (phase.value === "running") {
+    // Distinguish "cancel this one item but keep the rest of the batch"
+    // from "cancel a single parse" so the wording matches what's actually
+    // about to happen.
+    const inBatch = batchTotal.value > 1 && parseQueue.value.length > 0;
     const confirmed = await confirmDialog({
-      title: "取消解析",
-      message: "取消后当前进度将丢失，确定要取消吗？",
-      okText: "取消解析",
+      title: inBatch ? "取消批量解析" : "取消解析",
+      message: inBatch
+        ? `当前条目取消后进度将丢失，剩余 ${parseQueue.value.length} 条将不再继续。确定要取消吗？`
+        : "取消后当前进度将丢失，确定要取消吗？",
+      okText: inBatch ? "取消批量" : "取消解析",
       danger: true,
     });
     if (!confirmed) return;
+    if (inBatch) cancelBatch();
   }
   if (tracker.hasActive() || phase.value === "running") {
     addLog("ar", "→ cancelling analysis...");
@@ -561,10 +615,16 @@ defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
       class="vs-tag accent"
     >{{ statusTag }}</span>
     <span
+      v-if="batchLabel"
+      id="proc-batch-label"
+      class="vs-tag"
+      style="margin-left: 6px;"
+    >{{ batchLabel }}</span>
+    <span
       class="vs-mono"
       style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);"
     >
-      <span id="proc-elapsed">{{ elapsedStr }}</span>s · <span id="proc-tokens">—</span>
+      <span id="proc-elapsed">{{ elapsedStr }}</span>s
     </span>
     <button
       id="btn-proc-cancel"
