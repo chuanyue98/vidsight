@@ -155,6 +155,20 @@ async function errorMessage(response, fallback) {
   }
 }
 
+// Agent endpoints (/api/agent/*) require a server-side Agent Token in the
+// Authorization header. When that token is missing/wrong the backend
+// responds 401 with a raw "Bearer ..." detail that would otherwise be
+// surfaced verbatim to the user — which both leaks the scheme and gives
+// an un-actionable error. isAgentEndpoint lets checkedFetch swap that
+// detail for a friendly, actionable prompt.
+export function isAgentEndpoint(url) {
+  if (typeof url !== "string") return false;
+  // Relative ("/api/agent/jobs/1") and absolute ("http://host/api/agent/x")
+  // forms both need to match — strip everything up to the host first.
+  const idx = url.indexOf("/api/agent/");
+  return idx !== -1 && url.indexOf("/api/agent/", idx + 1) === -1;
+}
+
 export async function checkedFetch(url, options = {}, fallback = "API Error", timeoutMs = 30000) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -171,6 +185,12 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (!response.ok) {
+      // Replace the raw 401 detail from agent endpoints with an actionable
+      // prompt so the user knows to set their Agent Token on the server
+      // instead of seeing "Bearer ..." leaked into the toast.
+      if (response.status === 401 && isAgentEndpoint(url)) {
+        throw new Error("Agent Token 鉴权失败：请在服务端配置有效的 Agent Token 后重试。");
+      }
       throw new Error(await errorMessage(response, fallback));
     }
     return response;
