@@ -232,16 +232,30 @@ function onMoreMenuEscape(e) {
 onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
 onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
 
-function onReanalyze() {
+async function onReanalyze() {
   if (reanalyzing.value) return;
   moreMenuOpen.value = false;
+  const confirmed = await confirmDialog({
+    title: "重新解析",
+    message: "将重新解析此内容，可能耗时较长且会覆盖现有结果。确定继续？",
+    okText: "继续",
+    danger: true,
+  });
+  if (!confirmed) return;
   reanalyzing.value = true;
   emit("reanalyze", props.data.video?.id || props.videoId);
   setTimeout(() => { reanalyzing.value = false; }, 1500);
 }
-function onRetranscribe() {
+async function onRetranscribe() {
   if (retranscribing.value) return;
   moreMenuOpen.value = false;
+  const confirmed = await confirmDialog({
+    title: "重新转写",
+    message: "将重新进行 ASR 转写，可能耗时较长且会覆盖现有字幕。确定继续？",
+    okText: "继续",
+    danger: true,
+  });
+  if (!confirmed) return;
   retranscribing.value = true;
   emit("retranscribe", props.data.video?.id || props.videoId);
   setTimeout(() => { retranscribing.value = false; }, 1500);
@@ -570,6 +584,7 @@ defineExpose({
             v-if="playerKind === 'iframe'"
             id="wb-player"
             ref="playerRef"
+            title="视频播放器"
             style="position:absolute; inset:0; width:100%; height:100%; border:0;"
             :src="embedSrc"
             allowfullscreen
@@ -625,6 +640,7 @@ defineExpose({
             v-else
             id="wb-player"
             ref="playerRef"
+            title="视频播放器"
             style="position:absolute; inset:0; width:100%; height:100%; border:0;"
             src="about:blank"
             allowfullscreen

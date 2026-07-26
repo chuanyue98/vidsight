@@ -212,3 +212,47 @@ describe("SettingsPanel model discovery", () => {
     expect(wrapper.get("#btn-fetch-models").attributes("disabled")).toBeUndefined();
   });
 });
+
+describe("SettingsPanel validation & cookies", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+  });
+
+  it("temperature validation rejects non-numeric and out-of-range input", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    // jsdom sanitizes non-numeric values on type=number inputs to "", so
+    // set the reactive form value directly to exercise the non-numeric branch.
+    const ss = wrapper.vm.$.setupState;
+    ss.form.temperature = "abc";
+    ss.validateField("temperature");
+    await flushPromises();
+    expect(wrapper.text()).toContain("温度必须为数字");
+    await wrapper.get("#temperature").setValue("3");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).toContain("温度范围");
+    await wrapper.get("#temperature").setValue("0.7");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).not.toContain("温度必须为数字");
+    expect(wrapper.text()).not.toContain("温度范围");
+  });
+
+  it("test connection button exists and calls listAvailableModels", async () => {
+    listAvailableModels.mockResolvedValueOnce({ models: ["m1"] });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#api_base").setValue("https://api.example.com/v1");
+    await wrapper.get("#api_key").setValue("key-1");
+    expect(wrapper.find("#btn-test-connection").exists()).toBe(true);
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await flushPromises();
+    expect(listAvailableModels).toHaveBeenCalled();
+  });
+
+  it("zhihu cookie label is in Chinese", () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    expect(wrapper.text()).toContain("知乎 Cookie");
+  });
+});

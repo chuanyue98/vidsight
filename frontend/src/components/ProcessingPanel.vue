@@ -48,11 +48,10 @@ const isMounted = ref(true);
 // progress (0..1) so the bar keeps moving during long transcription
 // steps instead of sitting at a flat 40% for minutes on end.
 function computePercent(step, asrProgressValue) {
-  const base = Math.min((step + 1) * 20, 95);
-  if (typeof asrProgressValue !== "number" || asrProgressValue <= 0) return base;
   const start = step * 20;
-  const end = Math.min((step + 2) * 20, 95);
-  return Math.min(start + (end - start) * Math.max(0, Math.min(1, asrProgressValue)), 95);
+  const end = Math.min((step + 1) * 20, 95);
+  if (typeof asrProgressValue !== "number" || asrProgressValue <= 0) return start;
+  return Math.min(start + (end - start) * Math.min(1, asrProgressValue), 95);
 }
 
 // Track batch progress so the UI can show "X/N" while a queue drains.
@@ -353,6 +352,13 @@ async function runBatchParse() {
   }
 }
 
+function cancelBatch() {
+  parseQueue.value = [];
+  batchTotal.value = 0;
+  batchIndex.value = 0;
+  batchRunning.value = false;
+}
+
 function startBatchParse(urls) {
   if (!urls || !urls.length) return;
   lastAction = () => startBatchParse(urls);
@@ -519,7 +525,9 @@ async function onCancelClick() {
   if (phase.value === "running") {
     const confirmed = await confirmDialog({
       title: "取消解析",
-      message: "取消后当前进度将丢失，确定要取消吗？",
+      message: batchRunning.value
+        ? "确定取消批量解析？已开始的解析不会中断，但剩余项将不再处理。"
+        : "确定取消当前解析？",
       okText: "取消解析",
       danger: true,
     });
@@ -575,7 +583,7 @@ onMounted(() => {
   }
 });
 
-defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
+defineExpose({ startParse, handleFileUpload, startBatchParse, startJob, cancelBatch, computePercent });
 </script>
 
 <template>
@@ -588,6 +596,11 @@ defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
       id="proc-status-tag"
       class="vs-tag accent"
     >{{ statusTag }}</span>
+    <span
+      v-if="batchTotal > 0"
+      class="vs-tag"
+      style="margin-left: 8px;"
+    >批量 {{ batchIndex }}/{{ batchTotal }}</span>
     <span
       class="vs-mono"
       style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);"

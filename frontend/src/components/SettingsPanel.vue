@@ -380,6 +380,7 @@ onBeforeUnmount(() => observer?.disconnect());
             <input
               v-model="theme"
               type="radio"
+              name="theme"
               :value="'light'"
               @change="() => onThemeChange()"
             >
@@ -389,6 +390,7 @@ onBeforeUnmount(() => observer?.disconnect());
             <input
               v-model="theme"
               type="radio"
+              name="theme"
               :value="'dark'"
               @change="() => onThemeChange()"
             >
@@ -792,14 +794,14 @@ onBeforeUnmount(() => observer?.disconnect());
           <label
             class="vs-eyebrow"
             style="display: block; margin-bottom: 6px;"
-          >Zhihu Cookies (可选)</label>
+          >知乎 Cookie (仅知乎平台使用)</label>
           <textarea
             id="zhihu_cookies"
             v-model="form.zhihu_cookies"
             class="vs-url"
             rows="4"
             style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;"
-            placeholder="粘贴浏览器导出的 Cookie：支持 Netscape 文件格式，或 name=value; name2=value2 字符串"
+            placeholder="z_c0=..."
           />
         </div>
       </div>

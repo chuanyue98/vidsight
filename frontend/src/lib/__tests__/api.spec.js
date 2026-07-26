@@ -278,6 +278,18 @@ describe("checkedFetch / fetchJson", () => {
     const result = await fetchJson("https://api.example.com");
     expect(result).toEqual(data);
   });
+
+  it("checkedFetch rewrites 401 on /api/agent/* to the Agent re-auth prompt", async () => {
+    const resp = { ok: false, status: 401, text: vi.fn().mockResolvedValue("Unauthorized") };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/agent/jobs/123")).rejects.toThrow(/认证|Agent/);
+  });
+
+  it("checkedFetch passes through original error for 401 on non-agent endpoints", async () => {
+    const resp = { ok: false, status: 401, text: vi.fn().mockResolvedValue("Unauthorized") };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("/api/analyses")).rejects.toThrow("Unauthorized");
+  });
 });
 
 describe("API endpoint functions", () => {

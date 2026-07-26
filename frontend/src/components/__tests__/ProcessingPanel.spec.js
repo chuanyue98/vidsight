@@ -140,7 +140,7 @@ describe("ProcessingPanel", () => {
     expect(wrapper.get("#proc-source-label").text()).toBe("用户");
     expect(wrapper.get("#proc-duration-label").text()).toBe("1:30");
     expect(wrapper.get("#proc-steps-done").text()).toBe("2");
-    expect(wrapper.get("#proc-percent").text()).toBe("40%");
+    expect(wrapper.get("#proc-percent").text()).toBe("20%");
     expect(wrapper.findAll(".vs-step.done")).toHaveLength(1);
     expect(wrapper.findAll(".vs-step.active")).toHaveLength(1);
     expect(wrapper.text()).toContain("→ uploading");
@@ -415,5 +415,27 @@ describe("ProcessingPanel", () => {
     expect(submitAgentAnalysis).toHaveBeenNthCalledWith(1, { url: "https://a.example/1" });
     expect(submitAgentAnalysis).toHaveBeenNthCalledWith(2, { url: "https://a.example/2" });
     vi.useRealTimers();
+  });
+});
+
+describe("computePercent", () => {
+  beforeEach(() => {
+    localStorage.removeItem("vidsight_active_job");
+  });
+
+  it("is monotonic across step and asr progress", () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mount(ProcessingPanel, { global: { plugins: [pinia] } });
+    try {
+      const f = wrapper.vm.computePercent;
+      expect(f(0, 0)).toBe(0);
+      expect(f(1, 0)).toBe(20);
+      expect(f(1, 0.5)).toBe(30);
+      expect(f(1, 1)).toBe(40);
+      expect(f(4, 1)).toBe(95);
+    } finally {
+      wrapper.unmount();
+    }
   });
 });
