@@ -33,7 +33,7 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     setActiveProvider: vi.fn(),
     saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
     deleteProvider: vi.fn(),
-    DEFAULT_CONFIG: { temperature: 0.2 },
+    DEFAULT_CONFIG: { temperature: 0.2, use_llm: true },
     getConfigBool: actual.getConfigBool,
   };
 });
@@ -69,6 +69,10 @@ describe("App.vue", () => {
     getAnalysisDetail.mockResolvedValue(DETAIL_FIXTURE);
     Element.prototype.scrollIntoView = vi.fn();
     localStorage.removeItem("vidsight_active_job");
+    // use_llm is read by App's sidebar AI toggle and persisted on toggle;
+    // clear it between tests so one test's "set to false" doesn't leak
+    // into the next test's "default true" assertion.
+    localStorage.removeItem("use_llm");
   });
 
   afterEach(async () => {
@@ -87,6 +91,9 @@ describe("App.vue", () => {
 
   it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
     const wrapper = mountApp();
+    // LibraryPanel is loaded via defineAsyncComponent; flushPromises lets
+    // the dynamic import() resolve before we assert on its presence.
+    await flushPromises();
     expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
     const store = useAppStore();
     store.refreshLibrary();
@@ -94,18 +101,23 @@ describe("App.vue", () => {
     expect(listAnalyses).toHaveBeenCalled();
   });
 
-  it("mounts ProcessingPanel inside #screen-processing", () => {
+  it("mounts ProcessingPanel inside #screen-processing", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     expect(wrapper.find("#screen-processing").findComponent(ProcessingPanel).exists()).toBe(true);
   });
 
-  it("mounts WorkbenchPanel inside #screen-workbench", () => {
+  it("mounts WorkbenchPanel inside #screen-workbench", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     expect(wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).exists()).toBe(true);
   });
 
   it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
     const wrapper = mountApp();
+    // ProcessingPanel is loaded via defineAsyncComponent; flushPromises
+    // lets the dynamic import() resolve before we delegate startParse to it.
+    await flushPromises();
     wrapper.vm.startParse("https://example.com/video");
     await flushPromises();
     expect(createAnalyzePayload).toHaveBeenCalledWith("https://example.com/video");
@@ -185,6 +197,8 @@ describe("App.vue", () => {
 
   it("ProcessingPanel start event switches to the processing screen", async () => {
     const wrapper = mountApp();
+    // ProcessingPanel is async; let the chunk resolve before emitting.
+    await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("start");
     await wrapper.vm.$nextTick();
     expect(wrapper.find("#screen-processing").isVisible()).toBe(true);
@@ -193,6 +207,7 @@ describe("App.vue", () => {
   it("ProcessingPanel complete event stores the data and switches to the workbench screen", async () => {
     const wrapper = mountApp();
     const store = useAppStore();
+    await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("complete", { video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
     await flushPromises();
     expect(store.currentVideoId).toBe("vid-2");
@@ -202,6 +217,7 @@ describe("App.vue", () => {
 
   it("ProcessingPanel exit event switches back to the home screen", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("start");
     wrapper.findComponent(ProcessingPanel).vm.$emit("exit");
     await wrapper.vm.$nextTick();
@@ -319,6 +335,72 @@ describe("App.vue", () => {
       const wrapper = await mountOnRoute("/library");
       expect(listAnalyses).toHaveBeenCalled();
       expect(wrapper.find("#screen-library").isVisible()).toBe(true);
+    });
+  });
+
+  describe("sidebar AI toggle persistence", () => {
+    it("默认从 localStorage 读取 use_llm（未设置时为 true）", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+      expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(true);
+    });
+
+    it("localStorage 中 use_llm=false 时侧边栏开关初始为关闭", async () => {
+      localStorage.setItem("use_llm", "false");
+      const wrapper = mountApp();
+      await flushPromises();
+      expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(false);
+    });
+
+    it("点击开关立即持久化到 localStorage", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+      await wrapper.get("#sidebar-ai-toggle").setValue(false);
+      expect(localStorage.getItem("use_llm")).toBe("false");
+      expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(false);
+    });
+  });
+
+  describe("mobile bottom navigation", () => {
+    it("渲染四个移动端导航按钮", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+      const nav = wrapper.find(".vs-mobile-nav");
+      expect(nav.exists()).toBe(true);
+      const buttons = nav.findAll(".vs-mobile-nav-btn");
+      expect(buttons).toHaveLength(4);
+      // 新建 / 内容库 / AI / 设置
+      // The material-symbols-outlined span renders its ligature name as
+      // text in jsdom (no icon font), so each button's text() includes the
+      // icon name as well as the label. Assert the label is present.
+      const labels = buttons.map((b) => b.text());
+      expect(labels[0]).toContain("新建");
+      expect(labels[1]).toContain("内容库");
+      expect(labels[2]).toContain("AI");
+      expect(labels[3]).toContain("设置");
+    });
+
+    it("点击设置按钮切换到设置屏", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+      const nav = wrapper.find(".vs-mobile-nav");
+      const settingsBtn = nav.findAll(".vs-mobile-nav-btn")[3];
+      await settingsBtn.trigger("click");
+      await flushPromises();
+      expect(wrapper.find("#screen-settings").isVisible()).toBe(true);
+      expect(settingsBtn.classes()).toContain("active");
+    });
+
+    it("点击 AI 按钮切换 use_llm 并反映到 sidebar 开关", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+      const nav = wrapper.find(".vs-mobile-nav");
+      const aiBtn = nav.findAll(".vs-mobile-nav-btn")[2];
+      // 默认开启，点击后应关闭
+      expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(true);
+      await aiBtn.trigger("click");
+      expect(localStorage.getItem("use_llm")).toBe("false");
+      expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(false);
     });
   });
 });
