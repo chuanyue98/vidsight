@@ -3,9 +3,6 @@ import { ref, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { askQuestion } from "../lib/api.js";
 import { escapeHtml, renderInlineMarkdown } from "../lib/content.js";
 import { reportError } from "../lib/debug.js";
-import { useAppStore } from "../stores/app.js";
-
-const store = useAppStore();
 
 const props = defineProps({
   videoId: { type: [String, Number], default: null },
@@ -67,7 +64,6 @@ const chatBusy = ref(false);
 const question = ref("");
 const messagesBoxRef = ref(null);
 const inputRef = ref(null);
-const showVideoContext = ref(false);
 const chatAbortController = ref(null);
 
 function resetChat() {
@@ -193,7 +189,7 @@ async function sendChatMessage() {
     }
     if (props.videoId !== activeId) return;
     reportError("[Chat] ask failed", err);
-    pending.html = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;
+    pending.html = `<span style="color:var(--err);">${escapeHtml(err.message || "问答失败")}</span>`;
   } finally {
     chatAbortController.value = null;
     if (props.videoId === activeId) {
@@ -290,21 +286,6 @@ onUnmounted(() => window.removeEventListener("keydown", onEscape));
           @keydown="onKeydown"
         />
         <div class="bar">
-          <button
-            class="toggle"
-            :class="{ active: showVideoContext }"
-            type="button"
-            @click="showVideoContext = !showVideoContext"
-          >
-            <span class="material-symbols-outlined mi-sm">video_library</span>
-            关联视频
-          </button>
-          <div
-            v-if="showVideoContext && store.currentVideoId"
-            style="font-size: 11px; color: var(--fg-subtle); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
-          >
-            当前: {{ store.workbenchData?.video?.title || store.currentVideoId }}
-          </div>
           <div class="right">
             <button
               v-if="chatBusy"

@@ -1,12 +1,10 @@
 <script setup>
-import { reactive, ref, computed, watch } from "vue";
+import { reactive, ref, computed } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
-import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
-  active: { type: Boolean, default: false },
 });
 const emit = defineEmits(["parse", "upload", "open", "resolve-list"]);
 
@@ -16,18 +14,19 @@ const urlFocused = ref(false);
 const dropHover = ref(false);
 const fileInputRef = ref(null);
 const urlInputRef = ref(null);
-const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
-watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
-watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
 
 const playlistMode = ref(false);
 const urlInputRefPl = ref(null);
 
+// Chips now open the platform site in a new tab so the user can grab the
+// real link there, rather than pre-filling the URL input with a bare
+// domain that's never a valid video link and would only confuse the
+// validator.
 const SOURCE_CHIPS = [
-  { label: "B站", url: "https://www.bilibili.com/video/" },
-  { label: "YouTube", url: "https://youtu.be/" },
-  { label: "抖音", url: "https://www.douyin.com/video/" },
-  { label: "小红书", url: "https://www.xiaohongshu.com/explore/" },
+  { label: "B站", url: "https://www.bilibili.com/" },
+  { label: "YouTube", url: "https://www.youtube.com/" },
+  { label: "抖音", url: "https://www.douyin.com/" },
+  { label: "小红书", url: "https://www.xiaohongshu.com/" },
 ];
 
 const recentItems = computed(() => props.items.slice(0, 3));
@@ -78,13 +77,23 @@ function onUrlKeydown(e) {
 }
 
 function onChipClick(chipUrl) {
-  url.value = chipUrl;
-  urlError.value = "";
+  // Open the platform's site in a new tab so the user can paste the actual
+  // video URL themselves; we deliberately do NOT populate the input, since
+  // a bare domain was never a valid input and only triggered the
+  // "链接格式不正确" error.
+  window.open(chipUrl, "_blank", "noopener,noreferrer");
 }
 
 function onDrop(e) {
   dropHover.value = false;
   if (e.dataTransfer.files.length) emit("upload", e.dataTransfer.files[0]);
+}
+
+function onDropKeydown(e) {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    fileInputRef.value?.click();
+  }
 }
 
 function onFileChange() {
@@ -188,19 +197,6 @@ function onResolvePlaylist() {
     </div>
 
     <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
-      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-        <input
-          id="home-ai-toggle"
-          v-model="useLlm"
-          type="checkbox"
-          style="accent-color: var(--accent);"
-        >
-        <span class="vs-mono">AI 总结：{{ useLlm ? '开' : '关' }}</span>
-      </label>
-      <span
-        v-if="!useLlm"
-        id="home-ai-toggle-hint"
-      >关闭后仅转写并保存，摘要由本地算法生成，不调用 AI</span>
       <span style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
         <span style="font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--fg-subtle);">模式</span>
         <button
@@ -227,6 +223,7 @@ function onResolvePlaylist() {
         v-for="chip in SOURCE_CHIPS"
         :key="chip.label"
         class="vs-srcchip"
+        :aria-label="`在新标签页打开 ${chip.label}`"
         @click="onChipClick(chip.url)"
       >
         {{ chip.label }}
@@ -237,10 +234,14 @@ function onResolvePlaylist() {
       id="home-drop-zone"
       class="vs-drop"
       :class="{ hover: dropHover }"
+      role="button"
+      tabindex="0"
+      aria-label="拖拽本地视频或音频文件到此，或按回车选择文件"
       @click="fileInputRef?.click()"
       @dragover.prevent="dropHover = true"
       @dragleave="dropHover = false"
       @drop.prevent="onDrop"
+      @keydown="onDropKeydown"
     >
       <span
         class="material-symbols-outlined mi-md"
@@ -286,6 +287,7 @@ function onResolvePlaylist() {
             <img
               v-if="firstImage(item) && !failedImages.has(item.id)"
               :src="firstImage(item)"
+              loading="lazy"
               referrerpolicy="no-referrer"
               style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
               @error="onImgError(item.id)"
