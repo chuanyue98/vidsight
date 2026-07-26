@@ -730,9 +730,55 @@
   }
 }
 
+/* ── Mobile bottom navigation ─────────────────────────────────────── */
+/* On narrow viewports the sidebar is hidden (see the 720px rule below),
+   so we surface a fixed bottom nav with the four primary destinations.
+   The desktop sidebar is replaced, not duplicated — these buttons route
+   to the same showScreen() handlers the sidebar uses. */
+.vs-mobile-nav {
+  display: none;
+}
+
 @media (max-width: 720px) {
   .vs-side {
     display: none;
+  }
+  /* Reserve space at the bottom of the scroll area so content isn't
+     hidden behind the fixed bottom nav. */
+  #screens {
+    padding-bottom: 64px;
+  }
+  .vs-mobile-nav {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 70;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    background: var(--ink-2);
+    border-top: 1px solid var(--line);
+    padding: 6px 4px calc(env(safe-area-inset-bottom, 0px) + 6px);
+  }
+  .vs-mobile-nav-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg-subtle);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 4px;
+    font-size: 10.5px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .vs-mobile-nav-btn .material-symbols-outlined {
+    font-size: 20px;
+  }
+  .vs-mobile-nav-btn.active {
+    color: var(--accent);
+    background: var(--accent-tint);
   }
   .vs-home {
     padding: 32px 16px;

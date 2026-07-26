@@ -212,3 +212,159 @@ describe("SettingsPanel model discovery", () => {
     expect(wrapper.get("#btn-fetch-models").attributes("disabled")).toBeUndefined();
   });
 });
+
+describe("SettingsPanel 测试连接按钮", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("成功时 notify 模型数量", async () => {
+    // mount-time onFetchModels(true) consumes the first resolved value, so
+    // use mockResolvedValue (not Once) to keep the mock alive for the
+    // subsequent "测试连接" click.
+    listAvailableModels.mockResolvedValue({ models: ["m1", "m2", "m3"] });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    notify.mockClear();
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await flushPromises();
+    expect(notify).toHaveBeenCalledWith("连接成功：检测到 3 个可用模型", "success");
+  });
+
+  it("失败时透出错误消息", async () => {
+    listAvailableModels.mockRejectedValue(new Error("HTTP 401"));
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    notify.mockClear();
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await flushPromises();
+    expect(notify).toHaveBeenCalledWith("连接失败：HTTP 401", "error");
+  });
+
+  it("api_base/api_key 为空时不发请求并提示", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    // 把 mount-time onFetchModels(true) 的调用记录清掉，确保后续断言
+    // 只看 "测试连接" 按钮触发的调用。
+    listAvailableModels.mockClear();
+    await wrapper.get("#api_base").setValue("");
+    await wrapper.get("#api_key").setValue("");
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await flushPromises();
+    expect(listAvailableModels).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith("请先填写 API Base 与 API Key", "error");
+  });
+
+  it("请求中禁用按钮", async () => {
+    let resolveFetch;
+    const pending = new Promise((r) => { resolveFetch = r; });
+    // Use mockReturnValue so both mount-time onFetchModels(true) and the
+    // test-connection click observe the same pending promise; the button's
+    // disabled state is driven by the `testing` ref, which is only flipped
+    // by onTestConnection, not by onFetchModels.
+    listAvailableModels.mockReturnValue(pending);
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await nextTick();
+    expect(wrapper.get("#btn-test-connection").attributes("disabled")).toBeDefined();
+    resolveFetch({ models: [] });
+    await flushPromises();
+    expect(wrapper.get("#btn-test-connection").attributes("disabled")).toBeUndefined();
+  });
+
+  it("测试连接成功后不替换模型下拉，已选模型保留", async () => {
+    listAvailableModels.mockResolvedValue({ models: ["m1", "m2"] });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const before = wrapper.get("#api_base").element.value;
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await flushPromises();
+    // api_base / model 不应被测试连接改动
+    expect(wrapper.get("#api_base").element.value).toBe(before);
+  });
+});
+
+describe("SettingsPanel 字段校验", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("api_base 不以 http:// 或 https:// 开头时报错", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#api_base").setValue("api.deepseek.com/v1");
+    await wrapper.get("#api_base").trigger("blur");
+    // Use the same specific selector as the passing "通过校验" test so we
+    // match the inline error span and not the delete button (which also
+    // uses color: var(--err)).
+    const errs = wrapper.findAll('[style*="color: var(--err); font-size: 11px"]');
+    expect(errs.filter((e) => e.text().includes("http"))).toHaveLength(1);
+  });
+
+  it("api_base 以 http:// 开头通过校验", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#api_base").setValue("http://localhost:8000/v1");
+    await wrapper.get("#api_base").trigger("blur");
+    // 没有错误提示渲染
+    const errs = wrapper.findAll('[style*="color: var(--err); font-size: 11px"]');
+    expect(errs.filter((e) => e.text().includes("http"))).toHaveLength(0);
+  });
+
+  it("temperature 非数字时报错", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#temperature").setValue("abc");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).toContain("Temperature 必须是数字");
+  });
+
+  it("temperature 超出 0–2 范围时报错", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#temperature").setValue("3.5");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).toContain("取值范围为 0–2");
+  });
+
+  it("temperature 为空时不报错（保存时回退到默认）", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#temperature").setValue("");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).not.toContain("Temperature");
+  });
+
+  it("保存时 temperature 越界会拦截并 notify", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#temperature").setValue("5");
+    await wrapper.get("#btn-settings-save").trigger("click");
+    await flushPromises();
+    expect(notify).toHaveBeenCalledWith("请修正标红的字段后再保存", "error");
+    expect(saveProvider).not.toHaveBeenCalled();
+  });
+});
+
+describe("SettingsPanel 知乎 Cookie 标签", () => {
+  it("标签文案明确「仅知乎平台使用」", () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    // 至少有一处提到「知乎」「仅」
+    expect(wrapper.text()).toMatch(/知乎.*Cookie.*仅知乎/);
+  });
+
+  it("placeholder 提示 z_c0 示例", () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    expect(wrapper.get("#zhihu_cookies").attributes("placeholder")).toContain("z_c0");
+  });
+});
+
+describe("SettingsPanel 视觉一致性", () => {
+  it("删除按钮使用 --err token，而非硬编码 danger 颜色", () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    const deleteBtn = wrapper.findAll("button").find((b) => b.text() === "删除");
+    expect(deleteBtn).toBeDefined();
+    expect(deleteBtn.attributes("style")).toContain("var(--err)");
+    expect(deleteBtn.attributes("style")).not.toContain("var(--danger");
+  });
+
+  it("主题 radio 共享同一个 name 形成 radio group", () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    const radios = wrapper.findAll('input[type="radio"]');
+    expect(radios.length).toBeGreaterThanOrEqual(2);
+    const names = new Set(radios.map((r) => r.attributes("name")));
+    expect(names.size).toBe(1);
+    expect([...names][0]).toBeTruthy();
+  });
+});

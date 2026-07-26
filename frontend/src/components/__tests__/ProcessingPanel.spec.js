@@ -140,7 +140,9 @@ describe("ProcessingPanel", () => {
     expect(wrapper.get("#proc-source-label").text()).toBe("用户");
     expect(wrapper.get("#proc-duration-label").text()).toBe("1:30");
     expect(wrapper.get("#proc-steps-done").text()).toBe("2");
-    expect(wrapper.get("#proc-percent").text()).toBe("40%");
+    // step 1 owns the 20–40% slice; without asr_progress the bar sits at
+    // the bottom of that slice (20%) rather than jumping to 40%.
+    expect(wrapper.get("#proc-percent").text()).toBe("20%");
     expect(wrapper.findAll(".vs-step.done")).toHaveLength(1);
     expect(wrapper.findAll(".vs-step.active")).toHaveLength(1);
     expect(wrapper.text()).toContain("→ uploading");
@@ -414,6 +416,61 @@ describe("ProcessingPanel", () => {
     expect(submitAgentAnalysis).toHaveBeenCalledTimes(2);
     expect(submitAgentAnalysis).toHaveBeenNthCalledWith(1, { url: "https://a.example/1" });
     expect(submitAgentAnalysis).toHaveBeenNthCalledWith(2, { url: "https://a.example/2" });
+    vi.useRealTimers();
+  });
+
+  it("asr_progress 在 step 1 切片内（20%–40%）平滑推进进度条，而不是停在 20%", async () => {
+    vi.useFakeTimers();
+    const job = makeLocalJobMock();
+    const wrapper = mountPanel();
+
+    const file = new File(["content"], "test.mp4", { type: "video/mp4" });
+    wrapper.vm.handleFileUpload(file);
+    await flushPromises();
+
+    // 进入 step 1（ASR），尚未报 asr_progress：bar 应处于 20% 切片起点
+    job.setStatus({ step: 1, asr_progress: 0 });
+    await advancePoll();
+    expect(wrapper.get("#proc-percent").text()).toBe("20%");
+
+    // 报 50% ASR 进度：bar 应位于 20 + 0.5*20 = 30% 处
+    job.setStatus({ step: 1, asr_progress: 0.5 });
+    await advancePoll();
+    expect(wrapper.get("#proc-percent").text()).toBe("30%");
+
+    // ASR 完成（asr_progress=1）：bar 推到 40%
+    job.setStatus({ step: 1, asr_progress: 1 });
+    await advancePoll();
+    expect(wrapper.get("#proc-percent").text()).toBe("40%");
+
+    vi.useRealTimers();
+  });
+
+  it("批量解析时显示「批量 N/M」标签并在取消时清空剩余队列", async () => {
+    vi.useFakeTimers();
+    // Keep the first job running so we can examine the UI mid-batch and
+    // then trigger cancel before the loop pulls the next URL.
+    submitAgentAnalysis.mockResolvedValue({ job_id: "job-a" });
+    getAgentJobStatus.mockResolvedValue({ status: "running", message: "", step: null, video: null, elapsed_seconds: 0 });
+    getAnalysisDetail.mockResolvedValue({ video: {}, summary: {} });
+
+    const wrapper = mountPanel();
+    // 3 URLs: the first is being processed, the other two remain in the
+    // queue. batchLabel should read "批量 1/3".
+    wrapper.vm.startBatchParse(["https://a.example/1", "https://a.example/2", "https://a.example/3"]);
+    await flushPromises();
+    expect(wrapper.get("#proc-batch-label").text()).toBe("批量 1/3");
+
+    // User cancels mid-parse: confirmDialog returns true, cancelBatch
+    // empties the queue, tracker.cancel aborts the in-flight poll.
+    confirmDialog.mockResolvedValue(true);
+    await wrapper.get("#btn-proc-cancel").trigger("click");
+    await flushPromises();
+    // Only the first URL was submitted; the remaining two were never
+    // pulled from the queue because cancelBatch emptied it before the
+    // loop could iterate.
+    expect(submitAgentAnalysis).toHaveBeenCalledTimes(1);
+
     vi.useRealTimers();
   });
 });

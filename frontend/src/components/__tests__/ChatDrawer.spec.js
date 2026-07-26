@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
-import { useAppStore } from "../../stores/app.js";
 import ChatDrawer from "../ChatDrawer.vue";
 
 vi.mock("../../lib/api.js", () => ({ askQuestion: vi.fn() }));
@@ -162,16 +161,15 @@ describe("ChatDrawer", () => {
     expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeUndefined();
   });
 
-  it("ChatDrawer imports useAppStore so `store` is defined in component setup and template can access it", async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const wrapper = mount(ChatDrawer, {
-      props: { videoId: "v1", open: true },
-      global: { plugins: [pinia] },
-    });
-    // Without `import { useAppStore }`, `store` is undefined in the
-    // template; any expression like `store.currentVideoId` throws a
-    // TypeError the moment the v-if branch is evaluated.
-    expect(wrapper.vm.store).toBeDefined();
+  it("renders an error bubble using the --err token color when the request rejects", async () => {
+    askQuestion.mockRejectedValue(new Error("问答失败了"));
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    const errorBubble = wrapper.findAll(".bubble .txt").at(-1);
+    expect(errorBubble.html()).toContain("color:var(--err);");
+    expect(errorBubble.text()).toContain("问答失败了");
   });
 });

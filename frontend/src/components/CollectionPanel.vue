@@ -175,11 +175,19 @@ function submit() {
       :key="item.url"
       class="vs-playlist-item"
       :class="{ selected: selected.has(item.url) }"
+      role="button"
+      tabindex="0"
+      :aria-label="`${selected.has(item.url) ? '取消选择' : '选择'}：${item.title}`"
+      :aria-pressed="selected.has(item.url)"
       @click="toggleItem(item.url)"
+      @keydown.enter.prevent="toggleItem(item.url)"
+      @keydown.space.prevent="toggleItem(item.url)"
     >
       <input
         type="checkbox"
         :checked="selected.has(item.url)"
+        tabindex="-1"
+        aria-hidden="true"
         @click.stop="toggleItem(item.url)"
       >
       <span class="vs-playlist-title">{{ item.title }}</span>

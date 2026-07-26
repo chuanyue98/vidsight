@@ -232,16 +232,33 @@ function onMoreMenuEscape(e) {
 onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
 onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
 
-function onReanalyze() {
+async function onReanalyze() {
   if (reanalyzing.value) return;
   moreMenuOpen.value = false;
+  // 重新解析会清空当前 LLM 摘要并按最新配置重新生成，可能耗时数分钟；
+  // 这里先确认，避免误点把已生成的结果覆盖掉。
+  const confirmed = await confirmDialog({
+    title: "重新解析",
+    message: "将重新下载视频/字幕并按当前配置重新生成摘要，过程可能耗时数分钟，且会覆盖当前结果。确定要继续吗？",
+    okText: "重新解析",
+    danger: true,
+  });
+  if (!confirmed) return;
   reanalyzing.value = true;
   emit("reanalyze", props.data.video?.id || props.videoId);
   setTimeout(() => { reanalyzing.value = false; }, 1500);
 }
-function onRetranscribe() {
+async function onRetranscribe() {
   if (retranscribing.value) return;
   moreMenuOpen.value = false;
+  // 重新 ASR 只重跑转写，但仍会消耗本地/云端 ASR 资源、可能覆盖现有字幕。
+  const confirmed = await confirmDialog({
+    title: "重新 ASR 转写",
+    message: "将使用当前 ASR 配置重新转写音频，过程可能耗时数分钟，并覆盖现有的字幕轨。确定要继续吗？",
+    okText: "重新 ASR",
+    danger: true,
+  });
+  if (!confirmed) return;
   retranscribing.value = true;
   emit("retranscribe", props.data.video?.id || props.videoId);
   setTimeout(() => { retranscribing.value = false; }, 1500);
@@ -347,11 +364,15 @@ defineExpose({
       <div
         id="workbench-tabs"
         class="vs-tabs"
+        role="tablist"
+        aria-label="工作区标签页"
       >
         <button
           class="vs-tab"
           :class="{ active: activeTab === 'summary' }"
           data-tab="summary"
+          role="tab"
+          :aria-selected="activeTab === 'summary'"
           @click="switchTab('summary')"
         >
           全文总结
@@ -360,6 +381,8 @@ defineExpose({
           class="vs-tab"
           :class="{ active: activeTab === 'reading' }"
           data-tab="reading"
+          role="tab"
+          :aria-selected="activeTab === 'reading'"
           @click="switchTab('reading')"
         >
           原文细读
@@ -368,6 +391,8 @@ defineExpose({
           class="vs-tab vs-tab-link"
           :class="{ active: activeTab === 'chapter' }"
           data-tab="chapter"
+          role="tab"
+          :aria-selected="activeTab === 'chapter'"
           aria-label="跳转到章节"
           @click="switchTab('chapter')"
         >
@@ -380,6 +405,8 @@ defineExpose({
           class="vs-tab"
           :class="{ active: activeTab === 'subs' }"
           data-tab="subs"
+          role="tab"
+          :aria-selected="activeTab === 'subs'"
           @click="switchTab('subs')"
         >
           字幕
@@ -388,6 +415,8 @@ defineExpose({
           class="vs-tab vs-tab-link"
           :class="{ active: activeTab === 'thinking' }"
           data-tab="thinking"
+          role="tab"
+          :aria-selected="activeTab === 'thinking'"
           aria-label="跳转到思考"
           @click="switchTab('thinking')"
         >
@@ -572,6 +601,7 @@ defineExpose({
             ref="playerRef"
             style="position:absolute; inset:0; width:100%; height:100%; border:0;"
             :src="embedSrc"
+            :title="video?.title ? `视频播放器：${video.title}` : '视频播放器'"
             allowfullscreen
           />
           <div
@@ -627,6 +657,7 @@ defineExpose({
             ref="playerRef"
             style="position:absolute; inset:0; width:100%; height:100%; border:0;"
             src="about:blank"
+            title="视频播放器"
             allowfullscreen
           />
         </div>
@@ -643,6 +674,7 @@ defineExpose({
                 v-if="ownerPic"
                 :src="ownerPic"
                 alt=""
+                loading="lazy"
                 style="width:100%; height:100%; object-fit:cover;"
                 referrerpolicy="no-referrer"
               >
@@ -751,6 +783,7 @@ defineExpose({
               :key="i"
               :src="src"
               class="vs-archive-img"
+              loading="lazy"
             >
           </div>
           <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
@@ -829,7 +862,12 @@ defineExpose({
                   :key="i"
                   class="vs-hl"
                   :style="{ cursor: h.seekSeconds !== null ? 'pointer' : '' }"
+                  :role="h.seekSeconds !== null ? 'button' : undefined"
+                  :tabindex="h.seekSeconds !== null ? 0 : undefined"
+                  :aria-label="h.seekSeconds !== null ? `跳转到亮点：${h.content}` : undefined"
                   @click="h.seekSeconds !== null && seekTo(h.seekSeconds)"
+                  @keydown.enter="h.seekSeconds !== null && seekTo(h.seekSeconds)"
+                  @keydown.space.prevent="h.seekSeconds !== null && seekTo(h.seekSeconds)"
                 >
                   <span class="idx">{{ h.idx }}</span>
                   <div class="body">

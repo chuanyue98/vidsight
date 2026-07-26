@@ -1,24 +1,33 @@
 <script setup>
-import { reactive, ref, onMounted, onUnmounted } from "vue";
+import { reactive, ref, watch, onMounted, onUnmounted } from "vue";
 import { router } from "./router.js";
-import { getAnalysisDetail } from "./lib/api.js";
+import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
-import CollectionPanel from "./components/CollectionPanel.vue";
-import LibraryPanel from "./components/LibraryPanel.vue";
-import ProcessingPanel from "./components/ProcessingPanel.vue";
-import WorkbenchPanel from "./components/WorkbenchPanel.vue";
-import ChatDrawer from "./components/ChatDrawer.vue";
-import RewriteModal from "./components/RewriteModal.vue";
-import SettingsPanel from "./components/SettingsPanel.vue";
+// Non-critical screens are loaded on demand so the initial JS bundle only
+// has to parse HomeScreen + App shell. Each defineAsyncComponent returns a
+// lazy wrapper that fetches the chunk on first show.
+import { defineAsyncComponent } from "vue";
+const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
+const LibraryPanel = defineAsyncComponent(() => import("./components/LibraryPanel.vue"));
+const ProcessingPanel = defineAsyncComponent(() => import("./components/ProcessingPanel.vue"));
+const WorkbenchPanel = defineAsyncComponent(() => import("./components/WorkbenchPanel.vue"));
+const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vue"));
+const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
+const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog } from "./lib/debug.js";
-import { notify } from "./lib/ui.js";
+import { notify, confirmDialog } from "./lib/ui.js";
 import { reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 
 const store = useAppStore();
 
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
+
+// AI 总结开关从 HomeScreen 上移到侧边栏，让任意屏幕都能切换并持久化到
+// localStorage(use_llm)，避免用户必须回到首页才能切开关。
+const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
+watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 
 const failedImages = reactive(new Set());
 function onImgError(id) {
@@ -64,6 +73,23 @@ function onProcessingExit() {
 
 function showScreen(name) {
   if (store.activeScreen === name) return;
+  // Leaving the settings screen with unsaved edits is destructive (the
+  // user would silently lose everything they just typed), so intercept
+  // the switch and confirm first. Stays on settings if they cancel.
+  if (store.activeScreen === "settings" && store.settingsDirty) {
+    confirmDialog({
+      title: "未保存的设置",
+      message: "有未保存的修改，离开将丢失。确定要离开吗？",
+      okText: "离开",
+      danger: true,
+    }).then((ok) => {
+      if (ok) {
+        store.settingsDirty = false;
+        showScreen(name);
+      }
+    });
+    return;
+  }
   store.activeScreen = name;
   debugLog("[View] Switching to:", name);
   const currentRoute = router.currentRoute.value;
@@ -227,7 +253,12 @@ defineExpose({
         <div
           id="btn-brand-home"
           class="vs-mark"
+          role="button"
+          tabindex="0"
+          aria-label="返回首页"
           @click="showScreen('home')"
+          @keydown.enter="showScreen('home')"
+          @keydown.space.prevent="showScreen('home')"
         >
           <img
             :src="appIconUrl"
@@ -238,7 +269,12 @@ defineExpose({
         <div
           id="btn-wordmark-home"
           class="vs-wordmark"
+          role="button"
+          tabindex="0"
+          aria-label="返回首页"
           @click="showScreen('home')"
+          @keydown.enter="showScreen('home')"
+          @keydown.space.prevent="showScreen('home')"
         >
           vidsight<span class="dot">.</span><span class="frag">lib</span>
         </div>
@@ -273,11 +309,13 @@ defineExpose({
             :tabindex="0"
             @click="viewDetail(item.id)"
             @keydown.enter="viewDetail(item.id)"
+            @keydown.space.prevent="viewDetail(item.id)"
           >
             <div class="thumb">
               <img
                 v-if="firstImage(item) && !failedImages.has(item.id)"
                 :src="firstImage(item)"
+                loading="lazy"
                 referrerpolicy="no-referrer"
                 style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
                 @error="onImgError(item.id)"
@@ -306,6 +344,21 @@ defineExpose({
       </div>
 
       <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
+        <label
+          class="vs-side-ai-toggle"
+          title="启用 LLM 智能总结"
+          style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11px; color:var(--fg-subtle);"
+        >
+          <input
+            id="sidebar-ai-toggle"
+            v-model="useLlm"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span class="material-symbols-outlined mi-sm">bolt</span>
+          <span class="vs-mono">AI {{ useLlm ? '开' : '关' }}</span>
+        </label>
+        <div style="flex: 1;" />
         <button
           id="btn-sidebar-lib"
           class="vs-btn ghost icon vs-side-tool"
@@ -350,7 +403,6 @@ defineExpose({
         <HomeScreen
           :items="store.libraryItems"
           :total="store.libraryTotal"
-          :active="store.activeScreen === 'home'"
           @parse="processingPanelRef?.startParse($event)"
           @upload="processingPanelRef?.handleFileUpload($event)"
           @resolve-list="onResolveList"
@@ -491,5 +543,54 @@ defineExpose({
         </div>
       </div>
     </div>
+
+    <!-- Mobile-only bottom nav. Hidden by .vs-mobile-nav CSS at >720px;
+         reuses the same showScreen() handlers as the desktop sidebar. -->
+    <nav
+      class="vs-mobile-nav"
+      aria-label="主导航"
+    >
+      <button
+        type="button"
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'home' }"
+        aria-label="新建解析"
+        @click="showScreen('home')"
+      >
+        <span class="material-symbols-outlined">add</span>
+        新建
+      </button>
+      <button
+        type="button"
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'library' }"
+        aria-label="内容库"
+        @click="showScreen('library')"
+      >
+        <span class="material-symbols-outlined">video_library</span>
+        内容库
+      </button>
+      <button
+        type="button"
+        class="vs-mobile-nav-btn"
+        :class="{ on: useLlm }"
+        :aria-pressed="useLlm"
+        aria-label="切换 AI 总结"
+        @click="useLlm = !useLlm"
+      >
+        <span class="material-symbols-outlined">bolt</span>
+        AI
+      </button>
+      <button
+        type="button"
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'settings' }"
+        aria-label="设置"
+        @click="showScreen('settings')"
+      >
+        <span class="material-symbols-outlined">settings</span>
+        设置
+      </button>
+    </nav>
   </div>
 </template>
