@@ -407,6 +407,7 @@ defineExpose({
           @upload="processingPanelRef?.handleFileUpload($event)"
           @resolve-list="onResolveList"
           @open="viewDetail"
+          @open-settings="showScreen('settings')"
         />
       </section>
 

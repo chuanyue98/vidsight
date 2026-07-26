@@ -1,21 +1,31 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, onMounted, onBeforeUnmount } from "vue";
 import { commitRewriteSummary, rewriteSummary } from "../lib/api.js";
 import { notify } from "../lib/ui.js";
 
 const props = defineProps({
   videoId: { type: [String, Number], default: null },
   open: { type: Boolean, default: false },
+  // 上一次保存的 overview，用于改写预览的"原文/改写后"对比，
+  // 以及在用户点"撤销"时回滚到这个版本。
+  originalOverview: { type: String, default: "" },
 });
 const emit = defineEmits(["close", "success"]);
 
 const style = ref("professional");
 const customPrompt = ref("");
 const submitting = ref(false);
+const undoing = ref(false);
 const previewContent = ref(null);
 const previewSummary = ref(null);
 const showPreview = ref(false);
+// 改写已提交后进入"已保存 · 可撤销"状态，原 summary 在此时被冻结下来，
+// 供撤销使用。这之前用户随时可以用"取消"按钮放弃，无需走撤销。
+const savedWithUndo = ref(false);
+const frozenOriginalSummary = ref(null);
 const overlayRef = ref(null);
+
+const previewOriginalText = computed(() => props.originalOverview || "（无原总结）");
 
 onMounted(() => {
   overlayRef.value?.focus();
@@ -26,18 +36,26 @@ onBeforeUnmount(() => {
 });
 
 function onEscape(e) {
-  if (e.key === "Escape" && !submitting.value) emit("close");
+  if (e.key === "Escape" && !submitting.value && !undoing.value) emit("close");
 }
 
 async function onApprove() {
   if (!props.videoId || !previewSummary.value) return;
   submitting.value = true;
   try {
+    // 在 commit 之前把当前 originalOverview 冻结成 summary 对象，
+    // 这样撤销时可以直接 commitRewriteSummary(videoId, frozenOriginalSummary)
+    // 回滚到这个版本。originalOverview 是 prop，会在父组件 reload 数据后
+    // 变化，所以必须本地冻结。
+    if (props.originalOverview && !frozenOriginalSummary.value) {
+      frozenOriginalSummary.value = { overview: props.originalOverview };
+    }
     await commitRewriteSummary(props.videoId, previewSummary.value);
     showPreview.value = false;
     previewSummary.value = null;
+    previewContent.value = null;
+    savedWithUndo.value = true;
     notify("改写成功", "success");
-    emit("success");
   } catch (err) {
     notify(`保存改写失败: ${err.message}`, "error");
   } finally {
@@ -71,6 +89,39 @@ async function onSubmit() {
     submitting.value = false;
   }
 }
+
+async function onUndo() {
+  if (!props.videoId) {
+    emit("success");
+    return;
+  }
+  // 没有冻结过的原 summary 就直接关闭，避免对空数据调用 commit。
+  if (!frozenOriginalSummary.value) {
+    emit("success");
+    return;
+  }
+  undoing.value = true;
+  try {
+    await commitRewriteSummary(props.videoId, frozenOriginalSummary.value);
+    notify("已恢复原总结", "success");
+    emit("success");
+  } catch (err) {
+    notify(`撤销失败: ${err.message}`, "error");
+  } finally {
+    undoing.value = false;
+  }
+}
+
+function onDone() {
+  emit("success");
+}
+
+function onCloseFromSaved() {
+  // 关闭时清掉冻结状态，下次打开时重新捕获。
+  frozenOriginalSummary.value = null;
+  savedWithUndo.value = false;
+  emit("close");
+}
 </script>
 
 <template>
@@ -87,7 +138,7 @@ async function onSubmit() {
   >
     <div
       class="vs-card"
-      style="width: 100%; max-width: 400px; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--sh-4);"
+      style="width: 100%; max-width: 480px; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--sh-4);"
     >
       <div style="display: flex; align-items: center; gap: 10px;">
         <span
@@ -104,12 +155,63 @@ async function onSubmit() {
           id="btn-rewrite-close"
           class="vs-btn ghost icon"
           style="margin-left: auto;"
-          @click="emit('close')"
+          @click="onCloseFromSaved"
         >
           <span class="material-symbols-outlined mi-sm">close</span>
         </button>
       </div>
-      <div style="display: flex; flex-direction: column; gap: 12px;">
+
+      <!-- 已保存状态：展示撤销入口，不再渲染改写表单 -->
+      <div
+        v-if="savedWithUndo"
+        id="rewrite-saved-state"
+        style="display: flex; flex-direction: column; gap: 14px;"
+      >
+        <div style="display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--accent-line); border-radius: var(--r-3); background: var(--accent-tint);">
+          <span
+            class="material-symbols-outlined"
+            style="color: var(--ok); flex-shrink: 0;"
+          >check_circle</span>
+          <div style="flex: 1; min-width: 0;">
+            <div style="font-size: 13px; font-weight: 600; color: var(--fg);">
+              已保存
+            </div>
+            <div style="font-size: 11.5px; color: var(--fg-muted); margin-top: 2px;">
+              改写已应用。如需恢复原总结，可点击撤销。
+            </div>
+          </div>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button
+            id="btn-rewrite-undo"
+            class="vs-btn"
+            style="flex: 1; justify-content: center;"
+            :disabled="undoing"
+            @click="onUndo"
+          >
+            <span
+              v-if="undoing"
+              class="vs-spin"
+              style="border-top-color: currentColor; margin-right: 6px;"
+            />
+            撤销
+          </button>
+          <button
+            id="btn-rewrite-done"
+            class="vs-btn primary"
+            style="flex: 1; justify-content: center;"
+            @click="onDone"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+
+      <!-- 默认改写表单 -->
+      <div
+        v-else
+        style="display: flex; flex-direction: column; gap: 12px;"
+      >
         <div>
           <label
             class="vs-eyebrow"
@@ -167,16 +269,38 @@ async function onSubmit() {
           </button>
         </div>
       </div>
+
+      <!-- diff 预览：原文 vs 改写后 -->
       <div
         v-if="showPreview"
+        id="rewrite-preview"
         style="border-top: 1px solid var(--line); padding-top: 12px; margin-top: 6px;"
       >
-        <label
-          class="vs-eyebrow"
-          style="display: block; margin-bottom: 6px;"
-        >预览</label>
-        <div style="background: var(--ink-1); border-radius: 8px; padding: 12px; font-size: 13px; line-height: 1.6; max-height: 240px; overflow-y: auto; white-space: pre-wrap; margin-bottom: 12px;">
-          {{ previewContent }}
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+          <div>
+            <div
+              class="vs-eyebrow"
+              style="margin-bottom: 6px;"
+            >原文</div>
+            <div
+              id="rewrite-preview-original"
+              style="background: var(--ink-1); border: 1px solid var(--line); border-radius: var(--r-3); padding: 10px; font-size: 12px; line-height: 1.55; max-height: 220px; overflow-y: auto; white-space: pre-wrap; color: var(--fg-muted);"
+            >
+              {{ previewOriginalText }}
+            </div>
+          </div>
+          <div>
+            <div
+              class="vs-eyebrow"
+              style="margin-bottom: 6px; color: var(--accent);"
+            >改写后</div>
+            <div
+              id="rewrite-preview-new"
+              style="background: var(--accent-tint); border: 1px solid var(--accent-line); border-radius: var(--r-3); padding: 10px; font-size: 12.5px; line-height: 1.6; max-height: 220px; overflow-y: auto; white-space: pre-wrap; color: var(--fg);"
+            >
+              {{ previewContent }}
+            </div>
+          </div>
         </div>
         <div style="display: flex; gap: 8px;">
           <button

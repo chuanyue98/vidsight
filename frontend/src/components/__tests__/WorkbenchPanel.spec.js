@@ -296,4 +296,35 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.find("#local-video").exists()).toBe(false);
     expect(wrapper.text()).toContain("本地归档");
   });
+
+  // ── P1-17: 关键词标签可筛选 ───────────────────────────────────────
+  it("clicking a keyword tag switches to the reading tab and fills the transcript search input with that keyword", async () => {
+    const data = makeData({
+      transcript: { lines: [{ start: 0, text: "包含 标签一 的字幕" }], line_count: 1 },
+    });
+    const wrapper = mountPanel({ videoId: "v1", data });
+
+    // Sanity: tags are rendered as buttons (role=button) so they're
+    // discoverable as interactive controls.
+    const tags = wrapper.findAll("#wb-tags-list .vs-tag-inline");
+    expect(tags.length).toBe(2);
+    expect(tags[0].attributes("role")).toBe("button");
+
+    await tags[0].trigger("click");
+    await flushPromises();
+
+    // Tab should switch to "reading" so the user actually sees the filtered
+    // transcript.
+    expect(wrapper.find('[data-tab="reading"]').classes()).toContain("active");
+    // The ReadingPanel's search input is bound to the keyword we clicked.
+    const searchInput = wrapper.find(".vs-reading-search-input");
+    expect(searchInput.exists()).toBe(true);
+    expect(searchInput.element.value).toBe("标签一");
+  });
+
+  it("keyword tags are inert when keywords is empty (no clickable empty state)", () => {
+    const data = makeData({ summary: { ...SUMMARY_BASE, keywords: [] } });
+    const wrapper = mountPanel({ videoId: "v1", data });
+    expect(wrapper.findAll("#wb-tags-list .vs-tag-inline")).toHaveLength(0);
+  });
 });

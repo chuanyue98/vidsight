@@ -61,12 +61,25 @@ const tracker = createRunTracker();
 const isMounted = ref(true);
 let startTime = 0;
 let intervalHandle = null;
+// Done-state auto-redirect timer. When the pipeline reaches "done" we want
+// to give the user ~1.2s to register the green "解析完成" state before
+// yanking them to the workbench — otherwise the progress bar hitting 100%
+// and the immediate screen switch feels like a flash. The user can still
+// click 查看结果 themselves to skip the delay.
+let doneRedirectTimer = null;
+function clearDoneRedirect() {
+  if (doneRedirectTimer) {
+    clearTimeout(doneRedirectTimer);
+    doneRedirectTimer = null;
+  }
+}
 // Clear the elapsed-time ticker and cancel any in-flight task tracker if the
 // component is torn down mid-run (e.g. user navigates away while the hidden
 // stream is still going) so polling loops don't continue against a detached UI.
 onUnmounted(() => {
   isMounted.value = false;
   if (intervalHandle) clearInterval(intervalHandle);
+  clearDoneRedirect();
   tracker.cancel();
 });
 let lastAction = null;
@@ -153,17 +166,24 @@ function finish(newPhase, message) {
   if (!isMounted.value) return;
   clearInterval(intervalHandle);
   tracker.cancel();
+  clearDoneRedirect();
   phase.value = newPhase;
   footerMsg.value = message;
   statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
   statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
   logOpen.value = newPhase === "error" || newPhase === "cancelled";
   if (newPhase === "done") {
-    nextTick(() => {
+    // Hold the success state on screen briefly so the user can register
+    // "解析完成" + 100% progress before the redirect. The user can click
+    // 查看结果 themselves to skip the delay (onActionBtnClick clears the
+    // timer so we don't double-emit complete).
+    doneRedirectTimer = setTimeout(() => {
+      doneRedirectTimer = null;
+      if (!isMounted.value) return;
       if (store.activeScreen === "processing") {
         onActionBtnClick();
       }
-    });
+    }, 1200);
   }
 }
 
@@ -573,6 +593,9 @@ async function onCancelClick() {
 }
 
 function onActionBtnClick() {
+  // Manual click on the action button: cancel the pending auto-redirect
+  // so we don't emit complete a second time when the timer would have fired.
+  clearDoneRedirect();
   if (phase.value === "done") {
     emit("complete", finalData, finalDuration);
   } else if (["cancelled", "error"].includes(phase.value)) {

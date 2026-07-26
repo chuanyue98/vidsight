@@ -170,7 +170,25 @@ async function requestProofread() {
   }
 }
 
-defineExpose({ updatePlaybackTime, requestProofread, isProofreading, proofreadingVideoId });
+// External entry point used by WorkbenchPanel when the user clicks a keyword
+// tag. We bypass the input debounce so the match counter and highlights feel
+// instant, and we wait for the next tick before scrolling so the tab swap has
+// finished laying out the searchable blocks.
+function setSearchQuery(query) {
+  const q = (query || "").trim();
+  searchQuery.value = q;
+  debouncedQuery.value = q.toLowerCase();
+  if (q) {
+    nextTick(() => {
+      // Reset to the first match so the prev/next nav shows a sensible count
+      // immediately after the click.
+      currentMatchPos.value = matchPositions.value.length ? 0 : -1;
+      scrollToCurrentMatch();
+    });
+  }
+}
+
+defineExpose({ updatePlaybackTime, requestProofread, isProofreading, proofreadingVideoId, setSearchQuery });
 
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
