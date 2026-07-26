@@ -171,6 +171,9 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (!response.ok) {
+      if (response.status === 401 && typeof url === "string" && url.startsWith("/api/agent/")) {
+        throw new Error("需要重新认证：API Key 无效或已过期");
+      }
       throw new Error(await errorMessage(response, fallback));
     }
     return response;

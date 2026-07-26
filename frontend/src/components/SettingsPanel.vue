@@ -38,9 +38,28 @@ const suppressDirty = ref(false);
 
 function validateField(field) {
   const v = String(form[field] || "").trim();
-  if (field === "api_base" && !v) { errors.api_base = "请填写 API Base 地址"; return false; }
+  if (field === "api_base") {
+    if (!v) { errors.api_base = "请填写 API Base 地址"; return false; }
+    try {
+      const u = new URL(v);
+      if (!["http:", "https:"].includes(u.protocol)) { errors.api_base = "仅支持 http/https 协议"; return false; }
+    } catch {
+      errors.api_base = "URL 格式不正确"; return false;
+    }
+    errors.api_base = "";
+    return true;
+  }
   if (field === "api_key" && !v) { errors.api_key = "请填写 API Key"; return false; }
   if (field === "model" && !v) { errors.model = "请选择或填写模型名称"; return false; }
+  if (field === "temperature") {
+    if (v && !Number.isFinite(parseFloat(v))) { errors.temperature = "温度必须为数字"; return false; }
+    if (v) {
+      const t = parseFloat(v);
+      if (t < 0 || t > 2) { errors.temperature = "温度范围 0 ~ 2"; return false; }
+    }
+    errors.temperature = "";
+    return true;
+  }
   errors[field] = "";
   return true;
 }
@@ -49,6 +68,7 @@ function validateAll() {
   if (!validateField("api_base")) ok = false;
   if (!validateField("api_key")) ok = false;
   if (!validateField("model")) ok = false;
+  if (!validateField("temperature")) ok = false;
   return ok;
 }
 const activeSection = ref(SECTIONS[0].id);
@@ -141,6 +161,23 @@ async function onFetchModels(silent = false) {
     if (!silent) notify(err.message, "error");
   } finally {
     fetchingModels.value = false;
+  }
+}
+
+const testingConnection = ref(false);
+async function onTestConnection() {
+  if (!validateField("api_base") || !validateField("api_key")) {
+    notify("请先填写 API Base 和 API Key", "warning");
+    return;
+  }
+  testingConnection.value = true;
+  try {
+    const res = await listAvailableModels(form.api_base, form.api_key);
+    notify(`连接成功，发现 ${res.models.length} 个可用模型`, "success");
+  } catch (err) {
+    notify(`连接失败: ${err.message}`, "error");
+  } finally {
+    testingConnection.value = false;
   }
 }
 
@@ -449,21 +486,36 @@ onBeforeUnmount(() => observer?.disconnect());
             >✓ 已配置</span>
           </div>
         </div>
-        <button
-          id="btn-fetch-models"
-          type="button"
-          class="vs-btn sm"
-          :disabled="fetchingModels"
-          style="align-self: flex-start;"
-          @click="onFetchModels(false)"
-        >
-          <span
-            v-if="fetchingModels"
-            class="vs-spin"
-            style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
-          />
-          {{ fetchingModels ? '获取中...' : '获取模型列表' }}
-        </button>
+        <div style="display: flex; gap: 8px; align-self: flex-start;">
+          <button
+            id="btn-fetch-models"
+            type="button"
+            class="vs-btn sm"
+            :disabled="fetchingModels"
+            @click="onFetchModels(false)"
+          >
+            <span
+              v-if="fetchingModels"
+              class="vs-spin"
+              style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+            />
+            {{ fetchingModels ? '获取中...' : '获取模型列表' }}
+          </button>
+          <button
+            id="btn-test-connection"
+            type="button"
+            class="vs-btn sm ghost"
+            :disabled="testingConnection"
+            @click="onTestConnection"
+          >
+            <span
+              v-if="testingConnection"
+              class="vs-spin"
+              style="border-top-color: currentColor; width: 12px; height: 12px; margin-right: 4px;"
+            />
+            {{ testingConnection ? '测试中...' : '测试连接' }}
+          </button>
+        </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label
@@ -529,7 +581,13 @@ onBeforeUnmount(() => observer?.disconnect());
               class="vs-url"
               style="width: 100%; padding: 8px 12px;"
               placeholder="0.2"
+              @blur="validateField('temperature')"
+              @input="errors.temperature = ''"
             >
+            <span
+              v-if="errors.temperature"
+              style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
+            >{{ errors.temperature }}</span>
           </div>
         </div>
       </div>

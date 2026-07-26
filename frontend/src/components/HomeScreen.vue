@@ -1,7 +1,6 @@
 <script setup>
-import { reactive, ref, computed, watch } from "vue";
+import { reactive, ref, computed } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
-import { getConfigBool, DEFAULT_CONFIG } from "../lib/api.js";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
@@ -16,9 +15,6 @@ const urlFocused = ref(false);
 const dropHover = ref(false);
 const fileInputRef = ref(null);
 const urlInputRef = ref(null);
-const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
-watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
-watch(() => props.active, (v) => { if (v) useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm); });
 
 const playlistMode = ref(false);
 const urlInputRefPl = ref(null);
@@ -78,8 +74,10 @@ function onUrlKeydown(e) {
 }
 
 function onChipClick(chipUrl) {
-  url.value = chipUrl;
-  urlError.value = "";
+  // Open the platform homepage in a new tab so the user can browse for a
+  // specific video URL to paste; noopener/noreferrer prevents the new tab
+  // from accessing our window (reverse tabnabbing).
+  window.open(chipUrl, "_blank", "noopener,noreferrer");
 }
 
 function onDrop(e) {
@@ -188,19 +186,6 @@ function onResolvePlaylist() {
     </div>
 
     <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
-      <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-        <input
-          id="home-ai-toggle"
-          v-model="useLlm"
-          type="checkbox"
-          style="accent-color: var(--accent);"
-        >
-        <span class="vs-mono">AI 总结：{{ useLlm ? '开' : '关' }}</span>
-      </label>
-      <span
-        v-if="!useLlm"
-        id="home-ai-toggle-hint"
-      >关闭后仅转写并保存，摘要由本地算法生成，不调用 AI</span>
       <span style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
         <span style="font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--fg-subtle);">模式</span>
         <button
@@ -288,6 +273,7 @@ function onResolvePlaylist() {
               :src="firstImage(item)"
               referrerpolicy="no-referrer"
               style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
+              loading="lazy"
               @error="onImgError(item.id)"
             >
             <div

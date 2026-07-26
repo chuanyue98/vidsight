@@ -87,6 +87,7 @@ describe("App.vue", () => {
 
   it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
     const store = useAppStore();
     store.refreshLibrary();
@@ -94,18 +95,21 @@ describe("App.vue", () => {
     expect(listAnalyses).toHaveBeenCalled();
   });
 
-  it("mounts ProcessingPanel inside #screen-processing", () => {
+  it("mounts ProcessingPanel inside #screen-processing", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     expect(wrapper.find("#screen-processing").findComponent(ProcessingPanel).exists()).toBe(true);
   });
 
-  it("mounts WorkbenchPanel inside #screen-workbench", () => {
+  it("mounts WorkbenchPanel inside #screen-workbench", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     expect(wrapper.find("#screen-workbench").findComponent(WorkbenchPanel).exists()).toBe(true);
   });
 
   it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     wrapper.vm.startParse("https://example.com/video");
     await flushPromises();
     expect(createAnalyzePayload).toHaveBeenCalledWith("https://example.com/video");
@@ -185,6 +189,7 @@ describe("App.vue", () => {
 
   it("ProcessingPanel start event switches to the processing screen", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("start");
     await wrapper.vm.$nextTick();
     expect(wrapper.find("#screen-processing").isVisible()).toBe(true);
@@ -193,6 +198,7 @@ describe("App.vue", () => {
   it("ProcessingPanel complete event stores the data and switches to the workbench screen", async () => {
     const wrapper = mountApp();
     const store = useAppStore();
+    await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("complete", { video: { id: "vid-2", title: "解析完成的标题" }, summary: {} }, "4.5");
     await flushPromises();
     expect(store.currentVideoId).toBe("vid-2");
@@ -202,6 +208,7 @@ describe("App.vue", () => {
 
   it("ProcessingPanel exit event switches back to the home screen", async () => {
     const wrapper = mountApp();
+    await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("start");
     wrapper.findComponent(ProcessingPanel).vm.$emit("exit");
     await wrapper.vm.$nextTick();

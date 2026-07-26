@@ -43,6 +43,21 @@ const hasLastAction = ref(false);
 
 const tracker = createRunTracker();
 const isMounted = ref(true);
+
+// Combine the coarse step counter (0..4) with the fine-grained ASR
+// progress (0..1) so the bar keeps moving during long transcription
+// steps instead of sitting at a flat 40% for minutes on end.
+function computePercent(step, asrProgressValue) {
+  const base = Math.min((step + 1) * 20, 95);
+  if (typeof asrProgressValue !== "number" || asrProgressValue <= 0) return base;
+  const start = step * 20;
+  const end = Math.min((step + 2) * 20, 95);
+  return Math.min(start + (end - start) * Math.max(0, Math.min(1, asrProgressValue)), 95);
+}
+
+// Track batch progress so the UI can show "X/N" while a queue drains.
+const batchTotal = ref(0);
+const batchIndex = ref(0);
 let startTime = 0;
 let intervalHandle = null;
 // Clear the elapsed-time ticker and cancel any in-flight task tracker if the
@@ -224,9 +239,7 @@ async function runJobPipeline(url, resumeJobId = null) {
         lastSeenStep = status.step;
         activeStepIdx.value = status.step;
         doneStepCount.value = status.step;
-        progressWidth.value = `${(status.step + 1) * 20}%`;
         stepsDoneText.value = String(Math.min(status.step + 1, STEPS.length));
-        percentText.value = `${Math.min((status.step + 1) * 20, 95)}%`;
         footerMsg.value = STEPS[status.step]?.detail || "正在处理解析结果。";
         statusTitle.value = STEPS[status.step]?.label || "解析中";
         statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
@@ -236,6 +249,13 @@ async function runJobPipeline(url, resumeJobId = null) {
         asrActive.value = true;
       } else if (typeof status.step === "number" && status.step !== 1) {
         asrActive.value = false;
+      }
+      // Recompute the progress percentage on every poll so ASR progress
+      // advances the bar within the current step instead of stalling.
+      if (typeof status.step === "number") {
+        const pct = computePercent(status.step, asrProgress.value);
+        progressWidth.value = pct + "%";
+        percentText.value = pct + "%";
       }
       if (status.message && status.message !== lastSeenMessage) {
         lastSeenMessage = status.message;
@@ -304,10 +324,13 @@ const batchRunning = ref(false);
 async function runBatchParse() {
   batchRunning.value = true;
   const total = parseQueue.value.length;
+  batchTotal.value = total;
+  batchIndex.value = 0;
   let succeeded = 0;
   let failed = 0;
   let cancelled = false;
   while (parseQueue.value.length > 0) {
+    batchIndex.value = total - parseQueue.value.length + 1;
     const url = parseQueue.value.shift();
     currentQueueItem.value = url;
     const cont = await runJobPipeline(url);
@@ -317,6 +340,8 @@ async function runBatchParse() {
   }
   currentQueueItem.value = null;
   batchRunning.value = false;
+  batchTotal.value = 0;
+  batchIndex.value = 0;
   if (total > 1) {
     if (cancelled) {
       notify(`已取消批量解析：成功 ${succeeded} 项，剩余 ${total - succeeded - failed} 项未处理。`, "warning");
@@ -415,9 +440,7 @@ async function handleFileUpload(file) {
         lastSeenStep = status.step;
         activeStepIdx.value = status.step;
         doneStepCount.value = status.step;
-        progressWidth.value = `${(status.step + 1) * 20}%`;
         stepsDoneText.value = String(Math.min(status.step + 1, STEPS.length));
-        percentText.value = `${Math.min((status.step + 1) * 20, 95)}%`;
         footerMsg.value = STEPS[status.step]?.detail || "正在处理上传文件。";
         statusTitle.value = STEPS[status.step]?.label || "解析中";
         statusTag.value = `STEP ${Math.min(status.step + 1, STEPS.length)}/${STEPS.length}`;
@@ -427,6 +450,11 @@ async function handleFileUpload(file) {
         asrActive.value = true;
       } else if (typeof status.step === "number" && status.step !== 1) {
         asrActive.value = false;
+      }
+      if (typeof status.step === "number") {
+        const pct = computePercent(status.step, asrProgress.value);
+        progressWidth.value = pct + "%";
+        percentText.value = pct + "%";
       }
       if (status.message && status.message !== lastSeenMessage) {
         lastSeenMessage = status.message;

@@ -964,3 +964,49 @@
     overflow-y: visible;
   }
 }
+
+/* ===== 移动端底部导航条 (<=720px) ===== */
+.vs-mobile-nav {
+  display: none;
+}
+.vs-mobile-nav-btn {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 4px;
+  background: transparent;
+  border: none;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: color 0.15s var(--ease-out);
+}
+.vs-mobile-nav-btn .material-symbols-outlined {
+  font-size: 20px;
+}
+.vs-mobile-nav-btn.active {
+  color: var(--accent);
+}
+@media (max-width: 720px) {
+  .vs-mobile-nav {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    height: 56px;
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+    padding: 0 4px;
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+  body {
+    padding-bottom: 56px;
+  }
+}

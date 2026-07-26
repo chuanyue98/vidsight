@@ -1,24 +1,36 @@
 <script setup>
-import { reactive, ref, onMounted, onUnmounted } from "vue";
+import { reactive, ref, watch, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import { router } from "./router.js";
-import { getAnalysisDetail } from "./lib/api.js";
+import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
-import CollectionPanel from "./components/CollectionPanel.vue";
-import LibraryPanel from "./components/LibraryPanel.vue";
-import ProcessingPanel from "./components/ProcessingPanel.vue";
-import WorkbenchPanel from "./components/WorkbenchPanel.vue";
-import ChatDrawer from "./components/ChatDrawer.vue";
-import RewriteModal from "./components/RewriteModal.vue";
-import SettingsPanel from "./components/SettingsPanel.vue";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog } from "./lib/debug.js";
 import { notify } from "./lib/ui.js";
-import { reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
+
+// Non-first-screen panels are loaded on demand to keep the initial bundle
+// small and the first paint fast. HomeScreen stays eager because it is the
+// landing surface every visitor sees first.
+const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
+const LibraryPanel = defineAsyncComponent(() => import("./components/LibraryPanel.vue"));
+const ProcessingPanel = defineAsyncComponent(() => import("./components/ProcessingPanel.vue"));
+const WorkbenchPanel = defineAsyncComponent(() => import("./components/WorkbenchPanel.vue"));
+const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vue"));
+const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
+const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
 
 const store = useAppStore();
 
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
+
+// AI summary toggle lives in the sidebar so it is always reachable, instead
+// of being buried on the home screen. Persisted via the same key HomeScreen
+// used so existing users keep their preference.
+const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
+function persistUseLlm(v) {
+  localStorage.setItem("use_llm", String(v));
+}
+watch(useLlm, persistUseLlm);
 
 const failedImages = reactive(new Set());
 function onImgError(id) {
@@ -280,6 +292,7 @@ defineExpose({
                 :src="firstImage(item)"
                 referrerpolicy="no-referrer"
                 style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
+                loading="lazy"
                 @error="onImgError(item.id)"
               >
               <div
@@ -305,6 +318,18 @@ defineExpose({
         </div>
       </div>
 
+      <div style="padding: 8px 14px; border-top: 1px solid var(--line); flex-shrink: 0;">
+        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+          <input
+            id="sidebar-ai-toggle"
+            v-model="useLlm"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span class="material-symbols-outlined mi-sm">auto_awesome</span>
+          <span class="vs-mono">AI 总结：{{ useLlm ? "开" : "关" }}</span>
+        </label>
+      </div>
       <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
         <button
           id="btn-sidebar-lib"
@@ -433,6 +458,46 @@ defineExpose({
         <SettingsPanel :active="store.activeScreen === 'settings'" />
       </section>
     </div>
+
+    <nav
+      v-show="!store.chatOpen"
+      id="mobile-bottom-nav"
+      class="vs-mobile-nav"
+      aria-label="主导航"
+    >
+      <button
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'home' }"
+        @click="showScreen('home')"
+      >
+        <span class="material-symbols-outlined">add</span>
+        <span>新建</span>
+      </button>
+      <button
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'library' }"
+        @click="showScreen('library')"
+      >
+        <span class="material-symbols-outlined">video_library</span>
+        <span>库</span>
+      </button>
+      <button
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'processing' }"
+        @click="showScreen('processing')"
+      >
+        <span class="material-symbols-outlined">memory</span>
+        <span>处理</span>
+      </button>
+      <button
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'settings' }"
+        @click="showScreen('settings')"
+      >
+        <span class="material-symbols-outlined">settings</span>
+        <span>设置</span>
+      </button>
+    </nav>
 
     <ChatDrawer
       :video-id="store.currentVideoId"

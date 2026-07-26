@@ -193,7 +193,7 @@ async function sendChatMessage() {
     }
     if (props.videoId !== activeId) return;
     reportError("[Chat] ask failed", err);
-    pending.html = `<span style="color:var(--danger, #e5534b);">${escapeHtml(err.message || "问答失败")}</span>`;
+    pending.html = `<span style="color:var(--err);">${escapeHtml(err.message || "问答失败")}</span>`;
   } finally {
     chatAbortController.value = null;
     if (props.videoId === activeId) {
