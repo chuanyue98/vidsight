@@ -91,8 +91,6 @@ describe("App.vue", () => {
 
   it("mounts LibraryPanel inside #screen-library and it responds to refreshTick", async () => {
     const wrapper = mountApp();
-    // LibraryPanel is loaded via defineAsyncComponent; flushPromises lets
-    // the dynamic import() resolve before we assert on its presence.
     await flushPromises();
     expect(wrapper.find("#screen-library").findComponent(LibraryPanel).exists()).toBe(true);
     const store = useAppStore();
@@ -115,8 +113,6 @@ describe("App.vue", () => {
 
   it("startParse delegates to the mounted ProcessingPanel, not a no-op stub", async () => {
     const wrapper = mountApp();
-    // ProcessingPanel is loaded via defineAsyncComponent; flushPromises
-    // lets the dynamic import() resolve before we delegate startParse to it.
     await flushPromises();
     wrapper.vm.startParse("https://example.com/video");
     await flushPromises();
@@ -197,7 +193,6 @@ describe("App.vue", () => {
 
   it("ProcessingPanel start event switches to the processing screen", async () => {
     const wrapper = mountApp();
-    // ProcessingPanel is async; let the chunk resolve before emitting.
     await flushPromises();
     wrapper.findComponent(ProcessingPanel).vm.$emit("start");
     await wrapper.vm.$nextTick();

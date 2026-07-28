@@ -40,14 +40,18 @@ function validateField(field) {
   const v = String(form[field] || "").trim();
   if (field === "api_base") {
     if (!v) { errors.api_base = "请填写 API Base 地址"; return false; }
-    if (!/^https?:\/\//i.test(v)) { errors.api_base = "API Base 必须以 http:// 或 https:// 开头"; return false; }
+    try {
+      const u = new URL(v);
+      if (!["http:", "https:"].includes(u.protocol)) { errors.api_base = "仅支持 http/https 协议"; return false; }
+    } catch {
+      errors.api_base = "URL 格式不正确"; return false;
+    }
     errors.api_base = "";
     return true;
   }
   if (field === "api_key" && !v) { errors.api_key = "请填写 API Key"; return false; }
   if (field === "model" && !v) { errors.model = "请选择或填写模型名称"; return false; }
   if (field === "temperature") {
-    // 允许空值（保存时回退到默认）；非空时必须是 0–2 范围内的数字。
     if (v === "") { errors.temperature = ""; return true; }
     const num = Number(v);
     if (!Number.isFinite(num)) { errors.temperature = "Temperature 必须是数字"; return false; }
@@ -487,7 +491,7 @@ onBeforeUnmount(() => observer?.disconnect());
             >✓ 已配置</span>
           </div>
         </div>
-        <div style="display: flex; gap: 8px; align-self: flex-start; flex-wrap: wrap;">
+<div style="display: flex; gap: 8px; align-self: flex-start; flex-wrap: wrap;">
           <button
             id="btn-fetch-models"
             type="button"
@@ -793,14 +797,14 @@ onBeforeUnmount(() => observer?.disconnect());
           <label
             class="vs-eyebrow"
             style="display: block; margin-bottom: 6px;"
-          >知乎 Cookie（仅知乎平台使用，可选）</label>
+>知乎 Cookie（仅知乎平台使用，可选）</label>
           <textarea
             id="zhihu_cookies"
             v-model="form.zhihu_cookies"
             class="vs-url"
             rows="4"
             style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;"
-            placeholder="仅解析知乎专栏/收藏夹时使用。粘贴 z_c0=... 或浏览器导出的 Cookie 串"
+placeholder="仅解析知乎专栏/收藏夹时使用。粘贴 z_c0=... 或浏览器导出的 Cookie 串"
           />
         </div>
       </div>

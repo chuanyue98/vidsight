@@ -85,10 +85,6 @@ function onUrlKeydown(e) {
 }
 
 function onChipClick(chipUrl) {
-  // Open the platform's site in a new tab so the user can paste the actual
-  // video URL themselves; we deliberately do NOT populate the input, since
-  // a bare domain was never a valid input and only triggered the
-  // "链接格式不正确" error.
   window.open(chipUrl, "_blank", "noopener,noreferrer");
 }
 
@@ -325,7 +321,7 @@ function onResolvePlaylist() {
               loading="lazy"
               referrerpolicy="no-referrer"
               style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
-              @error="onImgError(item.id)"
+                @error="onImgError(item.id)"
             >
             <div
               v-else

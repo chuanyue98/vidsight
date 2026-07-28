@@ -474,3 +474,25 @@ describe("ProcessingPanel", () => {
     vi.useRealTimers();
   });
 });
+
+describe("computePercent", () => {
+  beforeEach(() => {
+    localStorage.removeItem("vidsight_active_job");
+  });
+
+  it("is monotonic across step and asr progress", () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mount(ProcessingPanel, { global: { plugins: [pinia] } });
+    try {
+      const f = wrapper.vm.computePercent;
+      expect(f(0, 0)).toBe(0);
+      expect(f(1, 0)).toBe(20);
+      expect(f(1, 0.5)).toBe(30);
+      expect(f(1, 1)).toBe(40);
+      expect(f(4, 1)).toBe(95);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+});

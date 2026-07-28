@@ -24,15 +24,6 @@ const STEPS = [
 // slice from asr_progress (0..1) instead of parking at 40% the whole
 // time. This both removes the "stuck at 40%" perception and gives the
 // user a real sense of how far through transcription is.
-function computePercent(step, asrProgress) {
-  if (typeof step !== "number") return 0;
-  if (step === 1) {
-    const p = typeof asrProgress === "number" ? Math.max(0, Math.min(1, asrProgress)) : 0;
-    return Math.min(20 + p * 20, 95);
-  }
-  return Math.min((step + 1) * 20, 95);
-}
-
 // 初始默认值对应原静态 HTML 里屏幕在任何交互之前的样子；这个屏幕在
 // 首次触发解析前始终被 `showScreen` 隐藏，所以这里的默认值只影响
 // 代码可读性，不影响用户可见行为。
@@ -59,6 +50,18 @@ const hasLastAction = ref(false);
 
 const tracker = createRunTracker();
 const isMounted = ref(true);
+
+// Combine the coarse step counter (0..4) with the fine-grained ASR
+// progress (0..1) so the bar keeps moving during long transcription
+// steps instead of sitting at a flat 40% for minutes on end.
+function computePercent(step, asrProgressValue) {
+  const start = step * 20;
+  const end = Math.min((step + 1) * 20, 95);
+  if (typeof asrProgressValue !== "number" || asrProgressValue <= 0) return start;
+  return Math.min(start + (end - start) * Math.min(1, asrProgressValue), 95);
+}
+
+// Track batch progress so the UI can show "X/N" while a queue drains.
 let startTime = 0;
 let intervalHandle = null;
 // Done-state auto-redirect timer. When the pipeline reaches "done" we want
@@ -360,6 +363,7 @@ async function runBatchParse() {
   let failed = 0;
   let cancelled = false;
   while (parseQueue.value.length > 0) {
+    batchIndex.value = total - parseQueue.value.length + 1;
     const url = parseQueue.value.shift();
     batchIndex.value = total - parseQueue.value.length;
     currentQueueItem.value = url;
@@ -383,13 +387,11 @@ async function runBatchParse() {
   }
 }
 
-// Drop every queued URL so a running batch finishes its current item but
-// nothing else is pulled from the queue. Mirrors the "stop after this one"
-// semantics users expect from a Cancel button on a batch run.
 function cancelBatch() {
   parseQueue.value = [];
   batchTotal.value = 0;
   batchIndex.value = 0;
+  batchRunning.value = false;
 }
 
 function startBatchParse(urls) {
@@ -490,7 +492,7 @@ async function handleFileUpload(file) {
       } else if (typeof status.step === "number" && status.step !== 1) {
         asrActive.value = false;
       }
-      if (typeof status.step === "number") {
+if (typeof status.step === "number") {
         const pct = computePercent(status.step, status.asr_progress);
         progressWidth.value = `${pct}%`;
         percentText.value = `${pct}%`;
@@ -624,7 +626,7 @@ onMounted(() => {
   }
 });
 
-defineExpose({ startParse, handleFileUpload, startBatchParse, startJob });
+defineExpose({ startParse, handleFileUpload, startBatchParse, startJob, cancelBatch, computePercent });
 </script>
 
 <template>

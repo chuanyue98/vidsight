@@ -290,20 +290,16 @@ describe("SettingsPanel 字段校验", () => {
     const wrapper = mountSettingsPanel({ props: { active: true } });
     await wrapper.get("#api_base").setValue("api.deepseek.com/v1");
     await wrapper.get("#api_base").trigger("blur");
-    // Use the same specific selector as the passing "通过校验" test so we
-    // match the inline error span and not the delete button (which also
-    // uses color: var(--err)).
     const errs = wrapper.findAll('[style*="color: var(--err); font-size: 11px"]');
-    expect(errs.filter((e) => e.text().includes("http"))).toHaveLength(1);
+    expect(errs.filter((e) => e.text().includes("URL"))).toHaveLength(1);
   });
 
   it("api_base 以 http:// 开头通过校验", async () => {
     const wrapper = mountSettingsPanel({ props: { active: true } });
     await wrapper.get("#api_base").setValue("http://localhost:8000/v1");
     await wrapper.get("#api_base").trigger("blur");
-    // 没有错误提示渲染
     const errs = wrapper.findAll('[style*="color: var(--err); font-size: 11px"]');
-    expect(errs.filter((e) => e.text().includes("http"))).toHaveLength(0);
+    expect(errs.filter((e) => e.text().includes("URL"))).toHaveLength(0);
   });
 
   it("temperature 非数字时报错", async () => {
@@ -366,5 +362,47 @@ describe("SettingsPanel 视觉一致性", () => {
     const names = new Set(radios.map((r) => r.attributes("name")));
     expect(names.size).toBe(1);
     expect([...names][0]).toBeTruthy();
+  });
+});
+
+describe("SettingsPanel validation & cookies", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+  });
+
+  it("temperature validation rejects non-numeric and out-of-range input", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    const ss = wrapper.vm.$.setupState;
+    ss.form.temperature = "abc";
+    ss.validateField("temperature");
+    await flushPromises();
+    expect(wrapper.text()).toContain("Temperature 必须是数字");
+    await wrapper.get("#temperature").setValue("3");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).toContain("取值范围为 0–2");
+    await wrapper.get("#temperature").setValue("0.7");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).not.toContain("Temperature 必须是数字");
+    expect(wrapper.text()).not.toContain("取值范围为 0–2");
+  });
+
+  it("test connection button exists and calls listAvailableModels", async () => {
+    listAvailableModels.mockResolvedValueOnce({ models: ["m1"] });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#api_base").setValue("https://api.example.com/v1");
+    await wrapper.get("#api_key").setValue("key-1");
+    expect(wrapper.find("#btn-test-connection").exists()).toBe(true);
+    await wrapper.get("#btn-test-connection").trigger("click");
+    await flushPromises();
+    expect(listAvailableModels).toHaveBeenCalled();
+  });
+
+  it("zhihu cookie label is in Chinese", () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    expect(wrapper.text()).toContain("知乎 Cookie");
   });
 });

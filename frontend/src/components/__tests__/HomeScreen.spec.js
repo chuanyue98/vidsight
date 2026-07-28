@@ -36,9 +36,7 @@ describe("HomeScreen", () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
     try {
       await wrapper.get(".vs-srcchip").trigger("click");
-      // B站 chip 应在新标签页打开站点首页（不附带 /video/ 等模板路径）
       expect(openSpy).toHaveBeenCalledWith("https://www.bilibili.com/", "_blank", "noopener,noreferrer");
-      // 输入框不应被填充——bare domain 不是合法视频 URL，填充只会触发误校验
       expect(wrapper.get("#home-url-input").element.value).toBe("");
     } finally {
       openSpy.mockRestore();

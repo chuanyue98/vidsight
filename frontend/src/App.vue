@@ -1,13 +1,13 @@
 <script setup>
-import { reactive, ref, watch, onMounted, onUnmounted } from "vue";
+import { reactive, ref, watch, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import { router } from "./router.js";
-import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG } from "./lib/api.js";
+import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
-// Non-critical screens are loaded on demand so the initial JS bundle only
-// has to parse HomeScreen + App shell. Each defineAsyncComponent returns a
-// lazy wrapper that fetches the chunk on first show.
-import { defineAsyncComponent } from "vue";
+import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
+import { debugLog } from "./lib/debug.js";
+import { notify, confirmDialog } from "./lib/ui.js";
+
 const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
 const LibraryPanel = defineAsyncComponent(() => import("./components/LibraryPanel.vue"));
 const ProcessingPanel = defineAsyncComponent(() => import("./components/ProcessingPanel.vue"));
@@ -15,17 +15,11 @@ const WorkbenchPanel = defineAsyncComponent(() => import("./components/Workbench
 const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vue"));
 const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
 const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
-import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
-import { debugLog } from "./lib/debug.js";
-import { notify, confirmDialog } from "./lib/ui.js";
-import { reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 
 const store = useAppStore();
 
 const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
 
-// AI 总结开关从 HomeScreen 上移到侧边栏，让任意屏幕都能切换并持久化到
-// localStorage(use_llm)，避免用户必须回到首页才能切开关。
 const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
 watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 
@@ -343,6 +337,18 @@ defineExpose({
         </div>
       </div>
 
+      <div style="padding: 8px 14px; border-top: 1px solid var(--line); flex-shrink: 0;">
+        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+          <input
+            id="sidebar-ai-toggle"
+            v-model="useLlm"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span class="material-symbols-outlined mi-sm">auto_awesome</span>
+          <span class="vs-mono">AI 总结：{{ useLlm ? "开" : "关" }}</span>
+        </label>
+      </div>
       <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
         <label
           class="vs-side-ai-toggle"
