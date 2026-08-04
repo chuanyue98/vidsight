@@ -2363,7 +2363,7 @@ npm run build
 
 Expected: all vitest pass; build succeeds.
 
-- [ ] **Step 4: Live CLI smoke test (uses the existing local HF cache — no network needed)**
+- [x] **Step 4: Live CLI smoke test (uses the existing local HF cache — no network needed)**
 
 ```bash
 ./vidsight models list
