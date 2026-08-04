@@ -4,6 +4,7 @@ import sys
 import textwrap
 
 from cli.download import main as download_main
+from cli.models import main as models_main
 from cli.summarize import main as summarize_main
 
 HELP = """\
@@ -12,11 +13,14 @@ usage: vidsight <command> [options]
 Commands:
   summarize    Summarize a supported video link or transcript
   download     Download a supported video link
+  models       Manage the local ASR model store (list/install/remove/verify)
 
 Examples:
   vidsight summarize 'https://www.bilibili.com/video/BV...'
   vidsight summarize --transcript-file transcript.txt
   vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
+  vidsight models list
+  vidsight models install --all
 """
 
 
@@ -31,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
         return summarize_main(args)
     if command == "download":
         return download_main(args)
+    if command == "models":
+        return models_main(args)
 
     print(f"错误: 未知命令 {command!r}", file=sys.stderr)
     print("运行 `vidsight --help` 查看可用命令。", file=sys.stderr)

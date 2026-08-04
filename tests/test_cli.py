@@ -25,3 +25,8 @@ class TestCliMain:
         with patch("cli.__main__.summarize_main", return_value=0) as mock:
             assert main(["summarize", "--transcript-file", "test.txt"]) == 0
             mock.assert_called_once_with(["--transcript-file", "test.txt"])
+
+    def test_models_dispatches(self):
+        with patch("cli.__main__.models_main", return_value=0) as mock:
+            assert main(["models", "list"]) == 0
+            mock.assert_called_once_with(["list"])
