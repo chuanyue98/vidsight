@@ -216,6 +216,34 @@ function setAsrEngine(engine) {
   }
 }
 
+function storeModelIdFor(backend, model) {
+  if (backend === "faster-whisper") return `whisper-${model}`;
+  if (backend === "funasr") {
+    if (model === "paraformer-zh") return "funasr-paraformer-zh";
+    if (model === "SenseVoiceSmall") return "funasr-sensevoice-small";
+    return `funasr-${model}`;
+  }
+  return null;
+}
+
+const selectedStoreModel = computed(() => {
+  if (isCloud.value) return null;
+  const id = storeModelIdFor(form.asr_backend, form.asr_model);
+  if (!id) return null;
+  return storeModels.value.find((m) => m.id === id) || null;
+});
+
+function asrOptionLabel(backend, option) {
+  const m = storeModels.value.find((x) => x.id === storeModelIdFor(backend, option.value));
+  if (!m) return option.label;
+  const statusLabel = MODEL_STATUS_LABELS[m.status] || m.status;
+  if (m.status === "installing") {
+    return `${option.label} · 安装中 ${Math.round((m.progress || 0) * 100)}%`;
+  }
+  const size = m.status === "installed" ? fmtBytes(m.installed_bytes) : fmtBytes(m.expected_bytes);
+  return `${option.label} · ${statusLabel} (${size})`;
+}
+
 async function onInstallModel(id) {
   try {
     await installStoreModel(id);
@@ -806,7 +834,7 @@ onBeforeUnmount(() => {
                 :key="option.value"
                 :value="option.value"
               >
-                {{ option.label }}
+                {{ asrOptionLabel(form.asr_backend, option) }}
               </option>
             </select>
           </div>
@@ -823,6 +851,51 @@ onBeforeUnmount(() => {
               style="width: 100%; padding: 8px 12px;"
               placeholder="Chinese"
             >
+          </div>
+          <div
+            v-if="selectedStoreModel"
+            class="asr-model-status"
+            style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;"
+          >
+            <span :style="{ color: modelStatusColor(selectedStoreModel.status) }">
+              {{ MODEL_STATUS_LABELS[selectedStoreModel.status] || selectedStoreModel.status }}
+            </span>
+            <span style="color: var(--fg-dim); font-size: 12px;">
+              {{ fmtBytes(selectedStoreModel.installed_bytes) }} / {{ fmtBytes(selectedStoreModel.expected_bytes) }}
+            </span>
+            <template v-if="selectedStoreModel.status === 'installing'">
+              <div style="flex: 1; min-width: 80px; height: 6px; background: var(--ink-2); border-radius: 3px; overflow: hidden;">
+                <div
+                  :style="{
+                    width: (selectedStoreModel.progress || 0) * 100 + '%',
+                    height: '100%',
+                    background: 'var(--accent)',
+                  }"
+                ></div>
+              </div>
+              <span style="color: var(--accent); font-size: 12px;">
+                {{ Math.round((selectedStoreModel.progress || 0) * 100) }}%
+              </span>
+            </template>
+            <button
+              v-else-if="selectedStoreModel.status === 'installed'"
+              style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--err); color: var(--err); background: transparent; border-radius: 6px; cursor: pointer;"
+              @click="onRemoveModel(selectedStoreModel.id)"
+            >删除</button>
+            <button
+              v-else-if="selectedStoreModel.status === 'not_installed'"
+              style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
+              @click="onInstallModel(selectedStoreModel.id)"
+            >安装</button>
+            <button
+              v-else
+              style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
+              @click="onInstallModel(selectedStoreModel.id)"
+            >重新安装</button>
+            <span
+              v-if="selectedStoreModel.error"
+              style="color: var(--err); font-size: 12px;"
+            >{{ selectedStoreModel.error }}</span>
           </div>
         </div>
 

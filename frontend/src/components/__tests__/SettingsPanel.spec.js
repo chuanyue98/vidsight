@@ -594,3 +594,107 @@ describe("SettingsPanel ASR 卡片结构", () => {
     expect(wrapper.find("#asr_model").element.value).toBe("paraformer-zh");
   });
 });
+
+describe("SettingsPanel ASR 模型状态行", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+    listStoreModels.mockResolvedValue({ models: [], total_bytes: 0, models_dir: "" });
+  });
+
+  it("模型下拉选项带状态标记", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [
+        { id: "whisper-tiny", backend: "faster-whisper", status: "not_installed", installed_bytes: 0, expected_bytes: 78207087, progress: null, error: null },
+        { id: "whisper-base", backend: "faster-whisper", status: "installed", installed_bytes: 147887230, expected_bytes: 147886409, progress: null, error: null },
+        { id: "whisper-small", backend: "faster-whisper", status: "installing", installed_bytes: 100, expected_bytes: 486215847, progress: 0.42, error: null },
+      ],
+      total_bytes: 0,
+      models_dir: "",
+    });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const labels = wrapper.findAll("#asr_model option").map((o) => o.element.textContent);
+    expect(labels[0]).toContain("tiny");
+    expect(labels[0]).toContain("未安装");
+    expect(labels[1]).toContain("已安装");
+    expect(labels[2]).toContain("安装中 42%");
+  });
+
+  it("选中已安装模型显示状态行与删除按钮", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [
+        { id: "whisper-base", backend: "faster-whisper", status: "installed", installed_bytes: 147887230, expected_bytes: 147886409, progress: null, error: null },
+      ],
+      total_bytes: 0,
+      models_dir: "",
+    });
+    removeStoreModel.mockResolvedValue({ status: "ok" });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const status = wrapper.find(".asr-model-status");
+    expect(status.exists()).toBe(true);
+    expect(status.text()).toContain("已安装");
+    const btn = status.findAll("button").find((b) => b.text() === "删除");
+    expect(btn).toBeDefined();
+    await btn.trigger("click");
+    await flushPromises();
+    expect(removeStoreModel).toHaveBeenCalledWith("whisper-base");
+  });
+
+  it("选中未安装模型显示安装按钮并触发安装", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [
+        { id: "whisper-base", backend: "faster-whisper", status: "not_installed", installed_bytes: 0, expected_bytes: 147886409, progress: null, error: null },
+      ],
+      total_bytes: 0,
+      models_dir: "",
+    });
+    installStoreModel.mockResolvedValue({ status: "started" });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const status = wrapper.find(".asr-model-status");
+    expect(status.exists()).toBe(true);
+    const btn = status.findAll("button").find((b) => b.text() === "安装");
+    expect(btn).toBeDefined();
+    await btn.trigger("click");
+    await flushPromises();
+    expect(installStoreModel).toHaveBeenCalledWith("whisper-base");
+    expect(listStoreModels).toHaveBeenCalled();
+  });
+
+  it("安装中显示进度百分比且无按钮", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [
+        { id: "whisper-base", backend: "faster-whisper", status: "installing", installed_bytes: 50, expected_bytes: 147886409, progress: 0.42, error: null },
+      ],
+      total_bytes: 0,
+      models_dir: "",
+    });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const status = wrapper.find(".asr-model-status");
+    expect(status.text()).toContain("42%");
+    expect(status.findAll("button")).toHaveLength(0);
+  });
+
+  it("已损坏显示错误文案与重新安装按钮", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [
+        { id: "whisper-base", backend: "faster-whisper", status: "corrupt", installed_bytes: 100, expected_bytes: 147886409, progress: null, error: "下载后校验失败" },
+      ],
+      total_bytes: 0,
+      models_dir: "",
+    });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const status = wrapper.find(".asr-model-status");
+    expect(status.text()).toContain("已损坏");
+    expect(status.text()).toContain("下载后校验失败");
+    const btn = status.findAll("button").find((b) => b.text() === "重新安装");
+    expect(btn).toBeDefined();
+  });
+});
