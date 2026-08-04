@@ -166,6 +166,10 @@ class RejectCrossOriginWritesMiddleware(BaseHTTPMiddleware):
     submissions, so rejecting a mismatch blocks that CSRF path. Non-browser
     clients (curl, the agent API) usually send neither header and pass through
     unaffected.
+
+    When behind a reverse proxy (e.g. Vite dev server, nginx), the original
+    Host is carried in X-Forwarded-Host; prefer that over the direct Host
+    header, which the proxy may have rewritten.
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -176,7 +180,10 @@ class RejectCrossOriginWritesMiddleware(BaseHTTPMiddleware):
                 # header "Origin: null", which urlparse() turns into an empty,
                 # falsy netloc -- treat that as a mismatch too, not as "no header".
                 candidate_host = urllib.parse.urlparse(candidate).netloc
-                if candidate_host != request.headers.get("host", ""):
+                # Prefer X-Forwarded-Host (set by proxies) over the direct Host header,
+                # since the proxy may have rewritten Host to its own address.
+                actual_host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+                if candidate_host != actual_host:
                     return JSONResponse(
                         {"detail": "Cross-origin request rejected"}, status_code=403
                     )
