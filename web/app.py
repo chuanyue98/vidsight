@@ -44,6 +44,7 @@ from starlette.requests import Request
 from core import (
     SubtitleLine,
     VideoSummaryError,
+    models_store,
     transcript_lines_to_text,
 )
 from core.export import to_markdown, to_srt, to_text, to_vtt
@@ -112,7 +113,9 @@ from web.schemas import (
     AnalyzeRequest,
     AskRequest,
     DeleteRequest,
+    ModelInstallRequest,
     ModelListRequest,
+    ModelRemoveRequest,
     ProofreadRequest,
     ReanalyzeRequest,
     RewriteCommitRequest,
@@ -510,6 +513,36 @@ async def list_models(request: ModelListRequest):
     except VideoSummaryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"models": models}
+
+
+@app.get("/api/models")
+async def get_store_models():
+    models = await run_in_threadpool(models_store.list_installed)
+    total = await run_in_threadpool(models_store.disk_usage)
+    return {
+        "models": models,
+        "total_bytes": total,
+        "models_dir": str(models_store.models_dir()),
+    }
+
+
+@app.post("/api/models/install")
+async def install_store_model(request: ModelInstallRequest, background_tasks: BackgroundTasks):
+    try:
+        models_store.get_spec(request.model_id)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    background_tasks.add_task(models_store.install, request.model_id)
+    return {"status": "started", "model_id": request.model_id}
+
+
+@app.post("/api/models/remove")
+async def remove_store_model(request: ModelRemoveRequest):
+    try:
+        await run_in_threadpool(models_store.remove, request.model_id)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "model_id": request.model_id}
 
 
 @app.post("/api/analyze")

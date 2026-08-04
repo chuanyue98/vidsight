@@ -278,3 +278,11 @@ class PlaylistItem(BaseModel):
     duration: int | None = None
     thumbnail: str | None = None
     platform: str | None = None
+
+
+class ModelInstallRequest(BaseModel):
+    model_id: str
+
+
+class ModelRemoveRequest(BaseModel):
+    model_id: str
