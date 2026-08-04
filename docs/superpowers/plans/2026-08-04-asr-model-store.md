@@ -2378,7 +2378,7 @@ Expected: `whisper-base` is first `not_installed`, then `install` adopts instant
 
 Start the backend (`./serve` or uvicorn on 8527), open the SettingsPanel「模型管理」section, and confirm the manifest models render, install/remove buttons work, and an in-progress install shows a percentage.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add README.md
