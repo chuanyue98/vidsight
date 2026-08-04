@@ -376,10 +376,16 @@ def get_whisper_model(model: str, progress_callback=None) -> Any:
             _WHISPER_MODELS.pop(key)
             _WHISPER_MODELS[key] = whisper
             return whisper
-        model_path = _ensure_model(
-            resolve_whisper_model_id(model),
-            progress_cb=progress_callback,
-        )
+    model_path = _ensure_model(
+        resolve_whisper_model_id(model),
+        progress_cb=progress_callback,
+    )
+    with _WHISPER_MODELS_LOCK:
+        whisper = _WHISPER_MODELS.get(key)
+        if whisper is not None:
+            _WHISPER_MODELS.pop(key)
+            _WHISPER_MODELS[key] = whisper
+            return whisper
         new_whisper = WhisperModel(str(model_path), device=device, compute_type=compute_type)
         _WHISPER_MODELS[key] = new_whisper
         if len(_WHISPER_MODELS) > _MAX_CACHED_WHISPER_MODELS:

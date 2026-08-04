@@ -197,9 +197,9 @@ def _size_ok(installed: int, expected: int) -> bool:
     return (1 - _SIZE_TOLERANCE) * expected <= installed <= (1 + _SIZE_TOLERANCE) * expected
 
 
-def _check_dir(model_id: str) -> dict:
+def _check_dir(model_id: str, spec: ModelSpec | None = None) -> dict:
     """Inspect the on-disk state of one model (no install registry)."""
-    spec = get_spec(model_id)
+    spec = spec or get_spec(model_id)
     dest = model_dir(model_id)
     if not dest.is_dir():
         return {"status": STATUS_NOT_INSTALLED, "installed_bytes": 0}
@@ -227,7 +227,7 @@ def list_installed() -> list[dict]:
     rows = []
     for model_id in _ordered_manifest_ids(manifest):
         spec = manifest[model_id]
-        entry = _check_dir(model_id)
+        entry = _check_dir(model_id, spec)
         progress = None
         error = None
         if model_id in installing:
@@ -235,7 +235,7 @@ def list_installed() -> list[dict]:
             if info["state"] == STATUS_INSTALLING:
                 entry["status"] = STATUS_INSTALLING
                 progress = info["progress"]
-            elif info["state"] == STATUS_ERROR:
+            elif info["state"] == STATUS_ERROR and entry["status"] != STATUS_INSTALLED:
                 entry["status"] = STATUS_ERROR
                 error = info["error"]
         rows.append({
@@ -262,7 +262,7 @@ def verify(model_id: str | None = None) -> list[dict]:
         ids = _ordered_manifest_ids(manifest)
     out = []
     for mid in ids:
-        row = _check_dir(mid)
+        row = _check_dir(mid, manifest[mid])
         out.append({
             "id": mid,
             "status": row["status"],
@@ -312,13 +312,13 @@ def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
                 _INSTALLS[model_id] = {"state": STATUS_INSTALLING, "progress": 0.0, "error": None}
         try:
             _download_if_needed(model_id, progress_cb)
-            _write_marker(model_id, get_spec(model_id).revision)
             installed = _dir_size(dest)
             if not _size_ok(installed, get_spec(model_id).size_bytes):
                 raise VideoSummaryError(
                     f"模型 {model_id} 下载后校验失败：实际 {installed} 字节，预期约 "
                     f"{get_spec(model_id).size_bytes} 字节。请重试 `vidsight models install {model_id}`。"
                 )
+            _write_marker(model_id, get_spec(model_id).revision)
             return dest
         except VideoSummaryError as exc:
             _mark_install_error(model_id, str(exc), track)
@@ -439,6 +439,7 @@ def _file_lock():
 
 def remove(model_id: str) -> None:
     get_spec(model_id)  # validate the id before doing anything
-    with _INSTALLS_LOCK:
-        _INSTALLS.pop(model_id, None)
-    shutil.rmtree(model_dir(model_id), ignore_errors=True)
+    with _PROCESS_LOCK, _file_lock():
+        with _INSTALLS_LOCK:
+            _INSTALLS.pop(model_id, None)
+        shutil.rmtree(model_dir(model_id), ignore_errors=True)

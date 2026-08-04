@@ -498,4 +498,47 @@ describe("SettingsPanel 模型管理", () => {
     const delBtn = wrapper.find("#sec-models").findAll("button").find((b) => b.text() === "删除");
     expect(delBtn.attributes("style")).toContain("var(--err)");
   });
+
+  it("无安装中模型时停止轮询", async () => {
+    vi.useFakeTimers();
+    const clearSpy = vi.spyOn(global, "clearInterval");
+    const setSpy = vi.spyOn(global, "setInterval");
+    listStoreModels
+      .mockResolvedValueOnce({
+        models: [{ id: "whisper-base", backend: "faster-whisper", status: "installing", installed_bytes: 50, progress: 0.42, error: null }],
+        total_bytes: 50,
+        models_dir: "/tmp/models",
+      })
+      .mockResolvedValueOnce({
+        models: [{ id: "whisper-base", backend: "faster-whisper", status: "installed", installed_bytes: 100, progress: null, error: null }],
+        total_bytes: 100,
+        models_dir: "/tmp/models",
+      });
+    mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    expect(setSpy).toHaveBeenCalled();
+    clearSpy.mockClear();
+    await vi.runOnlyPendingTimers();
+    await flushPromises();
+    expect(clearSpy).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it("轮询中的失败不弹错误通知", async () => {
+    vi.useFakeTimers();
+    listStoreModels
+      .mockResolvedValueOnce({
+        models: [{ id: "whisper-base", backend: "faster-whisper", status: "installing", installed_bytes: 50, progress: 0.42, error: null }],
+        total_bytes: 50,
+        models_dir: "/tmp/models",
+      })
+      .mockRejectedValueOnce(new Error("boom"));
+    notify.mockClear();
+    mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    await vi.runOnlyPendingTimers();
+    await flushPromises();
+    expect(notify).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
 });

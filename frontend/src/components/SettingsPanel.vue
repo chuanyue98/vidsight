@@ -160,8 +160,12 @@ async function fetchStoreModels() {
     storeModels.value = data.models || [];
     storeTotalBytes.value = data.total_bytes || 0;
     storeDir.value = data.models_dir || "";
+    if (anyInstalling()) startStorePolling();
+    else stopStorePolling();
   } catch (err) {
-    notify("获取模型列表失败: " + (err.message || ""), "error");
+    if (!storePollTimer) {
+      notify("获取模型列表失败: " + (err.message || ""), "error");
+    }
   }
 }
 
@@ -182,7 +186,6 @@ async function onInstallModel(id) {
     await installStoreModel(id);
     notify("开始安装 " + id, "success");
     await fetchStoreModels();
-    if (anyInstalling()) startStorePolling();
   } catch (err) {
     notify(err.message || "安装失败", "error");
   }
@@ -373,7 +376,6 @@ watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 watch(() => props.active, (v) => {
   if (v) {
     fetchStoreModels();
-    if (anyInstalling()) startStorePolling();
   } else {
     stopStorePolling();
   }
@@ -435,7 +437,6 @@ onMounted(() => {
 onMounted(() => {
   if (props.active) {
     fetchStoreModels();
-    if (anyInstalling()) startStorePolling();
   }
 });
 onBeforeUnmount(() => {

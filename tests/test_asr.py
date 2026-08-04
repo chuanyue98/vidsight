@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import threading
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -285,7 +286,24 @@ class TestGetWhisperModel:
         assert r2 is mock_cuda
         assert MockWhisperModel.call_count == 2
 
-    def test_lock_held_during_model_creation(self):
+    def test_ensure_runs_outside_cache_lock(self):
+        real_lock = threading.Lock()
+        with self._store_ctx():
+            with patch("core.asr._WHISPER_MODELS_LOCK", real_lock):
+                held_while_ensuring = []
+
+                def fake_ensure(model_id, progress_cb=None):
+                    held_while_ensuring.append(real_lock.locked())
+                    return Path("/tmp/fake/whisper-base")
+
+                with patch("core.asr._ensure_model", side_effect=fake_ensure):
+                    with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                        MockWhisperModel.return_value = MagicMock()
+                        get_whisper_model("base")
+
+        assert held_while_ensuring == [False]
+
+    def test_cache_lock_guards_reads_and_inserts(self):
         mock_lock = MagicMock()
         mock_lock.__enter__ = MagicMock(return_value=mock_lock)
         mock_lock.__exit__ = MagicMock(return_value=None)
@@ -294,9 +312,10 @@ class TestGetWhisperModel:
                 with patch("faster_whisper.WhisperModel") as MockWhisperModel:
                     MockWhisperModel.return_value = MagicMock()
                     get_whisper_model("base")
+                get_whisper_model("base")
 
-        mock_lock.__enter__.assert_called_once()
-        mock_lock.__exit__.assert_called_once()
+        assert mock_lock.__enter__.call_count == 3
+        assert mock_lock.__exit__.call_count == 3
 
     def test_lru_eviction_bounds_cache_size(self):
         store_patches = [self._patch_store(f"whisper-{m}", f"/tmp/fake/{m}") for m in ("base", "small", "medium", "base")]

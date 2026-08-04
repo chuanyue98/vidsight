@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -55,6 +54,10 @@ class TestModelsDir:
         assert models_store.models_dir() == tmp_path
         assert models_store.models_dir().is_dir()
 
+    def test_manifest_path_ignores_env(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        assert models_store.manifest_path() == Path(__file__).resolve().parents[1] / "models" / "manifest.json"
+
 
 class TestResolveModelId:
     def test_whisper_bare_id(self):
@@ -84,7 +87,8 @@ class TestResolveModelId:
 
 
 class TestStatus:
-    def test_not_installed(self):
+    def test_not_installed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         rows = models_store.list_installed()
         by_id = {r["id"]: r for r in rows}
         assert by_id["whisper-base"]["status"] == "not_installed"
@@ -195,15 +199,50 @@ class TestEnsureInstallRemove:
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         spec = models_store.get_spec("whisper-tiny")
         calls = []
+        started = threading.Event()
+        release = threading.Event()
+        outcome = {}
 
         def fake_hf(**kwargs):
             Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
             (Path(kwargs["local_dir"]) / "model.bin").write_bytes(b"x" * spec.size_bytes)
-            time.sleep(1.5)
+            started.set()
+            assert release.wait(5)  # keep the download alive so the watcher ticks
+
+        def worker():
+            try:
+                models_store.install("whisper-tiny", progress_cb=lambda d, t: calls.append((d, t)))
+                outcome["ok"] = True
+            except Exception as exc:  # pragma: no cover - failure path surfaced below
+                outcome["err"] = exc
 
         with patch("huggingface_hub.snapshot_download", side_effect=fake_hf):
-            models_store.install("whisper-tiny", progress_cb=lambda d, t: calls.append((d, t)))
+            t = threading.Thread(target=worker)
+            t.start()
+            assert started.wait(2)
+            release.set()
+            t.join(timeout=5)
+        assert outcome.get("ok") is True
         assert calls  # the watcher ticked at least once
+
+    def test_successful_ensure_clears_stale_error(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        with patch("huggingface_hub.snapshot_download", side_effect=OSError("offline")):
+            with pytest.raises(VideoSummaryError):
+                models_store.install("whisper-tiny")
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "error"
+
+        def fake_hf(**kwargs):
+            Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["local_dir"]) / "model.bin").write_bytes(b"x" * spec.size_bytes)
+
+        with patch("huggingface_hub.snapshot_download", side_effect=fake_hf):
+            models_store.ensure("whisper-tiny")
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "installed"
+        assert row["error"] is None
 
     def test_funasr_download_uses_modelscope(self, tmp_path, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
@@ -281,6 +320,25 @@ class TestLocking:
             assert entered.wait(1.0) is False  # blocked while main holds the lock
         t.join(timeout=2)
         assert entered.is_set()
+
+    def test_remove_blocks_while_install_lock_held(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * 1024)
+        removed = threading.Event()
+
+        def worker():
+            models_store.remove("whisper-tiny")
+            removed.set()
+
+        with models_store._file_lock():
+            t = threading.Thread(target=worker)
+            t.start()
+            assert removed.wait(1.0) is False  # blocked while the install lock is held
+        t.join(timeout=2)
+        assert removed.is_set()
+        assert not dest.exists()
 
 
 def test_core_reexports_models_store_api():
