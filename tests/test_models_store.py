@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+import threading
+import time
+from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 
 from core import models_store
 from core.models import VideoSummaryError
+
+
+@pytest.fixture(autouse=True)
+def _isolate_hf_cache(tmp_path, monkeypatch):
+    # Never read the developer's real ~/.cache/huggingface/hub during tests.
+    # Adoption tests override this with their own cache root.
+    monkeypatch.setattr(models_store, "_hf_cache_root", lambda: tmp_path / "hfhub-empty")
 
 
 class TestManifest:
@@ -131,3 +143,150 @@ class TestStatus:
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         with pytest.raises(VideoSummaryError, match="未知的 ASR 模型"):
             models_store.verify("nope")
+
+class TestEnsureInstallRemove:
+    def test_ensure_returns_existing_when_installed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * spec.size_bytes)
+        models_store._write_marker("whisper-tiny", spec.revision)
+        with patch("huggingface_hub.snapshot_download") as mock_dl:
+            path = models_store.ensure("whisper-tiny")
+        assert path == dest
+        mock_dl.assert_not_called()
+
+    def test_ensure_downloads_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+
+        def fake_hf(**kwargs):
+            Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["local_dir"]) / "model.bin").write_bytes(b"x" * spec.size_bytes)
+
+        with patch("huggingface_hub.snapshot_download", side_effect=fake_hf) as mock_dl:
+            path = models_store.ensure("whisper-tiny")
+        assert path.is_dir()
+        mock_dl.assert_called_once()
+        assert models_store._read_marker("whisper-tiny") == spec.revision
+
+    def test_ensure_failure_raises_actionable_error(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        with patch("huggingface_hub.snapshot_download", side_effect=OSError("offline")):
+            with pytest.raises(VideoSummaryError, match="whisper-tiny"):
+                models_store.ensure("whisper-tiny")
+
+    def test_ensure_unknown_id_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        with pytest.raises(VideoSummaryError, match="未知的 ASR 模型"):
+            models_store.ensure("nope")
+
+    def test_install_registers_error_state(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        with patch("huggingface_hub.snapshot_download", side_effect=OSError("offline")):
+            with pytest.raises(VideoSummaryError):
+                models_store.install("whisper-tiny")
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "error"
+        assert "whisper-tiny" in (row["error"] or "")
+
+    def test_install_progress_cb_reports(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        calls = []
+
+        def fake_hf(**kwargs):
+            Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["local_dir"]) / "model.bin").write_bytes(b"x" * spec.size_bytes)
+            time.sleep(1.5)
+
+        with patch("huggingface_hub.snapshot_download", side_effect=fake_hf):
+            models_store.install("whisper-tiny", progress_cb=lambda d, t: calls.append((d, t)))
+        assert calls  # the watcher ticked at least once
+
+    def test_funasr_download_uses_modelscope(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("funasr-sensevoice-small")
+
+        def fake_ms(**kwargs):
+            Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["local_dir"]) / "model.pt").write_bytes(b"x" * spec.size_bytes)
+
+        with patch("modelscope.hub.snapshot_download.snapshot_download", side_effect=fake_ms) as mock_ms:
+            path = models_store.ensure("funasr-sensevoice-small")
+        assert path.is_dir()
+        mock_ms.assert_called_once()
+        assert models_store._read_marker("funasr-sensevoice-small") == "master"
+
+    def test_remove_deletes_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * 1024)
+        models_store.remove("whisper-tiny")
+        assert not dest.exists()
+
+    def test_remove_unknown_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        with pytest.raises(VideoSummaryError, match="未知的 ASR 模型"):
+            models_store.remove("nope")
+
+
+class TestAdoption:
+    def test_adopts_from_hf_cache_when_revision_matches(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        cache_root = tmp_path / "hfhub"
+        snapshot = cache_root / f"models--{spec.source.replace('/', '--')}" / "snapshots" / spec.revision
+        snapshot.mkdir(parents=True)
+        (snapshot / "model.bin").write_bytes(b"x" * spec.size_bytes)
+        monkeypatch.setattr(models_store, "_hf_cache_root", lambda: cache_root)
+        with patch("huggingface_hub.snapshot_download") as mock_dl:
+            path = models_store.ensure("whisper-tiny")
+        mock_dl.assert_not_called()
+        assert (path / "model.bin").is_file()
+        assert models_store._read_marker("whisper-tiny") == spec.revision
+
+    def test_downloads_when_cache_revision_differs(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        cache_root = tmp_path / "hfhub"
+        snapshot = cache_root / f"models--{spec.source.replace('/', '--')}" / "snapshots" / "stale"
+        snapshot.mkdir(parents=True)
+        (snapshot / "model.bin").write_bytes(b"x" * spec.size_bytes)
+        monkeypatch.setattr(models_store, "_hf_cache_root", lambda: cache_root)
+
+        def fake_hf(**kwargs):
+            Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["local_dir"]) / "model.bin").write_bytes(b"x" * spec.size_bytes)
+
+        with patch("huggingface_hub.snapshot_download", side_effect=fake_hf) as mock_dl:
+            models_store.ensure("whisper-tiny")
+        mock_dl.assert_called_once()
+
+
+class TestLocking:
+    def test_file_lock_blocks_second_holder(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        entered = threading.Event()
+
+        def worker():
+            with models_store._file_lock():
+                entered.set()
+
+        with models_store._file_lock():
+            t = threading.Thread(target=worker)
+            t.start()
+            assert entered.wait(1.0) is False  # blocked while main holds the lock
+        t.join(timeout=2)
+        assert entered.is_set()
+
+
+def test_core_reexports_models_store_api():
+    from core import ensure, install, list_installed, models_store, remove, verify
+    assert install is models_store.install
+    assert ensure is models_store.ensure
+    assert remove is models_store.remove
+    assert list_installed is models_store.list_installed
+    assert verify is models_store.verify

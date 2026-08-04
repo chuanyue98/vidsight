@@ -8,9 +8,13 @@ and never reaches into ``models/`` directly.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -270,3 +274,171 @@ def verify(model_id: str | None = None) -> list[dict]:
 
 def disk_usage() -> int:
     return _dir_size(models_dir())
+
+
+_PROCESS_LOCK = threading.Lock()
+
+
+def ensure(model_id: str, progress_cb=None) -> Path:
+    """Guarantee a local copy of the model and return its directory path."""
+    return _ensure_installed(model_id, progress_cb, track=False)
+
+
+def install(model_id: str, progress_cb=None) -> Path:
+    """Like ensure(), but also records installing/error state for list_installed()."""
+
+    def _cb(current: int, total: int) -> None:
+        ratio = (current / total) if total else 0.0
+        with _INSTALLS_LOCK:
+            if model_id in _INSTALLS:
+                _INSTALLS[model_id]["progress"] = ratio
+        if progress_cb is not None:
+            progress_cb(current, total)
+
+    return _ensure_installed(model_id, _cb, track=True)
+
+
+def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
+    get_spec(model_id)  # validate the id before doing anything
+    with _PROCESS_LOCK, _file_lock():
+        dest = model_dir(model_id)
+        state = _check_dir(model_id)["status"]
+        if state == STATUS_INSTALLED:
+            return dest
+        if state == STATUS_VERSION_MISMATCH:
+            shutil.rmtree(dest, ignore_errors=True)
+        if track:
+            with _INSTALLS_LOCK:
+                _INSTALLS[model_id] = {"state": STATUS_INSTALLING, "progress": 0.0, "error": None}
+        try:
+            _download_if_needed(model_id, progress_cb)
+            _write_marker(model_id, get_spec(model_id).revision)
+            installed = _dir_size(dest)
+            if not _size_ok(installed, get_spec(model_id).size_bytes):
+                raise VideoSummaryError(
+                    f"模型 {model_id} 下载后校验失败：实际 {installed} 字节，预期约 "
+                    f"{get_spec(model_id).size_bytes} 字节。请重试 `vidsight models install {model_id}`。"
+                )
+            return dest
+        except VideoSummaryError as exc:
+            _mark_install_error(model_id, str(exc), track)
+            raise
+        except Exception as exc:
+            message = _download_error_message(model_id, exc)
+            _mark_install_error(model_id, message, track)
+            raise VideoSummaryError(message) from exc
+        finally:
+            if track:
+                with _INSTALLS_LOCK:
+                    if _INSTALLS.get(model_id, {}).get("state") == STATUS_INSTALLING:
+                        _INSTALLS.pop(model_id, None)
+
+
+def _mark_install_error(model_id: str, message: str, track: bool) -> None:
+    if track:
+        with _INSTALLS_LOCK:
+            _INSTALLS[model_id] = {"state": STATUS_ERROR, "progress": 0.0, "error": message}
+
+
+def _download_error_message(model_id: str, exc: Exception) -> str:
+    return (
+        f"模型 {model_id} 下载失败：{exc}\n"
+        f"请检查网络后重试：`vidsight models install {model_id}`（或在设置页「模型管理」安装）。"
+    )
+
+
+def _download_if_needed(model_id: str, progress_cb) -> None:
+    spec = get_spec(model_id)
+    dest = model_dir(model_id)
+    dest.mkdir(parents=True, exist_ok=True)
+    if _is_empty_dir(dest) and _adopt_from_hf_cache(spec, dest):
+        if _size_ok(_dir_size(dest), spec.size_bytes):
+            return
+    # Partial/corrupt/not-adoptable: snapshot_download resumes and only fetches
+    # what is missing (it verifies existing files).
+    _download(spec, dest, progress_cb)
+
+
+def _is_empty_dir(path: Path) -> bool:
+    try:
+        return path.is_dir() and not any(path.iterdir())
+    except OSError:
+        return False
+
+
+def _download(spec: ModelSpec, dest: Path, progress_cb) -> None:
+    stop = threading.Event()
+
+    def _watcher() -> None:
+        while not stop.is_set():
+            if progress_cb is not None:
+                try:
+                    progress_cb(_dir_size(dest), spec.size_bytes)
+                except Exception:
+                    pass
+            time.sleep(0.5)
+
+    thread = threading.Thread(target=_watcher, name=f"model-dl-{spec.model_id}", daemon=True)
+    thread.start()
+    try:
+        if spec.backend == "faster-whisper":
+            from huggingface_hub import snapshot_download
+
+            snapshot_download(
+                repo_id=spec.source,
+                revision=spec.revision,
+                local_dir=str(dest),
+            )
+        elif spec.backend == "funasr":
+            from modelscope.hub.snapshot_download import snapshot_download
+
+            snapshot_download(
+                model_id=spec.source,
+                revision=spec.revision,
+                local_dir=str(dest),
+            )
+        else:
+            raise VideoSummaryError(f"不支持的模型后端: {spec.backend}")
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+
+
+def _hf_cache_root() -> Path:
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _adopt_from_hf_cache(spec: ModelSpec, dest: Path) -> bool:
+    """Copy a revision-matching model out of the huggingface_hub cache instead of
+    re-downloading. Returns True when adopted. The old cache is left in place so
+    other tools keep working."""
+    if spec.backend != "faster-whisper":
+        return False
+    repo_dir = f"models--{spec.source.replace('/', '--')}"
+    snapshot = _hf_cache_root() / repo_dir / "snapshots" / spec.revision
+    if not snapshot.is_dir():
+        return False
+    try:
+        shutil.copytree(snapshot, dest, dirs_exist_ok=True, symlinks=False)
+    except OSError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def _file_lock():
+    lock_path = models_dir() / ".lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def remove(model_id: str) -> None:
+    get_spec(model_id)  # validate the id before doing anything
+    with _INSTALLS_LOCK:
+        _INSTALLS.pop(model_id, None)
+    shutil.rmtree(model_dir(model_id), ignore_errors=True)
