@@ -542,3 +542,55 @@ describe("SettingsPanel 模型管理", () => {
     vi.useRealTimers();
   });
 });
+
+describe("SettingsPanel ASR 卡片结构", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+    listStoreModels.mockResolvedValue({ models: [], total_bytes: 0, models_dir: "" });
+  });
+
+  it("默认(本地)显示引擎/模型/语言,隐藏云端字段", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    expect(wrapper.find("#asr-local-fields").exists()).toBe(true);
+    expect(wrapper.find("#asr-cloud-fields").exists()).toBe(false);
+    expect(wrapper.find("#asr_language").exists()).toBe(true);
+  });
+
+  it("切到云端显示云端字段并把本地预设模型重置为 whisper-1", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    await wrapper.find("#btn-asr-mode-cloud").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("#asr-cloud-fields").exists()).toBe(true);
+    expect(wrapper.find("#asr-local-fields").exists()).toBe(false);
+    expect(wrapper.find("#asr_model").element.value).toBe("whisper-1");
+    expect(wrapper.find("#asr_api_base").exists()).toBe(true);
+  });
+
+  it("从云端切回本地恢复本地字段", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    await wrapper.find("#btn-asr-mode-cloud").trigger("click");
+    await flushPromises();
+    await wrapper.find("#btn-asr-mode-local").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("#asr-local-fields").exists()).toBe(true);
+    expect(wrapper.find("#asr-cloud-fields").exists()).toBe(false);
+  });
+
+  it("引擎分段切换模型列表并重置不允许的模型", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    expect(wrapper.find("#asr_model").element.value).toBe("base");
+    await wrapper.find("#btn-asr-engine-funasr").trigger("click");
+    await flushPromises();
+    const options = wrapper.find("#asr_model").findAll("option").map((o) => o.element.value);
+    expect(options).toEqual(["paraformer-zh", "SenseVoiceSmall"]);
+    expect(wrapper.find("#asr_model").element.value).toBe("paraformer-zh");
+  });
+});

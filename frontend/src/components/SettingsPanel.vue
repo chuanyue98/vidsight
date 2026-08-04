@@ -181,6 +181,41 @@ function stopStorePolling() {
   }
 }
 
+const lastLocalAsrBackend = ref(
+  form.asr_backend && form.asr_backend !== "cloud" ? form.asr_backend : "faster-whisper"
+);
+
+const isCloud = computed(() => form.asr_backend === "cloud");
+const asrEngine = computed(() => (form.asr_backend === "funasr" ? "funasr" : "faster-whisper"));
+
+function segStyle(active) {
+  return {
+    padding: "6px 14px",
+    fontSize: "13px",
+    borderRadius: "8px",
+    cursor: "pointer",
+    border: active ? "1px solid var(--accent)" : "1px solid var(--line)",
+    color: active ? "var(--accent)" : "var(--fg-dim)",
+    background: active ? "var(--accent-tint)" : "var(--ink-2)",
+  };
+}
+
+function setAsrMode(mode) {
+  if (mode === "cloud") {
+    if (!isCloud.value) lastLocalAsrBackend.value = form.asr_backend;
+    form.asr_backend = "cloud";
+  } else {
+    form.asr_backend = lastLocalAsrBackend.value;
+  }
+}
+
+function setAsrEngine(engine) {
+  if (engine !== form.asr_backend) {
+    lastLocalAsrBackend.value = engine;
+    form.asr_backend = engine;
+  }
+}
+
 async function onInstallModel(id) {
   try {
     await installStoreModel(id);
@@ -713,36 +748,54 @@ onBeforeUnmount(() => {
           >
           <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
         </label>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-          <div>
-            <label
-              class="vs-eyebrow"
-              style="display: block; margin-bottom: 6px;"
-            >ASR 后端</label>
-            <select
-              id="asr_backend"
-              v-model="form.asr_backend"
-              class="vs-url"
-              style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
+        <div style="display: flex; gap: 8px;">
+          <button
+            id="btn-asr-mode-local"
+            type="button"
+            :style="segStyle(!isCloud)"
+            @click="setAsrMode('local')"
+          >
+            本地转写
+          </button>
+          <button
+            id="btn-asr-mode-cloud"
+            type="button"
+            :style="segStyle(isCloud)"
+            @click="setAsrMode('cloud')"
+          >
+            云端 ASR
+          </button>
+        </div>
+
+        <div
+          v-if="!isCloud"
+          id="asr-local-fields"
+          style="display: flex; flex-direction: column; gap: 12px;"
+        >
+          <div style="display: flex; gap: 8px;">
+            <button
+              id="btn-asr-engine-whisper"
+              type="button"
+              :style="segStyle(asrEngine === 'faster-whisper')"
+              @click="setAsrEngine('faster-whisper')"
             >
-              <option value="faster-whisper">
-                faster-whisper
-              </option>
-              <option value="funasr">
-                funasr (paraformer-zh)
-              </option>
-              <option value="cloud">
-                云端 ASR (OpenAI 兼容接口)
-              </option>
-            </select>
+              Whisper
+            </button>
+            <button
+              id="btn-asr-engine-funasr"
+              type="button"
+              :style="segStyle(asrEngine === 'funasr')"
+              @click="setAsrEngine('funasr')"
+            >
+              funasr
+            </button>
           </div>
           <div>
             <label
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
-            >ASR 模型{{ form.asr_backend === 'cloud' ? '' : ' (Whisper)' }}</label>
+            >ASR 模型</label>
             <select
-              v-if="form.asr_backend !== 'cloud'"
               id="asr_model"
               v-model="form.asr_model"
               class="vs-url"
@@ -756,18 +809,7 @@ onBeforeUnmount(() => {
                 {{ option.label }}
               </option>
             </select>
-            <input
-              v-else
-              id="asr_model"
-              v-model="form.asr_model"
-              type="text"
-              class="vs-url"
-              style="width: 100%; padding: 8px 12px;"
-              placeholder="whisper-1"
-            >
           </div>
-        </div>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label
               class="vs-eyebrow"
@@ -783,42 +825,60 @@ onBeforeUnmount(() => {
             >
           </div>
         </div>
+
         <div
-          v-if="form.asr_backend === 'cloud'"
-          style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;"
+          v-else
+          id="asr-cloud-fields"
+          style="display: flex; flex-direction: column; gap: 12px;"
         >
           <div>
             <label
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
-            >云端 ASR API Base</label>
+            >云端 ASR 模型</label>
             <input
-              id="asr_api_base"
-              v-model="form.asr_api_base"
+              id="asr_model"
+              v-model="form.asr_model"
               type="text"
               class="vs-url"
               style="width: 100%; padding: 8px 12px;"
-              placeholder="https://api.openai.com/v1"
+              placeholder="whisper-1"
             >
           </div>
-          <div>
-            <label
-              class="vs-eyebrow"
-              style="display: block; margin-bottom: 6px;"
-            >云端 ASR API Key</label>
-            <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <label
+                class="vs-eyebrow"
+                style="display: block; margin-bottom: 6px;"
+              >云端 ASR API Base</label>
               <input
-                id="asr_api_key"
-                v-model="form.asr_api_key"
-                type="password"
+                id="asr_api_base"
+                v-model="form.asr_api_base"
+                type="text"
                 class="vs-url"
-                style="flex: 1; padding: 8px 12px;"
-                placeholder="保存在浏览器本地"
+                style="width: 100%; padding: 8px 12px;"
+                placeholder="https://api.openai.com/v1"
               >
-              <span
-                v-if="form.asr_api_key"
-                style="font-size: 11px; color: var(--accent); white-space: nowrap;"
-              >✓ 已配置</span>
+            </div>
+            <div>
+              <label
+                class="vs-eyebrow"
+                style="display: block; margin-bottom: 6px;"
+              >云端 ASR API Key</label>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <input
+                  id="asr_api_key"
+                  v-model="form.asr_api_key"
+                  type="password"
+                  class="vs-url"
+                  style="flex: 1; padding: 8px 12px;"
+                  placeholder="保存在浏览器本地"
+                >
+                <span
+                  v-if="form.asr_api_key"
+                  style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+                >✓ 已配置</span>
+              </div>
             </div>
           </div>
         </div>
