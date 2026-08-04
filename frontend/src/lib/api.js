@@ -415,3 +415,28 @@ export async function resolvePlaylist(url) {
   });
   return response;
 }
+
+export const listStoreModels = () =>
+  fetchJson("/api/models", {}, "获取模型列表失败");
+
+export const installStoreModel = (modelId) =>
+  fetchJson(
+    "/api/models/install",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId }),
+    },
+    "安装模型失败",
+  );
+
+export const removeStoreModel = (modelId) =>
+  fetchJson(
+    "/api/models/remove",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId }),
+    },
+    "删除模型失败",
+  );

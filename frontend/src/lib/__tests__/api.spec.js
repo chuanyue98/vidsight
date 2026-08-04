@@ -8,7 +8,7 @@ import {
   deleteAnalyses, clearAllAnalyses, syncAnalysis, rewriteSummary,
   proofreadSubtitles, listAvailableModels, submitAgentAnalysis,
   getAgentJobStatus, submitLocalAnalysis, resolvePlaylist,
-  isAgentEndpoint,
+  isAgentEndpoint, listStoreModels, installStoreModel, removeStoreModel,
 } from "../api.js";
 
 beforeEach(() => {
@@ -558,5 +558,40 @@ describe("checkedFetch 401 handling for agent endpoints", () => {
     };
     fetch.mockResolvedValue(resp);
     await expect(checkedFetch("/api/agent/analyze")).rejects.toThrow("Internal server error");
+  });
+});
+
+describe("模型库 store endpoints", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalThis.fetch = vi.fn();
+  });
+
+  it("listStoreModels GETs /api/models", async () => {
+    const data = { models: [{ id: "whisper-base" }], total_bytes: 10, models_dir: "/tmp/models" };
+    fetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue(data) });
+    const result = await listStoreModels();
+    expect(fetch).toHaveBeenCalledWith("/api/models", expect.any(Object));
+    expect(result).toEqual(data);
+  });
+
+  it("installStoreModel POSTs model_id", async () => {
+    fetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ status: "started" }) });
+    await installStoreModel("whisper-base");
+    expect(fetch).toHaveBeenCalledWith("/api/models/install", expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: "whisper-base" }),
+    }));
+  });
+
+  it("removeStoreModel POSTs model_id", async () => {
+    fetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ status: "ok" }) });
+    await removeStoreModel("whisper-base");
+    expect(fetch).toHaveBeenCalledWith("/api/models/remove", expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: "whisper-base" }),
+    }));
   });
 });

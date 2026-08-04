@@ -12,6 +12,9 @@ vi.mock("../../lib/api.js", async (importOriginal) => {
   const actual = await importOriginal();
   return {
     listAvailableModels: vi.fn(),
+    listStoreModels: vi.fn(),
+    installStoreModel: vi.fn(),
+    removeStoreModel: vi.fn(),
     getProviders: vi.fn(() => []),
     getActiveProvider: vi.fn(() => null),
     setActiveProvider: vi.fn(),
@@ -24,6 +27,9 @@ vi.mock("../../lib/api.js", async (importOriginal) => {
 });
 import {
   listAvailableModels,
+  listStoreModels,
+  installStoreModel,
+  removeStoreModel,
   getProviders,
   getActiveProvider,
   saveProvider,
@@ -47,6 +53,7 @@ describe("SettingsPanel", () => {
     Element.prototype.scrollIntoView = vi.fn();
     getProviders.mockReturnValue([MOCK_PROVIDER]);
     getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+    listStoreModels.mockResolvedValue({ models: [], total_bytes: 0, models_dir: "" });
   });
 
   it("开关默认值：use_llm/allow_asr 勾选，allow_archive/show_emoji/sync_on_complete 不勾选", () => {
@@ -96,13 +103,14 @@ describe("SettingsPanel", () => {
     expect(localStorage.getItem("custom_prompt")).toBeNull();
   });
 
-  it("渲染 6 个分组卡片和对应锚点", () => {
+  it("渲染 7 个分组卡片和对应锚点", () => {
     const wrapper = mountSettingsPanel( { props: { active: true } });
     const anchors = wrapper.findAll(".vs-settings-anchor");
-    expect(anchors).toHaveLength(6);
+    expect(anchors).toHaveLength(7);
     expect(wrapper.find("#sec-appearance").exists()).toBe(true);
     expect(wrapper.find("#sec-llm").exists()).toBe(true);
     expect(wrapper.find("#sec-asr").exists()).toBe(true);
+    expect(wrapper.find("#sec-models").exists()).toBe(true);
     expect(wrapper.find("#sec-summary").exists()).toBe(true);
     expect(wrapper.find("#sec-cookies").exists()).toBe(true);
     expect(wrapper.find("#sec-sync").exists()).toBe(true);
@@ -404,5 +412,90 @@ describe("SettingsPanel validation & cookies", () => {
   it("zhihu cookie label is in Chinese", () => {
     const wrapper = mountSettingsPanel({ props: { active: true } });
     expect(wrapper.text()).toContain("知乎 Cookie");
+  });
+});
+
+describe("SettingsPanel 模型管理", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+    listStoreModels.mockResolvedValue({ models: [], total_bytes: 0, models_dir: "" });
+  });
+
+  it("渲染模型状态徽标", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [
+        { id: "whisper-base", backend: "faster-whisper", status: "installed", installed_bytes: 100, progress: null, error: null },
+        { id: "whisper-tiny", backend: "faster-whisper", status: "not_installed", installed_bytes: 0, progress: null, error: null },
+      ],
+      total_bytes: 100,
+      models_dir: "/tmp/models",
+    });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    expect(wrapper.find("#sec-models").exists()).toBe(true);
+    expect(wrapper.text()).toContain("whisper-base");
+    expect(wrapper.text()).toContain("已安装");
+    expect(wrapper.text()).toContain("未安装");
+  });
+
+  it("安装中显示进度百分比", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [{ id: "whisper-base", backend: "faster-whisper", status: "installing", installed_bytes: 50, progress: 0.42, error: null }],
+      total_bytes: 50,
+      models_dir: "/tmp/models",
+    });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    expect(wrapper.text()).toContain("42%");
+  });
+
+  it("安装按钮触发 installStoreModel 并刷新列表", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [{ id: "whisper-tiny", backend: "faster-whisper", status: "not_installed", installed_bytes: 0, progress: null, error: null }],
+      total_bytes: 0,
+      models_dir: "/tmp/models",
+    });
+    installStoreModel.mockResolvedValue({ status: "started" });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    listStoreModels.mockClear();
+    const btn = wrapper.findAll("button").find((b) => b.text() === "安装");
+    expect(btn).toBeDefined();
+    await btn.trigger("click");
+    await flushPromises();
+    expect(installStoreModel).toHaveBeenCalledWith("whisper-tiny");
+    expect(listStoreModels).toHaveBeenCalled();
+  });
+
+  it("删除按钮触发 removeStoreModel", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [{ id: "whisper-base", backend: "faster-whisper", status: "installed", installed_bytes: 100, progress: null, error: null }],
+      total_bytes: 100,
+      models_dir: "/tmp/models",
+    });
+    removeStoreModel.mockResolvedValue({ status: "ok" });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const btn = wrapper.find("#sec-models").findAll("button").find((b) => b.text() === "删除");
+    expect(btn).toBeDefined();
+    await btn.trigger("click");
+    await flushPromises();
+    expect(removeStoreModel).toHaveBeenCalledWith("whisper-base");
+  });
+
+  it("删除按钮使用 --err token", async () => {
+    listStoreModels.mockResolvedValue({
+      models: [{ id: "whisper-base", backend: "faster-whisper", status: "installed", installed_bytes: 100, progress: null, error: null }],
+      total_bytes: 100,
+      models_dir: "/tmp/models",
+    });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const delBtn = wrapper.find("#sec-models").findAll("button").find((b) => b.text() === "删除");
+    expect(delBtn.attributes("style")).toContain("var(--err)");
   });
 });

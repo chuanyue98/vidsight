@@ -3,7 +3,7 @@ import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import { useAppStore } from "../stores/app.js";
 import { notify, confirmDialog, promptDialog } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
-import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+import { listAvailableModels, listStoreModels, installStoreModel, removeStoreModel, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
 
 const store = useAppStore();
 
@@ -27,6 +27,7 @@ const SECTIONS = [
   { id: "sec-appearance", label: "界面外观" },
   { id: "sec-llm", label: "模型服务" },
   { id: "sec-asr", label: "转写 (ASR)" },
+  { id: "sec-models", label: "模型管理" },
   { id: "sec-summary", label: "总结偏好" },
   { id: "sec-cookies", label: "平台 Cookie" },
   { id: "sec-sync", label: "归档与同步" },
@@ -117,6 +118,85 @@ const ASR_BACKEND_DEFAULTS = {
 const KNOWN_LOCAL_ASR_MODELS = new Set(
   [...ASR_BACKENDS["faster-whisper"], ...ASR_BACKENDS.funasr].map((o) => o.value)
 );
+
+const MODEL_STATUS_LABELS = {
+  installed: "已安装",
+  not_installed: "未安装",
+  installing: "安装中",
+  corrupt: "已损坏",
+  version_mismatch: "版本不符",
+  error: "安装失败",
+};
+
+const storeModels = ref([]);
+const storeTotalBytes = ref(0);
+const storeDir = ref("");
+let storePollTimer = null;
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(1)} ${units[i]}`;
+}
+
+function modelStatusColor(status) {
+  if (status === "installed") return "var(--ok)";
+  if (status === "corrupt" || status === "error") return "var(--err)";
+  if (status === "version_mismatch") return "var(--warn)";
+  if (status === "installing") return "var(--accent)";
+  return "var(--fg-dim)";
+}
+
+function anyInstalling() {
+  return storeModels.value.some((m) => m.status === "installing");
+}
+
+async function fetchStoreModels() {
+  try {
+    const data = await listStoreModels();
+    storeModels.value = data.models || [];
+    storeTotalBytes.value = data.total_bytes || 0;
+    storeDir.value = data.models_dir || "";
+  } catch (err) {
+    notify("获取模型列表失败: " + (err.message || ""), "error");
+  }
+}
+
+function startStorePolling() {
+  stopStorePolling();
+  storePollTimer = setInterval(fetchStoreModels, 2000);
+}
+
+function stopStorePolling() {
+  if (storePollTimer) {
+    clearInterval(storePollTimer);
+    storePollTimer = null;
+  }
+}
+
+async function onInstallModel(id) {
+  try {
+    await installStoreModel(id);
+    notify("开始安装 " + id, "success");
+    await fetchStoreModels();
+    if (anyInstalling()) startStorePolling();
+  } catch (err) {
+    notify(err.message || "安装失败", "error");
+  }
+}
+
+async function onRemoveModel(id) {
+  try {
+    await removeStoreModel(id);
+    notify("已删除 " + id, "success");
+    await fetchStoreModels();
+  } catch (err) {
+    notify(err.message || "删除失败", "error");
+  }
+}
 
 watch(
   () => form.asr_backend,
@@ -290,6 +370,15 @@ async function load() {
 
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
+watch(() => props.active, (v) => {
+  if (v) {
+    fetchStoreModels();
+    if (anyInstalling()) startStorePolling();
+  } else {
+    stopStorePolling();
+  }
+});
+
 function onSaveAll() {
   if (!validateAll()) {
     notify("请修正标红的字段后再保存", "error");
@@ -343,7 +432,16 @@ onMounted(() => {
     if (el) observer.observe(el);
   }
 });
-onBeforeUnmount(() => observer?.disconnect());
+onMounted(() => {
+  if (props.active) {
+    fetchStoreModels();
+    if (anyInstalling()) startStorePolling();
+  }
+});
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  stopStorePolling();
+});
 </script>
 
 <template>
@@ -491,7 +589,7 @@ onBeforeUnmount(() => observer?.disconnect());
             >✓ 已配置</span>
           </div>
         </div>
-<div style="display: flex; gap: 8px; align-self: flex-start; flex-wrap: wrap;">
+        <div style="display: flex; gap: 8px; align-self: flex-start; flex-wrap: wrap;">
           <button
             id="btn-fetch-models"
             type="button"
@@ -726,6 +824,57 @@ onBeforeUnmount(() => observer?.disconnect());
       </div>
 
       <div
+        id="sec-models"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          模型管理
+        </h3>
+        <p style="font-size: 12px; color: var(--fg-dim); margin: 0;">
+          本地 ASR 模型存放在 <code style="font-size: 12px;">{{ storeDir || '…' }}</code>。
+          首次转写时自动下载，也可在此或命令行 <code style="font-size: 12px;">vidsight models install --all</code> 预先安装。
+        </p>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <div
+            v-for="m in storeModels"
+            :key="m.id"
+            style="display: grid; grid-template-columns: 1fr 120px 110px 150px; align-items: center; gap: 10px; padding: 8px 12px; background: var(--ink-2); border-radius: 8px; font-size: 13px;"
+          >
+            <span style="color: var(--fg);">{{ m.id }}</span>
+            <span style="color: var(--fg-dim);">{{ m.backend }}</span>
+            <span style="color: var(--fg-dim);">{{ fmtBytes(m.installed_bytes) }}</span>
+            <span style="display: flex; justify-content: flex-end; align-items: center; gap: 8px;">
+              <span
+                v-if="m.status === 'installing'"
+                style="color: var(--accent); font-size: 12px; white-space: nowrap;"
+              >
+                安装中 {{ Math.round((m.progress || 0) * 100) }}%
+              </span>
+              <span
+                v-else
+                :style="{ color: modelStatusColor(m.status) }"
+                style="font-size: 12px; white-space: nowrap;"
+              >
+                {{ MODEL_STATUS_LABELS[m.status] || m.status }}
+              </span>
+              <button
+                v-if="m.status === 'installed'"
+                style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--err); color: var(--err); background: transparent; border-radius: 6px; cursor: pointer;"
+                @click="onRemoveModel(m.id)"
+              >删除</button>
+              <button
+                v-else-if="m.status !== 'installing'"
+                style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
+                @click="onInstallModel(m.id)"
+              >安装</button>
+            </span>
+          </div>
+        </div>
+        <span style="font-size: 12px; color: var(--fg-dim);">合计: {{ fmtBytes(storeTotalBytes) }}</span>
+      </div>
+
+      <div
         id="sec-summary"
         class="vs-card"
         style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
@@ -797,14 +946,14 @@ onBeforeUnmount(() => observer?.disconnect());
           <label
             class="vs-eyebrow"
             style="display: block; margin-bottom: 6px;"
->知乎 Cookie（仅知乎平台使用，可选）</label>
+          >知乎 Cookie（仅知乎平台使用，可选）</label>
           <textarea
             id="zhihu_cookies"
             v-model="form.zhihu_cookies"
             class="vs-url"
             rows="4"
             style="width: 100%; padding: 8px 12px; resize: vertical; font-family: monospace; font-size: 12px;"
-placeholder="仅解析知乎专栏/收藏夹时使用。粘贴 z_c0=... 或浏览器导出的 Cookie 串"
+            placeholder="仅解析知乎专栏/收藏夹时使用。粘贴 z_c0=... 或浏览器导出的 Cookie 串"
           />
         </div>
       </div>
