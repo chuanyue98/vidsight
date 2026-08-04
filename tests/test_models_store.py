@@ -69,3 +69,65 @@ class TestResolveModelId:
     def test_unknown_funasr_id_raises(self):
         with pytest.raises(VideoSummaryError, match="未知的 ASR 模型"):
             models_store.resolve_funasr_model_id("iic/no-such-model")
+
+
+class TestStatus:
+    def test_not_installed(self):
+        rows = models_store.list_installed()
+        by_id = {r["id"]: r for r in rows}
+        assert by_id["whisper-base"]["status"] == "not_installed"
+        assert by_id["whisper-base"]["installed_bytes"] == 0
+
+    def test_installed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * spec.size_bytes)
+        models_store._write_marker("whisper-tiny", spec.revision)
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "installed"
+        assert row["installed_bytes"] == spec.size_bytes
+
+    def test_corrupt_when_size_mismatch(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * (spec.size_bytes // 10))
+        models_store._write_marker("whisper-tiny", spec.revision)
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "corrupt"
+
+    def test_version_mismatch(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * 1024)
+        models_store._write_marker("whisper-tiny", "deadbeef")
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "version_mismatch"
+
+    def test_missing_marker_is_corrupt(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * 1024)
+        row = next(r for r in models_store.list_installed() if r["id"] == "whisper-tiny")
+        assert row["status"] == "corrupt"
+
+    def test_disk_usage_includes_funasr_cache(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        cache = models_store.funasr_cache_dir()
+        (cache / "vad").write_bytes(b"y" * 1024)
+        assert models_store.disk_usage() == 1024
+
+    def test_verify_reports_uninstalled(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        reports = models_store.verify()
+        assert any(r["id"] == "whisper-tiny" and r["status"] == "not_installed" for r in reports)
+
+    def test_verify_single_unknown_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        with pytest.raises(VideoSummaryError, match="未知的 ASR 模型"):
+            models_store.verify("nope")

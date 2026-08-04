@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,7 +76,7 @@ def models_dir() -> Path:
 
 
 def manifest_path() -> Path:
-    return models_dir() / MANIFEST_FILENAME
+    return Path(__file__).resolve().parents[1] / "models" / MANIFEST_FILENAME
 
 
 def load_manifest() -> dict[str, ModelSpec]:
@@ -132,3 +133,140 @@ def resolve_funasr_model_id(model: str) -> str:
     if key in manifest and manifest[key].backend == "funasr":
         return key
     raise VideoSummaryError(_unknown_model_message(key, manifest))
+
+
+STATUS_INSTALLED = "installed"
+STATUS_NOT_INSTALLED = "not_installed"
+STATUS_INSTALLING = "installing"
+STATUS_CORRUPT = "corrupt"
+STATUS_VERSION_MISMATCH = "version_mismatch"
+STATUS_ERROR = "error"
+
+_MARKER_FILENAME = ".vidsight-model.json"
+_SIZE_TOLERANCE = 0.2
+
+# Registry of in-flight installs (Web install path): model_id -> {"state", "progress", "error"}.
+# list_installed() merges this with the on-disk state so the UI can show progress.
+_INSTALLS: dict[str, dict] = {}
+_INSTALLS_LOCK = threading.Lock()
+
+
+def model_dir(model_id: str) -> Path:
+    return models_dir() / model_id
+
+
+def funasr_cache_dir() -> Path:
+    cache = models_dir() / "funasr" / "_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    for p in path.rglob("*"):
+        if p.is_file() and p.name != _MARKER_FILENAME:
+            try:
+                total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _write_marker(model_id: str, revision: str) -> None:
+    marker = model_dir(model_id) / _MARKER_FILENAME
+    marker.write_text(json.dumps({"revision": revision}), encoding="utf-8")
+
+
+def _read_marker(model_id: str) -> str | None:
+    marker = model_dir(model_id) / _MARKER_FILENAME
+    if not marker.is_file():
+        return None
+    try:
+        return json.loads(marker.read_text(encoding="utf-8")).get("revision")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+
+
+def _size_ok(installed: int, expected: int) -> bool:
+    if expected <= 0:
+        return True
+    return (1 - _SIZE_TOLERANCE) * expected <= installed <= (1 + _SIZE_TOLERANCE) * expected
+
+
+def _check_dir(model_id: str) -> dict:
+    """Inspect the on-disk state of one model (no install registry)."""
+    spec = get_spec(model_id)
+    dest = model_dir(model_id)
+    if not dest.is_dir():
+        return {"status": STATUS_NOT_INSTALLED, "installed_bytes": 0}
+    installed = _dir_size(dest)
+    revision = _read_marker(model_id)
+    if revision is None:
+        status = STATUS_CORRUPT
+    elif revision != spec.revision:
+        status = STATUS_VERSION_MISMATCH
+    elif not _size_ok(installed, spec.size_bytes):
+        status = STATUS_CORRUPT
+    else:
+        status = STATUS_INSTALLED
+    return {"status": status, "installed_bytes": installed}
+
+
+def _ordered_manifest_ids(manifest: dict[str, ModelSpec]) -> list[str]:
+    return [k for k in MANIFEST_IDS if k in manifest] + [k for k in manifest if k not in MANIFEST_IDS]
+
+
+def list_installed() -> list[dict]:
+    manifest = load_manifest()
+    with _INSTALLS_LOCK:
+        installing = dict(_INSTALLS)
+    rows = []
+    for model_id in _ordered_manifest_ids(manifest):
+        spec = manifest[model_id]
+        entry = _check_dir(model_id)
+        progress = None
+        error = None
+        if model_id in installing:
+            info = installing[model_id]
+            if info["state"] == STATUS_INSTALLING:
+                entry["status"] = STATUS_INSTALLING
+                progress = info["progress"]
+            elif info["state"] == STATUS_ERROR:
+                entry["status"] = STATUS_ERROR
+                error = info["error"]
+        rows.append({
+            "id": model_id,
+            "backend": spec.backend,
+            "source": spec.source,
+            "revision": spec.revision,
+            "expected_bytes": spec.size_bytes,
+            "installed_bytes": entry["installed_bytes"],
+            "status": entry["status"],
+            "progress": progress,
+            "error": error,
+        })
+    return rows
+
+
+def verify(model_id: str | None = None) -> list[dict]:
+    manifest = load_manifest()
+    if model_id is not None:
+        if model_id not in manifest:
+            raise VideoSummaryError(_unknown_model_message(model_id, manifest))
+        ids = [model_id]
+    else:
+        ids = _ordered_manifest_ids(manifest)
+    out = []
+    for mid in ids:
+        row = _check_dir(mid)
+        out.append({
+            "id": mid,
+            "status": row["status"],
+            "installed_bytes": row["installed_bytes"],
+            "expected_bytes": manifest[mid].size_bytes,
+        })
+    return out
+
+
+def disk_usage() -> int:
+    return _dir_size(models_dir())
