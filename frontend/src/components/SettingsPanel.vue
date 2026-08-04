@@ -9,10 +9,10 @@ const store = useAppStore();
 
 const theme = ref(localStorage.getItem("vidsight_theme") || "dark");
 
-function onThemeChange() {
-  localStorage.setItem("vidsight_theme", theme.value);
-  document.body.classList.toggle("theme-light", theme.value === "light");
-}
+watch(theme, (val) => {
+  localStorage.setItem("vidsight_theme", val);
+  document.body.classList.toggle("theme-light", val === "light");
+});
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -385,7 +385,7 @@ onBeforeUnmount(() => observer?.disconnect());
               type="radio"
               name="theme-radio"
               :value="'light'"
-              @change="() => onThemeChange()"
+              @change="() => {}"
             >
             <span style="font-size: 13px; color: var(--fg);">浅色</span>
           </label>
@@ -395,7 +395,7 @@ onBeforeUnmount(() => observer?.disconnect());
               type="radio"
               name="theme-radio"
               :value="'dark'"
-              @change="() => onThemeChange()"
+              @change="() => {}"
             >
             <span style="font-size: 13px; color: var(--fg);">深色</span>
           </label>

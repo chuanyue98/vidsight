@@ -2,6 +2,55 @@
 
 Vidsight 是一个本地运行的多平台内容获取、转写和总结工具。它提供 Web 工作台和 CLI 两个入口，适合把公开视频、图文笔记、文章和本地音视频整理成可检索的知识记录。
 
+## 快速上手（AI 助手 / 开发者）
+
+### 项目概览
+
+| 维度 | 说明 |
+|------|------|
+| **技术栈** | 前端 Vue 3 + Vite（热更新），后端 Python FastAPI / Uvicorn |
+| **前端端口** | `127.0.0.1:5173`（开发模式，Vite 代理 `/api` → 后端） |
+| **后端端口** | `127.0.0.1:8527`（FastAPI，生产/开发共用） |
+| **入口文件** | 前端: `frontend/src/main.js` → `App.vue`；后端: `web/app.py` |
+| **状态管理** | Pinia (`frontend/src/stores/app.js`) |
+| **CLI 入口** | `./vidsight` (Python)；`./serve` (Web 服务启动) |
+| **数据库** | SQLite (`library.db`)，FTS5 全文搜索 |
+
+### 启动步骤（开发模式）
+
+```bash
+# 1. 安装依赖（首次）
+./install_local_deps.sh        # 自动安装 ffmpeg / uv / npm 依赖
+
+# 2. 启动后端（端口 8527）
+uv run uvicorn web.app:app --host 127.0.0.1 --port 8527
+
+# 3. 启动前端开发服务器（端口 5173，热更新）
+npm run dev
+
+# 4. 打开浏览器访问
+#    http://127.0.0.1:5173
+```
+
+> 生产模式：直接运行 `./serve`（自动构建前端 + 启动后端，单端口 8527）。
+
+### 需要关注的关键文件
+
+| 文件 | 用途 |
+|------|------|
+| `vite.config.js` | 前端构建配置，含 `/api` 代理目标 |
+| `.env` | API Key 等环境变量（首次需自行填写） |
+| `web/app.py` | FastAPI 路由、SSE、静态文件托管 |
+| `web/analysis.py` | URL / 本地文件分析编排 |
+| `core/asr.py` | 语音转写（faster-whisper / funasr / 云端） |
+| `core/textproc.py` | LLM 摘要、关键词、章节生成 |
+| `frontend/src/stores/app.js` | Pinia 全局状态 |
+| `frontend/src/lib/api.js` | 前端 API 封装 |
+
+### 环境变量
+
+启动前检查 `.env`，至少需要 LLM API Key (`DEEPSEEK_API_KEY` 或等) 用于总结功能。完整变量见下方 [配置](#配置) 节。
+
 ## 功能
 
 - 支持 B 站、抖音、小红书、知乎、微信、X/Twitter，以及 `yt-dlp` 可解析的公开视频链接。
