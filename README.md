@@ -117,6 +117,23 @@ npm run build
 ./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
 ```
 
+### 模型管理（ASR 模型库）
+
+本地 ASR 模型统一存放在项目 `models/` 目录（可用 `VIDSIGHT_MODELS_DIR` 覆盖），由 `core/models_store.py` 统一管理，faster-whisper 与 funasr 不再各自往 `~/.cache` 下载：
+
+```bash
+./vidsight models list               # 查看所有模型状态 / 已装大小
+./vidsight models install --all      # 预装全部模型（首次自动下载，含字节进度）
+./vidsight models install whisper-base
+./vidsight models remove whisper-base
+./vidsight models verify             # 对照清单校验完整性
+```
+
+- 首次转写命中未安装的模型会自动下载；下载失败会给出明确报错与重试命令。
+- `vidsight models install` 会优先从 `~/.cache/huggingface/hub` 直接拷贝已存在的同版本模型（省去重新下载），不删除旧缓存。
+- funasr 的 VAD/标点/说话人子模型会落在 `models/funasr/_cache`。
+- Web 设置页「模型管理」也可查看状态、安装/删除，安装进度实时显示。
+
 ## Agent Skill
 
 让 Claude Code 等 AI 助手直接调用本地 Vidsight 总结视频、检索内容库。安装：
@@ -144,6 +161,7 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_ASR_DEVICE` | `cpu` | Faster Whisper 运行设备 |
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
 | `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
+| `VIDSIGHT_MODELS_DIR` | `models/` | 本地 ASR 模型库目录（可覆盖） |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
 Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模型服务（API Base/Key、模型、温度）、转写 ASR（开关、后端、模型、语言）、总结偏好（LLM 总结开关、要点条数 `0`=自动 5-10 条、emoji、自定义总结要求）、平台 Cookie（知乎）、归档与笔记同步（原始数据归档、Notion/Obsidian/飞书、完成后自动同步）。所有配置保存在浏览器 localStorage，随请求携带。

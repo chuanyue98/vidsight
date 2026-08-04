@@ -1,6 +1,6 @@
 # ASR 模型统一管理（模型库 + 清单 + CLI/Web 管理）Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Give Vidsight a project-owned ASR model store: a committed `models/manifest.json` describing every local model, one `core/models_store.py` that downloads/verifies/removes models into `models/`, plus CLI (`vidsight models …`) and Web (`/api/models`, SettingsPanel「模型管理」) management with visible byte progress. Transcription then hands frameworks a **local path**, so faster-whisper and funasr never hit their own caches again.
 
@@ -64,7 +64,7 @@
 - Consumes: `core.models.VideoSummaryError`.
 - Produces: `models_dir() -> Path`, `manifest_path() -> Path`, `load_manifest() -> dict[str, ModelSpec]`, `get_spec(model_id: str) -> ModelSpec`, `resolve_whisper_model_id(model: str) -> str`, `resolve_funasr_model_id(model: str) -> str`, `MANIFEST_IDS: list[str]`. Later tasks (and Task 4) depend on these names and signatures.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_models_store.py`:
 
@@ -142,12 +142,12 @@ class TestResolveModelId:
             models_store.resolve_funasr_model_id("iic/no-such-model")
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_models_store.py -v`
 Expected: `ModuleNotFoundError: No module named 'core.models_store'` (plus a missing `models/manifest.json`).
 
-- [ ] **Step 3: Create `models/manifest.json`**
+- [x] **Step 3: Create `models/manifest.json`**
 
 ```json
 {
@@ -202,7 +202,7 @@ Expected: `ModuleNotFoundError: No module named 'core.models_store'` (plus a mis
 }
 ```
 
-- [ ] **Step 4: Update `.gitignore`**
+- [x] **Step 4: Update `.gitignore`**
 
 Append to the end of `.gitignore`:
 
@@ -212,7 +212,7 @@ models/
 !models/manifest.json
 ```
 
-- [ ] **Step 5: Create `core/models_store.py` (scaffold)**
+- [x] **Step 5: Create `core/models_store.py` (scaffold)**
 
 ```python
 """Project-owned ASR model store.
@@ -351,12 +351,12 @@ def resolve_funasr_model_id(model: str) -> str:
     raise VideoSummaryError(_unknown_model_message(key, manifest))
 ```
 
-- [ ] **Step 6: Run test to verify it passes**
+- [x] **Step 6: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_models_store.py -v`
 Expected: all pass. Note `test_defaults_to_project_models` asserts `models_dir().name == "models"` — run from the repo root (`conftest.py` puts the repo root on `sys.path`).
 
-- [ ] **Step 7: Lint + commit**
+- [x] **Step 7: Lint + commit**
 
 ```bash
 uv run ruff check core/models_store.py
@@ -381,7 +381,7 @@ git commit -m "feat(models): add ASR model manifest + core/models_store scaffold
   ```
   Status values: `installed` / `not_installed` / `installing` / `corrupt` / `version_mismatch` / `error`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/test_models_store.py`:
 
@@ -448,12 +448,12 @@ class TestStatus:
             models_store.verify("nope")
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_models_store.py::TestStatus -v`
 Expected: FAIL — `AttributeError: module 'core.models_store' has no attribute 'list_installed'`.
 
-- [ ] **Step 3: Implement the status layer**
+- [x] **Step 3: Implement the status layer**
 
 Append to `core/models_store.py` (after `resolve_funasr_model_id`):
 
@@ -597,12 +597,12 @@ def disk_usage() -> int:
     return _dir_size(models_dir())
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_models_store.py::TestStatus -v`
 Expected: all pass. (`test_installed` writes a ~78 MB zero-filled file — a few hundred ms, acceptable.)
 
-- [ ] **Step 5: Lint + commit**
+- [x] **Step 5: Lint + commit**
 
 ```bash
 uv run ruff check core/models_store.py
@@ -623,7 +623,7 @@ git commit -m "feat(models): status layer (list_installed/verify/disk_usage)"
 - Consumes: Task 2 status layer, `_hf_cache_root()` (defined here).
 - Produces: `ensure(model_id: str, progress_cb=None) -> Path`, `install(model_id: str, progress_cb=None) -> Path`, `remove(model_id: str) -> None`, `get_spec()` stays public. `progress_cb` signature is `(current_bytes: int, total_bytes: int) -> None`. Task 4 uses `ensure`/`resolve_whisper_model_id`/`resolve_funasr_model_id`/`funasr_cache_dir`; Task 5 uses `list_installed`/`install`/`remove`/`verify`/`load_manifest`/`models_dir`; Task 6 uses `list_installed`/`disk_usage`/`models_dir`/`get_spec`/`install`/`remove`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/test_models_store.py`:
 
@@ -782,12 +782,12 @@ def test_core_reexports_models_store_api():
 
 Also add `from unittest.mock import patch` to the imports at the top of `tests/test_models_store.py`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_models_store.py::TestEnsureInstallRemove -v`
 Expected: FAIL — `AttributeError: module 'core.models_store' has no attribute 'ensure'`.
 
-- [ ] **Step 3: Implement install/ensure/remove + download + adoption + locks**
+- [x] **Step 3: Implement install/ensure/remove + download + adoption + locks**
 
 Append to `core/models_store.py` (after `disk_usage`):
 
@@ -997,12 +997,12 @@ and in `__all__` (after the `# asr` section):
     "verify",
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_models_store.py -v`
 Expected: all pass.
 
-- [ ] **Step 5: Lint + commit**
+- [x] **Step 5: Lint + commit**
 
 ```bash
 uv run ruff check core/models_store.py core/__init__.py
@@ -1022,7 +1022,7 @@ git commit -m "feat(models): install/ensure/remove with download, HF-cache adopt
 - Consumes: `models_store.ensure` (Task 3), `resolve_whisper_model_id` / `resolve_funasr_model_id` / `funasr_cache_dir` (Task 1/2).
 - Produces: `get_whisper_model(model: str, progress_callback=None) -> Any` — now downloads via the store and passes a local path to `WhisperModel`. `transcribe_with_funasr(...)` now passes the store's local path into the worker; the worker subprocess env gains `MODELSCOPE_CACHE`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/test_asr.py`:
 
@@ -1145,12 +1145,12 @@ from core.asr import (
 
 (keep the existing import list, just add `_FunASRWorker` and `transcribe_with_funasr`) and `from core import models_store`.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_asr.py -v`
 Expected: `TestGetWhisperModelStorePath` FAILs (old signature / `ModuleNotFoundError` on `core.asr._ensure_model`); the existing `TestGetWhisperModel` tests also FAIL because `WhisperModel` is now called with a store path.
 
-- [ ] **Step 3: Update the existing `TestGetWhisperModel` tests**
+- [x] **Step 3: Update the existing `TestGetWhisperModel` tests**
 
 Replace the body of the six tests that assert the `WhisperModel` call args so they patch the store instead. Replace `tests/test_asr.py` from `class TestGetWhisperModel:` through `test_cache_hit_keeps_model_resident` with:
 
@@ -1308,7 +1308,7 @@ class TestGetWhisperModel:
         assert len(_WHISPER_MODELS) == 2
 ```
 
-- [ ] **Step 4: Implement `core/asr.py` changes**
+- [x] **Step 4: Implement `core/asr.py` changes**
 
 At the top of `core/asr.py`, after `from core.net import download_audio`, add:
 
@@ -1403,12 +1403,12 @@ In `_FunASRWorker._ensure_alive`, set `MODELSCOPE_CACHE` on the subprocess env. 
                 )
 ```
 
-- [ ] **Step 5: Run the tests**
+- [x] **Step 5: Run the tests**
 
 Run: `uv run pytest tests/test_asr.py -v`
 Expected: all pass (both the rewritten `TestGetWhisperModel` and the new store-path tests).
 
-- [ ] **Step 6: Run the full suite + lint**
+- [x] **Step 6: Run the full suite + lint**
 
 ```bash
 uv run pytest -q
@@ -1417,7 +1417,7 @@ uv run ruff check core/asr.py
 
 Expected: full suite green (other modules patch `core.asr.get_whisper_model` / `web.analysis.transcribe_audio`, so they are unaffected).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add core/asr.py tests/test_asr.py
@@ -1438,7 +1438,7 @@ git commit -m "feat(asr): transcribe via project model store (local paths, no fr
 - Consumes: `models_store.list_installed`, `models_store.install`, `models_store.remove`, `models_store.verify`, `models_store.load_manifest`, `models_store.models_dir` (Tasks 1–3).
 - Produces: `cli.models.main(argv: list[str] | None = None) -> int`; `cli/__main__.py` dispatches `models` to it.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_cli_models.py`:
 
@@ -1526,12 +1526,12 @@ And append to `tests/test_cli.py`:
             mock.assert_called_once_with(["list"])
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_cli_models.py tests/test_cli.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'cli.models'`.
 
-- [ ] **Step 3: Implement `cli/models.py`**
+- [x] **Step 3: Implement `cli/models.py`**
 
 ```python
 from __future__ import annotations
@@ -1677,7 +1677,7 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 ```
 
-- [ ] **Step 4: Wire dispatch in `cli/__main__.py`**
+- [x] **Step 4: Wire dispatch in `cli/__main__.py`**
 
 Replace the imports block:
 
@@ -1714,12 +1714,12 @@ Examples:
 """
 ```
 
-- [ ] **Step 5: Run the tests**
+- [x] **Step 5: Run the tests**
 
 Run: `uv run pytest tests/test_cli_models.py tests/test_cli.py -v`
 Expected: all pass.
 
-- [ ] **Step 6: Lint + commit**
+- [x] **Step 6: Lint + commit**
 
 ```bash
 uv run ruff check cli/models.py cli/__main__.py
@@ -1740,7 +1740,7 @@ git commit -m "feat(cli): vidsight models list/install/remove/verify"
 - Consumes: `models_store.get_spec`, `models_store.list_installed`, `models_store.disk_usage`, `models_store.models_dir`, `models_store.install`, `models_store.remove` (Tasks 1–3); `run_in_threadpool` and `BackgroundTasks` (already used in `web/app.py`).
 - Produces: `GET /api/models` → `{"models": [...], "total_bytes": int, "models_dir": str}`; `POST /api/models/install` `{model_id}` → `{"status": "started", "model_id"}` (validates id, then installs in a background task, error surfaces in the next `GET`); `POST /api/models/remove` `{model_id}` → `{"status": "ok", "model_id"}`. These are what Task 7's frontend calls.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_web_models.py`:
 
@@ -1833,12 +1833,12 @@ async def test_remove_unknown_model_400(client):
     assert "未知的 ASR 模型" in resp.json()["detail"]
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_web_models.py -v`
 Expected: FAIL — routes 404 (`No route matches those names` / assertion failures on 404).
 
-- [ ] **Step 3: Add request schemas to `web/schemas.py`**
+- [x] **Step 3: Add request schemas to `web/schemas.py`**
 
 Append at the end of `web/schemas.py`:
 
@@ -1851,7 +1851,7 @@ class ModelRemoveRequest(BaseModel):
     model_id: str
 ```
 
-- [ ] **Step 4: Add routes to `web/app.py`**
+- [x] **Step 4: Add routes to `web/app.py`**
 
 Add `models_store` to the `core` import block in `web/app.py`:
 
@@ -1899,12 +1899,12 @@ async def remove_store_model(request: ModelRemoveRequest):
     return {"status": "ok", "model_id": request.model_id}
 ```
 
-- [ ] **Step 5: Run the test**
+- [x] **Step 5: Run the test**
 
 Run: `uv run pytest tests/test_web_models.py -v`
 Expected: all pass.
 
-- [ ] **Step 6: Lint + commit**
+- [x] **Step 6: Lint + commit**
 
 ```bash
 uv run ruff check web/app.py web/schemas.py
@@ -1926,7 +1926,7 @@ git commit -m "feat(web): /api/models list/install/remove for the ASR model stor
 - Consumes: `GET/POST /api/models` routes (Task 6).
 - Produces: `listStoreModels()`, `installStoreModel(modelId)`, `removeStoreModel(modelId)` in `frontend/src/lib/api.js`; a `#sec-models` card in SettingsPanel listing every manifest model with a status badge, installed size, and 安装/删除 buttons, polling `GET /api/models` every 2 s while any install is running.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `frontend/src/lib/__tests__/api.spec.js`, add the three helpers to the import list and append a describe block:
 
@@ -2066,12 +2066,12 @@ describe("SettingsPanel 模型管理", () => {
 });
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `npm test`
 Expected: FAIL — `listStoreModels is not a function` / no `#sec-models` in SettingsPanel.
 
-- [ ] **Step 3: Add the api.js helpers**
+- [x] **Step 3: Add the api.js helpers**
 
 Append to `frontend/src/lib/api.js`:
 
@@ -2102,7 +2102,7 @@ export const removeStoreModel = (modelId) =>
   );
 ```
 
-- [ ] **Step 4: Add the「模型管理」section to `SettingsPanel.vue`**
+- [x] **Step 4: Add the「模型管理」section to `SettingsPanel.vue`**
 
 Script changes:
 
@@ -2284,12 +2284,12 @@ Template: insert a new card right after the closing `</div>` of the `sec-asr` ca
 
 Note: the design tokens `--ok` / `--warn` may not exist; check `frontend/src/tokens.css`. If they don't exist, use `var(--accent)` for installed and `var(--fg-dim)` for version_mismatch — do NOT invent new tokens.
 
-- [ ] **Step 5: Run the tests**
+- [x] **Step 5: Run the tests**
 
 Run: `npm test`
 Expected: all pass (including the updated 7-anchor assertion and the new 模型管理 describe).
 
-- [ ] **Step 6: Lint, typecheck, build**
+- [x] **Step 6: Lint, typecheck, build**
 
 ```bash
 npm run lint
@@ -2299,7 +2299,7 @@ npm run build
 
 Expected: clean lint, typecheck passes, build succeeds (`vite build` + postbuild). This build populates `web/static/` for the manual check in Task 8.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add frontend/src/lib/api.js frontend/src/components/SettingsPanel.vue frontend/src/lib/__tests__/api.spec.js frontend/src/components/__tests__/SettingsPanel.spec.js
@@ -2316,7 +2316,7 @@ git commit -m "feat(web): SettingsPanel 模型管理 section + store api helpers
 **Interfaces:**
 - Consumes: everything from Tasks 1–7.
 
-- [ ] **Step 1: Document the model store in `README.md`**
+- [x] **Step 1: Document the model store in `README.md`**
 
 In the `## 配置` section, add two env rows to the table:
 
@@ -2345,7 +2345,7 @@ After the CLI code block in `## CLI`, add a subsection:
 - Web 设置页「模型管理」也可查看状态、安装/删除，安装进度实时显示。
 ```
 
-- [ ] **Step 2: Full backend suite + lint**
+- [x] **Step 2: Full backend suite + lint**
 
 ```bash
 uv run pytest -q
@@ -2354,7 +2354,7 @@ uv run ruff check .
 
 Expected: all green, no ruff findings.
 
-- [ ] **Step 3: Frontend suite + build**
+- [x] **Step 3: Frontend suite + build**
 
 ```bash
 npm test
@@ -2374,7 +2374,7 @@ Expected: all vitest pass; build succeeds.
 
 Expected: `whisper-base` is first `not_installed`, then `install` adopts instantly from `~/.cache/huggingface/hub/models--Systran--faster-whisper-base` (no download), and `list`/`verify` report `已安装`/`installed`.
 
-- [ ] **Step 5: Manual Web smoke test**
+- [x] **Step 5: Manual Web smoke test**
 
 Start the backend (`./serve` or uvicorn on 8527), open the SettingsPanel「模型管理」section, and confirm the manifest models render, install/remove buttons work, and an in-progress install shows a percentage.
 
