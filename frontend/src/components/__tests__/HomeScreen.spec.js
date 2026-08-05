@@ -31,6 +31,17 @@ describe("HomeScreen", () => {
     expect(wrapper.emitted("open")).toEqual([["v1"]]);
   });
 
+  it("查看全部按钮在存在记录时显示，点击发出 browse-library", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [ITEM], total: 1 } });
+    await wrapper.get("#btn-recent-view-all").trigger("click");
+    expect(wrapper.emitted("browse-library")).toEqual([[]]);
+  });
+
+  it("没有记录时不显示查看全部按钮", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    expect(wrapper.find("#btn-recent-view-all").exists()).toBe(false);
+  });
+
   it("clicking a source chip opens the platform's site in a new tab without populating the URL input", async () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });

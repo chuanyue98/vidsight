@@ -7,7 +7,7 @@ const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
 });
-const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings"]);
+const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings", "browse-library"]);
 
 // 新用户引导：若当前 provider 没填 API Key，解析时 LLM 总结会失败。
 // 在首页顶部展示一条温和的 banner，引导用户前往设置。用户可关闭，
@@ -317,6 +317,16 @@ function onResolvePlaylist() {
           class="vs-mono"
           style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;"
         >共 {{ total }} 条</span>
+        <button
+          v-if="items.length > 0"
+          id="btn-recent-view-all"
+          class="vs-btn ghost sm"
+          type="button"
+          @click="emit('browse-library')"
+        >
+          查看全部
+          <span class="material-symbols-outlined mi-sm">arrow_forward</span>
+        </button>
       </div>
       <div
         id="recent-grid"

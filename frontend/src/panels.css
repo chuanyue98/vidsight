@@ -1084,7 +1084,21 @@
     padding: 0 4px;
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
+  .vs-mobile-nav-btn {
+    min-height: 44px;
+  }
   body {
     padding-bottom: 56px;
+  }
+  /* Touch ergonomics: on mobile every tappable control must have a ≥44px hit
+     area. Icon-only ghost buttons (drawer/toolbar close, side tools) get extra
+     padding so their invisible ripple zone meets that minimum. */
+  .vs-btn.icon, .vs-banner-close {
+    width: 44px;
+    height: 44px;
+  }
+  .vs-side-tool {
+    width: 44px;
+    height: 44px;
   }
 }
