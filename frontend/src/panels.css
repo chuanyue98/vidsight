@@ -422,14 +422,17 @@
     padding: 10px;
 }
 
-/* actionable empty states */
-.vs-library-empty {
+/* shared actionable empty state (VidsightEmpty.vue) */
+.vs-empty {
     flex: 1; display: flex; flex-direction: column;
     align-items: center; justify-content: center;
     color: var(--fg-muted); gap: 6px;
+    text-align: center;
 }
-.vs-library-empty-icon { font-size: 48px; margin-bottom: 8px; opacity: 0.3; }
-.vs-library-empty-hint { font-size: 12px; margin: 0 0 8px; }
+.vs-empty-icon { font-size: 48px; margin-bottom: 8px; opacity: 0.3; }
+.vs-empty-title { margin: 0; font-size: 14px; color: var(--fg-2); }
+.vs-empty-message { font-size: 12px; margin: 0 0 8px; color: var(--fg-muted); }
+.vs-empty-actions { margin-top: 4px; display: flex; gap: 8px; }
 
 @keyframes skeleton-pulse {
   0%, 100% { opacity: 0.4; }

@@ -480,32 +480,40 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
   </div>
   <div
     v-else-if="hasActiveFilter"
-    class="vs-library-empty"
+    class="vs-empty"
   >
-    <span class="material-symbols-outlined vs-library-empty-icon">inventory_2</span>
-    <p>没有找到匹配的记录</p>
-    <p class="vs-library-empty-hint">
+    <span class="material-symbols-outlined vs-empty-icon">inventory_2</span>
+    <p class="vs-empty-title">
+      没有找到匹配的记录
+    </p>
+    <p class="vs-empty-message">
       试试其他关键词，或清除当前筛选。
     </p>
-    <button
-      id="btn-library-clear-filters"
-      class="vs-btn sm"
-      type="button"
-      @click="clearFilters"
-    >
-      清除筛选
-    </button>
+    <div class="vs-empty-actions">
+      <button
+        id="btn-library-clear-filters"
+        class="vs-btn sm"
+        type="button"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
+    </div>
   </div>
   <div
     v-else
-    class="vs-library-empty"
+    class="vs-empty"
   >
-    <span class="material-symbols-outlined vs-library-empty-icon">video_library</span>
-    <p>还没有任何记录</p>
-    <a
-      id="btn-library-go-home"
-      class="vs-btn sm primary"
-      href="#/"
-    >回到首页，开始你的第一条解析</a>
+    <span class="material-symbols-outlined vs-empty-icon">video_library</span>
+    <p class="vs-empty-title">
+      还没有任何记录
+    </p>
+    <div class="vs-empty-actions">
+      <a
+        id="btn-library-go-home"
+        class="vs-btn sm primary"
+        href="#/"
+      >回到首页，开始你的第一条解析</a>
+    </div>
   </div>
 </template>

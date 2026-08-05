@@ -334,9 +334,17 @@ function onResolvePlaylist() {
       >
         <div
           v-if="items.length === 0"
-          style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;"
+          style="grid-column: 1/-1;"
         >
-          暂无历史记录
+          <div class="vs-empty">
+            <span class="material-symbols-outlined vs-empty-icon">inbox</span>
+            <p class="vs-empty-title">
+              暂无历史记录
+            </p>
+            <p class="vs-empty-message">
+              粘贴一个链接，开始你的第一条解析。
+            </p>
+          </div>
         </div>
         <button
           v-for="item in recentItems"
