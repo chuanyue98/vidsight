@@ -871,7 +871,7 @@ onBeforeUnmount(() => {
                     height: '100%',
                     background: 'var(--accent)',
                   }"
-                ></div>
+                />
               </div>
               <span style="color: var(--accent); font-size: 12px;">
                 {{ Math.round((selectedStoreModel.progress || 0) * 100) }}%
@@ -881,17 +881,23 @@ onBeforeUnmount(() => {
               v-else-if="selectedStoreModel.status === 'installed'"
               style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--err); color: var(--err); background: transparent; border-radius: 6px; cursor: pointer;"
               @click="onRemoveModel(selectedStoreModel.id)"
-            >删除</button>
+            >
+              删除
+            </button>
             <button
               v-else-if="selectedStoreModel.status === 'not_installed'"
               style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
               @click="onInstallModel(selectedStoreModel.id)"
-            >安装</button>
+            >
+              安装
+            </button>
             <button
               v-else
               style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
               @click="onInstallModel(selectedStoreModel.id)"
-            >重新安装</button>
+            >
+              重新安装
+            </button>
             <span
               v-if="selectedStoreModel.error"
               style="color: var(--err); font-size: 12px;"
