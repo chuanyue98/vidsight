@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
+import VidsightEmpty from "./VidsightEmpty.vue";
 import {
   CATEGORY_OPTIONS,
 } from "../lib/content.js";
@@ -478,18 +479,13 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       {{ loadingMore ? '加载中...' : `加载更多（已显示 ${items.length} / ${total}）` }}
     </button>
   </div>
-  <div
+  <VidsightEmpty
     v-else-if="hasActiveFilter"
-    class="vs-empty"
+    icon="inventory_2"
+    title="没有找到匹配的记录"
+    message="试试其他关键词，或清除当前筛选。"
   >
-    <span class="material-symbols-outlined vs-empty-icon">inventory_2</span>
-    <p class="vs-empty-title">
-      没有找到匹配的记录
-    </p>
-    <p class="vs-empty-message">
-      试试其他关键词，或清除当前筛选。
-    </p>
-    <div class="vs-empty-actions">
+    <template #actions>
       <button
         id="btn-library-clear-filters"
         class="vs-btn sm"
@@ -498,22 +494,19 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       >
         清除筛选
       </button>
-    </div>
-  </div>
-  <div
+    </template>
+  </VidsightEmpty>
+  <VidsightEmpty
     v-else
-    class="vs-empty"
+    icon="video_library"
+    title="还没有任何记录"
   >
-    <span class="material-symbols-outlined vs-empty-icon">video_library</span>
-    <p class="vs-empty-title">
-      还没有任何记录
-    </p>
-    <div class="vs-empty-actions">
+    <template #actions>
       <a
         id="btn-library-go-home"
         class="vs-btn sm primary"
         href="#/"
       >回到首页，开始你的第一条解析</a>
-    </div>
-  </div>
+    </template>
+  </VidsightEmpty>
 </template>

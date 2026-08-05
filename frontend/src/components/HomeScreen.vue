@@ -2,6 +2,7 @@
 import { reactive, ref, computed } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getActiveProvider } from "../lib/api.js";
+import VidsightEmpty from "./VidsightEmpty.vue";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
@@ -336,15 +337,11 @@ function onResolvePlaylist() {
           v-if="items.length === 0"
           style="grid-column: 1/-1;"
         >
-          <div class="vs-empty">
-            <span class="material-symbols-outlined vs-empty-icon">inbox</span>
-            <p class="vs-empty-title">
-              暂无历史记录
-            </p>
-            <p class="vs-empty-message">
-              粘贴一个链接，开始你的第一条解析。
-            </p>
-          </div>
+          <VidsightEmpty
+            icon="inbox"
+            title="暂无历史记录"
+            message="粘贴一个链接，开始你的第一条解析。"
+          />
         </div>
         <button
           v-for="item in recentItems"
