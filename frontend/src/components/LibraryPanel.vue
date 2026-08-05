@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
+import VidsightEmpty from "./VidsightEmpty.vue";
 import {
   CATEGORY_OPTIONS,
 } from "../lib/content.js";
@@ -95,7 +96,12 @@ watch(() => store.libraryRefreshTick, load);
 watch([platform, category, dateRange], load);
 
 const debouncedLoad = debounce(load, 300);
+// clearFilters() resets all four inputs at once; the platform/category/date
+// watcher fires an immediate load, so skip the debounced query load that
+// would otherwise duplicate the same request ~300ms later.
+let skipNextDebounce = false;
 watch(query, (_newVal, _oldVal, onCleanup) => {
+  if (skipNextDebounce) { skipNextDebounce = false; return; }
   debouncedLoad();
   onCleanup(() => debouncedLoad.cancel());
 });
@@ -127,6 +133,20 @@ function toggleSelectAll() {
 
 function openDetail(id) {
   emit("open", id);
+}
+
+function clearFilters() {
+  // Only suppress the redundant debounced query load when the three select
+  // filters actually changed (they trigger an immediate load themselves).
+  // If the query was the only active filter, its own debounced load is the
+  // single fetch we want to keep.
+  const queryChanged = query.value !== "";
+  const selectsChanged = platform.value !== "" || category.value !== "" || dateRange.value !== "";
+  query.value = "";
+  platform.value = "";
+  category.value = "";
+  dateRange.value = "";
+  if (queryChanged && selectsChanged) skipNextDebounce = true;
 }
 
 const exporting = ref(false);
@@ -471,27 +491,34 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       {{ loadingMore ? '加载中...' : `加载更多（已显示 ${items.length} / ${total}）` }}
     </button>
   </div>
-  <div
+  <VidsightEmpty
     v-else-if="hasActiveFilter"
-    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
+    icon="inventory_2"
+    title="没有找到匹配的记录"
+    message="试试其他关键词，或清除当前筛选。"
   >
-    <span
-      class="material-symbols-outlined"
-      style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;"
-    >inventory_2</span>
-    <p>没有找到匹配的记录</p>
-  </div>
-  <div
+    <template #actions>
+      <button
+        id="btn-library-clear-filters"
+        class="vs-btn sm"
+        type="button"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
+    </template>
+  </VidsightEmpty>
+  <VidsightEmpty
     v-else
-    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
+    icon="video_library"
+    title="还没有任何记录"
   >
-    <span
-      class="material-symbols-outlined"
-      style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;"
-    >video_library</span>
-    <p>还没有任何记录</p>
-    <p style="font-size: 12px; margin-top: 4px;">
-      回到首页粘贴一个链接，开始你的第一条解析
-    </p>
-  </div>
+    <template #actions>
+      <a
+        id="btn-library-go-home"
+        class="vs-btn sm primary"
+        href="#/"
+      >回到首页，开始你的第一条解析</a>
+    </template>
+  </VidsightEmpty>
 </template>

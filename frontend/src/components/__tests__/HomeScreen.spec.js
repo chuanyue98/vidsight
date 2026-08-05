@@ -31,6 +31,17 @@ describe("HomeScreen", () => {
     expect(wrapper.emitted("open")).toEqual([["v1"]]);
   });
 
+  it("查看全部按钮在存在记录时显示，点击发出 browse-library", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [ITEM], total: 1 } });
+    await wrapper.get("#btn-recent-view-all").trigger("click");
+    expect(wrapper.emitted("browse-library")).toEqual([[]]);
+  });
+
+  it("没有记录时不显示查看全部按钮", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    expect(wrapper.find("#btn-recent-view-all").exists()).toBe(false);
+  });
+
   it("clicking a source chip opens the platform's site in a new tab without populating the URL input", async () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
@@ -104,6 +115,15 @@ describe("HomeScreen", () => {
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     await wrapper.get("#local-file-input").trigger("change");
     expect(wrapper.emitted("upload")).toEqual([[file]]);
+  });
+
+  it("配置 banner 可关闭，关闭后不再显示", async () => {
+    localStorage.clear();
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    expect(wrapper.find("#home-config-banner").exists()).toBe(true);
+    await wrapper.get("#btn-config-banner-close").trigger("click");
+    expect(wrapper.find("#home-config-banner").exists()).toBe(false);
+    localStorage.clear();
   });
 });
 

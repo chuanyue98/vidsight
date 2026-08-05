@@ -2,19 +2,28 @@
 import { reactive, ref, computed } from "vue";
 import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getActiveProvider } from "../lib/api.js";
+import VidsightEmpty from "./VidsightEmpty.vue";
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
 });
-const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings"]);
+const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings", "browse-library"]);
 
 // 新用户引导：若当前 provider 没填 API Key，解析时 LLM 总结会失败。
-// 在首页顶部展示一条温和的 banner，引导用户前往设置。
+// 在首页顶部展示一条温和的 banner，引导用户前往设置。用户可关闭，
+// 关闭后持久化，避免每次都打扰。
 const llmReady = computed(() => {
   const provider = getActiveProvider();
   return !!(provider && provider.api_key);
 });
+
+const configBannerDismissed = ref(localStorage.getItem("vidsight_config_banner_dismissed") === "1");
+const showConfigBanner = computed(() => !llmReady.value && !configBannerDismissed.value);
+function dismissConfigBanner() {
+  configBannerDismissed.value = true;
+  try { localStorage.setItem("vidsight_config_banner_dismissed", "1"); } catch { /* quota exceeded */ }
+}
 
 const url = ref("");
 const urlError = ref("");
@@ -119,7 +128,7 @@ function onResolvePlaylist() {
 <template>
   <div class="inner">
     <div
-      v-if="!llmReady"
+      v-if="showConfigBanner"
       id="home-config-banner"
       class="vs-config-banner"
       role="status"
@@ -143,6 +152,18 @@ function onResolvePlaylist() {
         @click="emit('open-settings')"
       >
         前往设置
+      </button>
+      <button
+        id="btn-config-banner-close"
+        class="vs-banner-close"
+        type="button"
+        aria-label="关闭提示"
+        @click="dismissConfigBanner"
+      >
+        <span
+          class="material-symbols-outlined"
+          style="font-size: 18px;"
+        >close</span>
       </button>
     </div>
     <span class="vs-eyebrow">新建解析</span>
@@ -297,6 +318,16 @@ function onResolvePlaylist() {
           class="vs-mono"
           style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;"
         >共 {{ total }} 条</span>
+        <button
+          v-if="items.length > 0"
+          id="btn-recent-view-all"
+          class="vs-btn ghost sm"
+          type="button"
+          @click="emit('browse-library')"
+        >
+          查看全部
+          <span class="material-symbols-outlined mi-sm">arrow_forward</span>
+        </button>
       </div>
       <div
         id="recent-grid"
@@ -304,9 +335,13 @@ function onResolvePlaylist() {
       >
         <div
           v-if="items.length === 0"
-          style="grid-column: 1/-1; padding: 20px; color:var(--fg-muted); font-size:12px; border:1px dashed var(--line); border-radius:8px; text-align:center;"
+          style="grid-column: 1/-1;"
         >
-          暂无历史记录
+          <VidsightEmpty
+            icon="inbox"
+            title="暂无历史记录"
+            message="粘贴一个链接，开始你的第一条解析。"
+          />
         </div>
         <button
           v-for="item in recentItems"

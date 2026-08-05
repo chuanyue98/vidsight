@@ -414,6 +414,7 @@ defineExpose({
           @resolve-list="onResolveList"
           @open="viewDetail"
           @open-settings="showScreen('settings')"
+          @browse-library="loadLibrary(); showScreen('library')"
         />
       </section>
 

@@ -18,6 +18,29 @@
   line-height: 1.55; margin-bottom: 26px;
 }
 
+/* first-run config banner — gentle, non-blocking, dismissible */
+.vs-config-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  margin-bottom: 22px;
+  border: 1px solid rgba(224, 163, 64, 0.28);
+  border-radius: 10px;
+  background: rgba(224, 163, 64, 0.08);
+}
+.vs-banner-close {
+  flex-shrink: 0;
+  width: 28px; height: 28px;
+  border: 0; background: transparent;
+  color: var(--fg-subtle);
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  align-self: center;
+}
+.vs-banner-close:hover { background: var(--bg-hover); color: var(--fg); }
+
 /* big URL input */
 .vs-url-lg {
   display: flex; align-items: center; gap: 10px;
@@ -398,6 +421,18 @@
     width: 120px;
     padding: 10px;
 }
+
+/* shared actionable empty state (VidsightEmpty.vue) */
+.vs-empty {
+    flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    color: var(--fg-muted); gap: 6px;
+    text-align: center;
+}
+.vs-empty-icon { font-size: 48px; margin-bottom: 8px; opacity: 0.3; }
+.vs-empty-title { margin: 0; font-size: 14px; color: var(--fg-2); }
+.vs-empty-message { font-size: 12px; margin: 0 0 8px; color: var(--fg-muted); }
+.vs-empty-actions { margin-top: 4px; display: flex; gap: 8px; }
 
 @keyframes skeleton-pulse {
   0%, 100% { opacity: 0.4; }
@@ -1047,12 +1082,26 @@
     bottom: 0;
     z-index: 50;
     height: 56px;
-    background: var(--surface);
+    background: var(--ink-2);
     border-top: 1px solid var(--line);
     padding: 0 4px;
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
+  .vs-mobile-nav-btn {
+    min-height: 44px;
+  }
   body {
     padding-bottom: 56px;
+  }
+  /* Touch ergonomics: on mobile every tappable control must have a ≥44px hit
+     area. Icon-only ghost buttons (drawer/toolbar close, side tools) get extra
+     padding so their invisible ripple zone meets that minimum. */
+  .vs-btn.icon, .vs-banner-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .vs-side-tool {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
