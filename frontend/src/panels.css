@@ -1047,7 +1047,7 @@
     bottom: 0;
     z-index: 50;
     height: 56px;
-    background: var(--surface);
+    background: var(--ink-2);
     border-top: 1px solid var(--line);
     padding: 0 4px;
     padding-bottom: env(safe-area-inset-bottom, 0);
