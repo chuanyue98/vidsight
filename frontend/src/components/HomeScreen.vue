@@ -321,7 +321,7 @@ function onResolvePlaylist() {
               loading="lazy"
               referrerpolicy="no-referrer"
               style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
-                @error="onImgError(item.id)"
+              @error="onImgError(item.id)"
             >
             <div
               v-else
