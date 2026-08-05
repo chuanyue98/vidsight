@@ -96,7 +96,12 @@ watch(() => store.libraryRefreshTick, load);
 watch([platform, category, dateRange], load);
 
 const debouncedLoad = debounce(load, 300);
+// clearFilters() resets all four inputs at once; the platform/category/date
+// watcher fires an immediate load, so skip the debounced query load that
+// would otherwise duplicate the same request ~300ms later.
+let skipNextDebounce = false;
 watch(query, (_newVal, _oldVal, onCleanup) => {
+  if (skipNextDebounce) { skipNextDebounce = false; return; }
   debouncedLoad();
   onCleanup(() => debouncedLoad.cancel());
 });
@@ -131,10 +136,17 @@ function openDetail(id) {
 }
 
 function clearFilters() {
+  // Only suppress the redundant debounced query load when the three select
+  // filters actually changed (they trigger an immediate load themselves).
+  // If the query was the only active filter, its own debounced load is the
+  // single fetch we want to keep.
+  const queryChanged = query.value !== "";
+  const selectsChanged = platform.value !== "" || category.value !== "" || dateRange.value !== "";
   query.value = "";
   platform.value = "";
   category.value = "";
   dateRange.value = "";
+  if (queryChanged && selectsChanged) skipNextDebounce = true;
 }
 
 const exporting = ref(false);

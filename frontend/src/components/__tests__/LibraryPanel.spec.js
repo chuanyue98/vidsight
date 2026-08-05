@@ -84,8 +84,11 @@ describe("LibraryPanel", () => {
 
     expect(wrapper.text()).toContain("没有找到匹配的记录");
     const clearBtn = wrapper.get("#btn-library-clear-filters");
+    listAnalyses.mockClear();
     await clearBtn.trigger("click");
+    vi.advanceTimersByTime(500);
     await flushPromises();
+    expect(listAnalyses).toHaveBeenCalledTimes(1);
     expect(wrapper.find("#btn-library-go-home").exists()).toBe(true);
   });
 
