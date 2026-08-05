@@ -611,7 +611,6 @@ defineExpose({
             v-if="playerKind === 'iframe'"
             id="wb-player"
             ref="playerRef"
-            title="视频播放器"
             style="position:absolute; inset:0; width:100%; height:100%; border:0;"
             :src="embedSrc"
             :title="video?.title ? `视频播放器：${video.title}` : '视频播放器'"

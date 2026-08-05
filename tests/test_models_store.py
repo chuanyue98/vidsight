@@ -245,6 +245,7 @@ class TestEnsureInstallRemove:
         assert row["error"] is None
 
     def test_funasr_download_uses_modelscope(self, tmp_path, monkeypatch):
+        pytest.importorskip("modelscope")
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         spec = models_store.get_spec("funasr-sensevoice-small")
 
