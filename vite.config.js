@@ -13,8 +13,14 @@ export default defineConfig(({ command }) => {
     },
     server: {
       proxy: {
-        "/api": apiTarget,
-        "/static": apiTarget
+        "/api": {
+          target: apiTarget,
+          xfwd: true
+        },
+        "/static": {
+          target: apiTarget,
+          xfwd: true
+        }
       }
     }
   };

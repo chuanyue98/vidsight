@@ -2,6 +2,55 @@
 
 Vidsight 是一个本地运行的多平台内容获取、转写和总结工具。它提供 Web 工作台和 CLI 两个入口，适合把公开视频、图文笔记、文章和本地音视频整理成可检索的知识记录。
 
+## 快速上手（AI 助手 / 开发者）
+
+### 项目概览
+
+| 维度 | 说明 |
+|------|------|
+| **技术栈** | 前端 Vue 3 + Vite（热更新），后端 Python FastAPI / Uvicorn |
+| **前端端口** | `127.0.0.1:5173`（开发模式，Vite 代理 `/api` → 后端） |
+| **后端端口** | `127.0.0.1:8527`（FastAPI，生产/开发共用） |
+| **入口文件** | 前端: `frontend/src/main.js` → `App.vue`；后端: `web/app.py` |
+| **状态管理** | Pinia (`frontend/src/stores/app.js`) |
+| **CLI 入口** | `./vidsight` (Python)；`./serve` (Web 服务启动) |
+| **数据库** | SQLite (`library.db`)，FTS5 全文搜索 |
+
+### 启动步骤（开发模式）
+
+```bash
+# 1. 安装依赖（首次）
+./install_local_deps.sh        # 自动安装 ffmpeg / uv / npm 依赖
+
+# 2. 启动后端（端口 8527）
+uv run uvicorn web.app:app --host 127.0.0.1 --port 8527
+
+# 3. 启动前端开发服务器（端口 5173，热更新）
+npm run dev
+
+# 4. 打开浏览器访问
+#    http://127.0.0.1:5173
+```
+
+> 生产模式：直接运行 `./serve`（自动构建前端 + 启动后端，单端口 8527）。
+
+### 需要关注的关键文件
+
+| 文件 | 用途 |
+|------|------|
+| `vite.config.js` | 前端构建配置，含 `/api` 代理目标 |
+| `.env` | API Key 等环境变量（首次需自行填写） |
+| `web/app.py` | FastAPI 路由、SSE、静态文件托管 |
+| `web/analysis.py` | URL / 本地文件分析编排 |
+| `core/asr.py` | 语音转写（faster-whisper / funasr / 云端） |
+| `core/textproc.py` | LLM 摘要、关键词、章节生成 |
+| `frontend/src/stores/app.js` | Pinia 全局状态 |
+| `frontend/src/lib/api.js` | 前端 API 封装 |
+
+### 环境变量
+
+启动前检查 `.env`，至少需要 LLM API Key (`DEEPSEEK_API_KEY` 或等) 用于总结功能。完整变量见下方 [配置](#配置) 节。
+
 ## 功能
 
 - 支持 B 站、抖音、小红书、知乎、微信、X/Twitter，以及 `yt-dlp` 可解析的公开视频链接。
@@ -68,6 +117,23 @@ npm run build
 ./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
 ```
 
+### 模型管理（ASR 模型库）
+
+本地 ASR 模型统一存放在项目 `models/` 目录（可用 `VIDSIGHT_MODELS_DIR` 覆盖），由 `core/models_store.py` 统一管理，faster-whisper 与 funasr 不再各自往 `~/.cache` 下载：
+
+```bash
+./vidsight models list               # 查看所有模型状态 / 已装大小
+./vidsight models install --all      # 预装全部模型（首次自动下载，含字节进度）
+./vidsight models install whisper-base
+./vidsight models remove whisper-base
+./vidsight models verify             # 对照清单校验完整性
+```
+
+- 首次转写命中未安装的模型会自动下载；下载失败会给出明确报错与重试命令。
+- `vidsight models install` 会优先从 `~/.cache/huggingface/hub` 直接拷贝已存在的同版本模型（省去重新下载），不删除旧缓存。
+- funasr 的 VAD/标点/说话人子模型会落在 `models/funasr/_cache`。
+- Web 设置页「模型管理」也可查看状态、安装/删除，安装进度实时显示。
+
 ## Agent Skill
 
 让 Claude Code 等 AI 助手直接调用本地 Vidsight 总结视频、检索内容库。安装：
@@ -95,6 +161,7 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_ASR_DEVICE` | `cpu` | Faster Whisper 运行设备 |
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
 | `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
+| `VIDSIGHT_MODELS_DIR` | `models/` | 本地 ASR 模型库目录（可覆盖） |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
 Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模型服务（API Base/Key、模型、温度）、转写 ASR（开关、后端、模型、语言）、总结偏好（LLM 总结开关、要点条数 `0`=自动 5-10 条、emoji、自定义总结要求）、平台 Cookie（知乎）、归档与笔记同步（原始数据归档、Notion/Obsidian/飞书、完成后自动同步）。所有配置保存在浏览器 localStorage，随请求携带。

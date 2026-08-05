@@ -85,10 +85,6 @@ function onUrlKeydown(e) {
 }
 
 function onChipClick(chipUrl) {
-  // Open the platform's site in a new tab so the user can paste the actual
-  // video URL themselves; we deliberately do NOT populate the input, since
-  // a bare domain was never a valid input and only triggered the
-  // "链接格式不正确" error.
   window.open(chipUrl, "_blank", "noopener,noreferrer");
 }
 

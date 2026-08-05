@@ -15,6 +15,18 @@ from core.asr import (
 )
 from core.main import main
 from core.models import MissingSubtitleError, SubtitleLine, VideoSummaryError
+from core.models_store import (
+    disk_usage,
+    ensure,
+    install,
+    list_installed,
+    load_manifest,
+    models_dir,
+    remove,
+    resolve_funasr_model_id,
+    resolve_whisper_model_id,
+    verify,
+)
 from core.net import (
     USER_AGENT,
     build_ytdlp_download_command,
@@ -92,6 +104,17 @@ __all__ = [
     # archive
     "archive_content",
     "archive_cover",
+    # model store
+    "disk_usage",
+    "ensure",
+    "install",
+    "list_installed",
+    "load_manifest",
+    "models_dir",
+    "remove",
+    "resolve_funasr_model_id",
+    "resolve_whisper_model_id",
+    "verify",
     # cli
     "main",
 ]

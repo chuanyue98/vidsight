@@ -44,6 +44,7 @@ from starlette.requests import Request
 from core import (
     SubtitleLine,
     VideoSummaryError,
+    models_store,
     transcript_lines_to_text,
 )
 from core.export import to_markdown, to_srt, to_text, to_vtt
@@ -112,7 +113,9 @@ from web.schemas import (
     AnalyzeRequest,
     AskRequest,
     DeleteRequest,
+    ModelInstallRequest,
     ModelListRequest,
+    ModelRemoveRequest,
     ProofreadRequest,
     ReanalyzeRequest,
     RewriteCommitRequest,
@@ -166,6 +169,10 @@ class RejectCrossOriginWritesMiddleware(BaseHTTPMiddleware):
     submissions, so rejecting a mismatch blocks that CSRF path. Non-browser
     clients (curl, the agent API) usually send neither header and pass through
     unaffected.
+
+    When behind a reverse proxy (e.g. Vite dev server, nginx), the original
+    Host is carried in X-Forwarded-Host; prefer that over the direct Host
+    header, which the proxy may have rewritten.
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -176,7 +183,10 @@ class RejectCrossOriginWritesMiddleware(BaseHTTPMiddleware):
                 # header "Origin: null", which urlparse() turns into an empty,
                 # falsy netloc -- treat that as a mismatch too, not as "no header".
                 candidate_host = urllib.parse.urlparse(candidate).netloc
-                if candidate_host != request.headers.get("host", ""):
+                # Prefer X-Forwarded-Host (set by proxies) over the direct Host header,
+                # since the proxy may have rewritten Host to its own address.
+                actual_host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+                if candidate_host != actual_host:
                     return JSONResponse(
                         {"detail": "Cross-origin request rejected"}, status_code=403
                     )
@@ -503,6 +513,36 @@ async def list_models(request: ModelListRequest):
     except VideoSummaryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"models": models}
+
+
+@app.get("/api/models")
+async def get_store_models():
+    models = await run_in_threadpool(models_store.list_installed)
+    total = await run_in_threadpool(models_store.disk_usage)
+    return {
+        "models": models,
+        "total_bytes": total,
+        "models_dir": str(models_store.models_dir()),
+    }
+
+
+@app.post("/api/models/install")
+async def install_store_model(request: ModelInstallRequest, background_tasks: BackgroundTasks):
+    try:
+        models_store.get_spec(request.model_id)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    background_tasks.add_task(models_store.install, request.model_id)
+    return {"status": "started", "model_id": request.model_id}
+
+
+@app.post("/api/models/remove")
+async def remove_store_model(request: ModelRemoveRequest):
+    try:
+        await run_in_threadpool(models_store.remove, request.model_id)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", "model_id": request.model_id}
 
 
 @app.post("/api/analyze")

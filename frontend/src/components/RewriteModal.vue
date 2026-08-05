@@ -281,7 +281,9 @@ function onCloseFromSaved() {
             <div
               class="vs-eyebrow"
               style="margin-bottom: 6px;"
-            >原文</div>
+            >
+              原文
+            </div>
             <div
               id="rewrite-preview-original"
               style="background: var(--ink-1); border: 1px solid var(--line); border-radius: var(--r-3); padding: 10px; font-size: 12px; line-height: 1.55; max-height: 220px; overflow-y: auto; white-space: pre-wrap; color: var(--fg-muted);"
@@ -293,7 +295,9 @@ function onCloseFromSaved() {
             <div
               class="vs-eyebrow"
               style="margin-bottom: 6px; color: var(--accent);"
-            >改写后</div>
+            >
+              改写后
+            </div>
             <div
               id="rewrite-preview-new"
               style="background: var(--accent-tint); border: 1px solid var(--accent-line); border-radius: var(--r-3); padding: 10px; font-size: 12.5px; line-height: 1.6; max-height: 220px; overflow-y: auto; white-space: pre-wrap; color: var(--fg);"

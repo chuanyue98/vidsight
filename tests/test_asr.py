@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import builtins
+import threading
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import httpx
 import pytest
 
+from core import models_store
 from core.asr import (
     _WHISPER_MODELS,
+    _FunASRWorker,
     get_whisper_model,
     normalize_asr_api_base,
     normalize_asr_language,
@@ -17,6 +21,7 @@ from core.asr import (
     transcribe_local_file,
     transcribe_video_url,
     transcribe_with_cloud_asr,
+    transcribe_with_funasr,
 )
 from core.models import SubtitleLine, VideoSummaryError
 
@@ -182,6 +187,18 @@ class TestGetWhisperModel:
     def setup_method(self):
         _WHISPER_MODELS.clear()
 
+    def _patch_store(self, model_id="whisper-base", path="/tmp/fake/whisper-base"):
+        return (
+            patch("core.asr.resolve_whisper_model_id", return_value=model_id),
+            patch("core.asr._ensure_model", return_value=Path(path)),
+        )
+
+    def _store_ctx(self, model_id="whisper-base", path="/tmp/fake/whisper-base"):
+        stack = ExitStack()
+        for p in self._patch_store(model_id, path):
+            stack.enter_context(p)
+        return stack
+
     def test_import_error_raises_video_summary_error(self):
         original_import = builtins.__import__
 
@@ -195,33 +212,39 @@ class TestGetWhisperModel:
                 get_whisper_model("base")
 
     def test_first_call_creates_model(self):
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            mock_instance = MagicMock()
-            MockWhisperModel.return_value = mock_instance
-            result = get_whisper_model("base")
+        with self._store_ctx():
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                result = get_whisper_model("base")
 
         assert result is mock_instance
-        MockWhisperModel.assert_called_once_with("base", device="cpu", compute_type="int8")
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="int8")
 
     def test_second_call_returns_cached(self):
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            mock_instance = MagicMock()
-            MockWhisperModel.return_value = mock_instance
+        with self._store_ctx():
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
 
-            result1 = get_whisper_model("base")
-            result2 = get_whisper_model("base")
+                result1 = get_whisper_model("base")
+                result2 = get_whisper_model("base")
 
         assert result1 is result2
         assert MockWhisperModel.call_count == 1
 
     def test_different_models_not_cached_together(self):
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            mock_base = MagicMock()
-            mock_small = MagicMock()
-            MockWhisperModel.side_effect = [mock_base, mock_small]
+        patches1 = self._patch_store("whisper-base", "/tmp/fake/whisper-base")
+        patches2 = self._patch_store("whisper-small", "/tmp/fake/whisper-small")
+        with patches1[0], patches1[1]:
+            with patches2[0], patches2[1]:
+                with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                    mock_base = MagicMock()
+                    mock_small = MagicMock()
+                    MockWhisperModel.side_effect = [mock_base, mock_small]
 
-            r1 = get_whisper_model("base")
-            r2 = get_whisper_model("small")
+                    r1 = get_whisper_model("base")
+                    r2 = get_whisper_model("small")
 
         assert r1 is mock_base
         assert r2 is mock_small
@@ -229,73 +252,216 @@ class TestGetWhisperModel:
 
     def test_respects_device_env(self, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cuda")
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            mock_instance = MagicMock()
-            MockWhisperModel.return_value = mock_instance
-            get_whisper_model("large")
+        with self._store_ctx("whisper-large", "/tmp/fake/whisper-large"):
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                get_whisper_model("large")
 
-        MockWhisperModel.assert_called_once_with("large", device="cuda", compute_type="int8")
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-large", device="cuda", compute_type="int8")
 
     def test_respects_compute_type_env(self, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_ASR_COMPUTE_TYPE", "float16")
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            mock_instance = MagicMock()
-            MockWhisperModel.return_value = mock_instance
-            get_whisper_model("large")
+        with self._store_ctx():
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                get_whisper_model("base")
 
-        MockWhisperModel.assert_called_once_with("large", device="cpu", compute_type="float16")
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="float16")
 
     def test_cache_key_includes_device(self, monkeypatch):
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            mock_cpu = MagicMock()
-            mock_cuda = MagicMock()
-            MockWhisperModel.side_effect = [mock_cpu, mock_cuda]
+        with self._store_ctx():
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                mock_cpu = MagicMock()
+                mock_cuda = MagicMock()
+                MockWhisperModel.side_effect = [mock_cpu, mock_cuda]
 
-            monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
-            r1 = get_whisper_model("base")
-            monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cuda")
-            r2 = get_whisper_model("base")
+                monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
+                r1 = get_whisper_model("base")
+                monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cuda")
+                r2 = get_whisper_model("base")
 
         assert r1 is mock_cpu
         assert r2 is mock_cuda
         assert MockWhisperModel.call_count == 2
 
-    def test_lock_held_during_model_creation(self):
+    def test_ensure_runs_outside_cache_lock(self):
+        real_lock = threading.Lock()
+        with self._store_ctx():
+            with patch("core.asr._WHISPER_MODELS_LOCK", real_lock):
+                held_while_ensuring = []
+
+                def fake_ensure(model_id, progress_cb=None):
+                    held_while_ensuring.append(real_lock.locked())
+                    return Path("/tmp/fake/whisper-base")
+
+                with patch("core.asr._ensure_model", side_effect=fake_ensure):
+                    with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                        MockWhisperModel.return_value = MagicMock()
+                        get_whisper_model("base")
+
+        assert held_while_ensuring == [False]
+
+    def test_cache_lock_guards_reads_and_inserts(self):
         mock_lock = MagicMock()
         mock_lock.__enter__ = MagicMock(return_value=mock_lock)
         mock_lock.__exit__ = MagicMock(return_value=None)
-        with patch("core.asr._WHISPER_MODELS_LOCK", mock_lock):
-            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-                MockWhisperModel.return_value = MagicMock()
+        with self._store_ctx():
+            with patch("core.asr._WHISPER_MODELS_LOCK", mock_lock):
+                with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                    MockWhisperModel.return_value = MagicMock()
+                    get_whisper_model("base")
                 get_whisper_model("base")
 
-        mock_lock.__enter__.assert_called_once()
-        mock_lock.__exit__.assert_called_once()
+        assert mock_lock.__enter__.call_count == 3
+        assert mock_lock.__exit__.call_count == 3
 
     def test_lru_eviction_bounds_cache_size(self):
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            instances = [MagicMock() for _ in range(4)]
-            MockWhisperModel.side_effect = instances
+        store_patches = [self._patch_store(f"whisper-{m}", f"/tmp/fake/{m}") for m in ("base", "small", "medium", "base")]
+        for a, b in store_patches:
+            a.start()
+            b.start()
+        try:
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                instances = [MagicMock() for _ in range(4)]
+                MockWhisperModel.side_effect = instances
 
-            get_whisper_model("base")
-            get_whisper_model("small")
-            get_whisper_model("medium")  # overflows cap, evicts oldest ("base")
-            get_whisper_model("base")  # evicted -> must reload
+                get_whisper_model("base")
+                get_whisper_model("small")
+                get_whisper_model("medium")  # overflows cap, evicts oldest ("base")
+                get_whisper_model("base")  # evicted -> must reload
+        finally:
+            for a, b in store_patches:
+                a.stop()
+                b.stop()
 
-        # base created twice (initial + after eviction), small + medium once.
         assert MockWhisperModel.call_count == 4
         assert len(_WHISPER_MODELS) <= 2
 
     def test_cache_hit_keeps_model_resident(self):
-        with patch("faster_whisper.WhisperModel") as MockWhisperModel:
-            MockWhisperModel.return_value = MagicMock()
+        store_patches = [self._patch_store(f"whisper-{m}", f"/tmp/fake/{m}") for m in ("base", "base", "small")]
+        for a, b in store_patches:
+            a.start()
+            b.start()
+        try:
+            with patch("faster_whisper.WhisperModel") as MockWhisperModel:
+                MockWhisperModel.return_value = MagicMock()
 
-            get_whisper_model("base")
-            get_whisper_model("base")  # hit, no new load
-            get_whisper_model("small")  # second distinct model, still within cap
+                get_whisper_model("base")
+                get_whisper_model("base")  # hit, no new load
+                get_whisper_model("small")  # second distinct model, still within cap
+        finally:
+            for a, b in store_patches:
+                a.stop()
+                b.stop()
 
         assert MockWhisperModel.call_count == 2
         assert len(_WHISPER_MODELS) == 2
+
+
+class TestGetWhisperModelStorePath:
+    def setup_method(self):
+        _WHISPER_MODELS.clear()
+
+    def test_first_call_resolves_manifest_id_and_passes_path(self):
+        fake_path = Path("/tmp/fake/whisper-base")
+        with (
+            patch("core.asr.resolve_whisper_model_id", return_value="whisper-base") as mock_resolve,
+            patch("core.asr._ensure_model", return_value=fake_path) as mock_ensure,
+            patch("faster_whisper.WhisperModel") as MockWhisperModel,
+        ):
+            mock_instance = MagicMock()
+            MockWhisperModel.return_value = mock_instance
+            result = get_whisper_model("base")
+
+        assert result is mock_instance
+        mock_resolve.assert_called_once_with("base")
+        mock_ensure.assert_called_once_with("whisper-base", progress_cb=None)
+        MockWhisperModel.assert_called_once_with(str(fake_path), device="cpu", compute_type="int8")
+
+    def test_second_call_returns_cached(self):
+        fake_path = Path("/tmp/fake/whisper-base")
+        with (
+            patch("core.asr.resolve_whisper_model_id", return_value="whisper-base"),
+            patch("core.asr._ensure_model", return_value=fake_path),
+            patch("faster_whisper.WhisperModel") as MockWhisperModel,
+        ):
+            MockWhisperModel.return_value = MagicMock()
+            r1 = get_whisper_model("base")
+            r2 = get_whisper_model("base")
+
+        assert r1 is r2
+        assert MockWhisperModel.call_count == 1
+
+    def test_respects_device_env(self, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cuda")
+        fake_path = Path("/tmp/fake/whisper-large")
+        with (
+            patch("core.asr.resolve_whisper_model_id", return_value="whisper-large"),
+            patch("core.asr._ensure_model", return_value=fake_path),
+            patch("faster_whisper.WhisperModel") as MockWhisperModel,
+        ):
+            MockWhisperModel.return_value = MagicMock()
+            get_whisper_model("large")
+        MockWhisperModel.assert_called_once_with(str(fake_path), device="cuda", compute_type="int8")
+
+    def test_download_progress_forwarded_on_first_load(self):
+        fake_path = Path("/tmp/fake/whisper-base")
+        cb = MagicMock()
+        with (
+            patch("core.asr.resolve_whisper_model_id", return_value="whisper-base"),
+            patch("core.asr._ensure_model", return_value=fake_path) as mock_ensure,
+            patch("faster_whisper.WhisperModel") as MockWhisperModel,
+        ):
+            MockWhisperModel.return_value = MagicMock()
+            get_whisper_model("base", progress_callback=cb)
+        mock_ensure.assert_called_once_with("whisper-base", progress_cb=cb)
+
+
+class TestTranscribeWithFunasrStorePath:
+    def test_worker_receives_local_path(self, tmp_path):
+        audio_path = tmp_path / "a.mp3"
+        audio_path.touch()
+        fake_worker = MagicMock()
+        fake_worker.transcribe.return_value = [{"start": 0.0, "end": 1.0, "text": "你好"}]
+        with (
+            patch("core.asr._get_funasr_worker", return_value=fake_worker),
+            patch("core.asr.resolve_funasr_model", return_value="paraformer-zh"),
+            patch("core.asr.resolve_funasr_model_id", return_value="funasr-paraformer-zh") as mock_resolve,
+            patch("core.asr._ensure_model", return_value=Path("/store/funasr-paraformer-zh")) as mock_ensure,
+        ):
+            lines = transcribe_with_funasr(audio_path, tmp_path, "zh", model="paraformer-zh")
+        assert lines == [SubtitleLine(start=0.0, end=1.0, text="你好")]
+        mock_resolve.assert_called_once_with("paraformer-zh")
+        mock_ensure.assert_called_once_with("funasr-paraformer-zh", progress_cb=None)
+        fake_worker.transcribe.assert_called_once_with(audio_path, "/store/funasr-paraformer-zh")
+
+    def test_funasr_worker_env_sets_modelscope_cache(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        cache = models_store.funasr_cache_dir()
+        with patch("core.asr.subprocess.Popen") as MockPopen:
+            proc = MagicMock()
+            proc.poll.return_value = None
+            proc.stderr = None
+            proc.stdout = None
+            proc.stdin = None
+            MockPopen.return_value = proc
+            worker = _FunASRWorker(python="python3")
+            worker._ensure_alive()
+        env = MockPopen.call_args.kwargs["env"]
+        assert env["MODELSCOPE_CACHE"] == str(cache)
+
+
+def test_transcribe_audio_forwards_progress_to_get_whisper_model(tmp_path):
+    audio_path = tmp_path / "a.mp3"
+    audio_path.touch()
+    mock_whisper = MagicMock()
+    mock_whisper.transcribe.return_value = ([], None)
+    cb = MagicMock()
+    with patch("core.asr.get_whisper_model", return_value=mock_whisper) as mock_get:
+        transcribe_audio(audio_path, tmp_path, "base", "en", cb)
+    mock_get.assert_called_once_with("base", cb)
 
 
 class TestTranscribeVideoUrl:

@@ -3,16 +3,16 @@ import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import { useAppStore } from "../stores/app.js";
 import { notify, confirmDialog, promptDialog } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
-import { listAvailableModels, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+import { listAvailableModels, listStoreModels, installStoreModel, removeStoreModel, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
 
 const store = useAppStore();
 
 const theme = ref(localStorage.getItem("vidsight_theme") || "dark");
 
-function onThemeChange() {
-  localStorage.setItem("vidsight_theme", theme.value);
-  document.body.classList.toggle("theme-light", theme.value === "light");
-}
+watch(theme, (val) => {
+  localStorage.setItem("vidsight_theme", val);
+  document.body.classList.toggle("theme-light", val === "light");
+});
 
 const props = defineProps({
   active: { type: Boolean, default: false },
@@ -27,6 +27,7 @@ const SECTIONS = [
   { id: "sec-appearance", label: "界面外观" },
   { id: "sec-llm", label: "模型服务" },
   { id: "sec-asr", label: "转写 (ASR)" },
+  { id: "sec-models", label: "模型管理" },
   { id: "sec-summary", label: "总结偏好" },
   { id: "sec-cookies", label: "平台 Cookie" },
   { id: "sec-sync", label: "归档与同步" },
@@ -40,14 +41,18 @@ function validateField(field) {
   const v = String(form[field] || "").trim();
   if (field === "api_base") {
     if (!v) { errors.api_base = "请填写 API Base 地址"; return false; }
-    if (!/^https?:\/\//i.test(v)) { errors.api_base = "API Base 必须以 http:// 或 https:// 开头"; return false; }
+    try {
+      const u = new URL(v);
+      if (!["http:", "https:"].includes(u.protocol)) { errors.api_base = "仅支持 http/https 协议"; return false; }
+    } catch {
+      errors.api_base = "URL 格式不正确"; return false;
+    }
     errors.api_base = "";
     return true;
   }
   if (field === "api_key" && !v) { errors.api_key = "请填写 API Key"; return false; }
   if (field === "model" && !v) { errors.model = "请选择或填写模型名称"; return false; }
   if (field === "temperature") {
-    // 允许空值（保存时回退到默认）；非空时必须是 0–2 范围内的数字。
     if (v === "") { errors.temperature = ""; return true; }
     const num = Number(v);
     if (!Number.isFinite(num)) { errors.temperature = "Temperature 必须是数字"; return false; }
@@ -113,6 +118,151 @@ const ASR_BACKEND_DEFAULTS = {
 const KNOWN_LOCAL_ASR_MODELS = new Set(
   [...ASR_BACKENDS["faster-whisper"], ...ASR_BACKENDS.funasr].map((o) => o.value)
 );
+
+const MODEL_STATUS_LABELS = {
+  installed: "已安装",
+  not_installed: "未安装",
+  installing: "安装中",
+  corrupt: "已损坏",
+  version_mismatch: "版本不符",
+  error: "安装失败",
+};
+
+const storeModels = ref([]);
+const storeTotalBytes = ref(0);
+const storeDir = ref("");
+let storePollTimer = null;
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(1)} ${units[i]}`;
+}
+
+function modelStatusColor(status) {
+  if (status === "installed") return "var(--ok)";
+  if (status === "corrupt" || status === "error") return "var(--err)";
+  if (status === "version_mismatch") return "var(--warn)";
+  if (status === "installing") return "var(--accent)";
+  return "var(--fg-dim)";
+}
+
+function anyInstalling() {
+  return storeModels.value.some((m) => m.status === "installing");
+}
+
+async function fetchStoreModels() {
+  try {
+    const data = await listStoreModels();
+    storeModels.value = data.models || [];
+    storeTotalBytes.value = data.total_bytes || 0;
+    storeDir.value = data.models_dir || "";
+    if (anyInstalling()) startStorePolling();
+    else stopStorePolling();
+  } catch (err) {
+    if (!storePollTimer) {
+      notify("获取模型列表失败: " + (err.message || ""), "error");
+    }
+  }
+}
+
+function startStorePolling() {
+  stopStorePolling();
+  storePollTimer = setInterval(fetchStoreModels, 2000);
+}
+
+function stopStorePolling() {
+  if (storePollTimer) {
+    clearInterval(storePollTimer);
+    storePollTimer = null;
+  }
+}
+
+const lastLocalAsrBackend = ref(
+  form.asr_backend && form.asr_backend !== "cloud" ? form.asr_backend : "faster-whisper"
+);
+
+const isCloud = computed(() => form.asr_backend === "cloud");
+const asrEngine = computed(() => (form.asr_backend === "funasr" ? "funasr" : "faster-whisper"));
+
+function segStyle(active) {
+  return {
+    padding: "6px 14px",
+    fontSize: "13px",
+    borderRadius: "8px",
+    cursor: "pointer",
+    border: active ? "1px solid var(--accent)" : "1px solid var(--line)",
+    color: active ? "var(--accent)" : "var(--fg-dim)",
+    background: active ? "var(--accent-tint)" : "var(--ink-2)",
+  };
+}
+
+function setAsrMode(mode) {
+  if (mode === "cloud") {
+    if (!isCloud.value) lastLocalAsrBackend.value = form.asr_backend;
+    form.asr_backend = "cloud";
+  } else {
+    form.asr_backend = lastLocalAsrBackend.value;
+  }
+}
+
+function setAsrEngine(engine) {
+  if (engine !== form.asr_backend) {
+    lastLocalAsrBackend.value = engine;
+    form.asr_backend = engine;
+  }
+}
+
+function storeModelIdFor(backend, model) {
+  if (backend === "faster-whisper") return `whisper-${model}`;
+  if (backend === "funasr") {
+    if (model === "paraformer-zh") return "funasr-paraformer-zh";
+    if (model === "SenseVoiceSmall") return "funasr-sensevoice-small";
+    return `funasr-${model}`;
+  }
+  return null;
+}
+
+const selectedStoreModel = computed(() => {
+  if (isCloud.value) return null;
+  const id = storeModelIdFor(form.asr_backend, form.asr_model);
+  if (!id) return null;
+  return storeModels.value.find((m) => m.id === id) || null;
+});
+
+function asrOptionLabel(backend, option) {
+  const m = storeModels.value.find((x) => x.id === storeModelIdFor(backend, option.value));
+  if (!m) return option.label;
+  const statusLabel = MODEL_STATUS_LABELS[m.status] || m.status;
+  if (m.status === "installing") {
+    return `${option.label} · 安装中 ${Math.round((m.progress || 0) * 100)}%`;
+  }
+  const size = m.status === "installed" ? fmtBytes(m.installed_bytes) : fmtBytes(m.expected_bytes);
+  return `${option.label} · ${statusLabel} (${size})`;
+}
+
+async function onInstallModel(id) {
+  try {
+    await installStoreModel(id);
+    notify("开始安装 " + id, "success");
+    await fetchStoreModels();
+  } catch (err) {
+    notify(err.message || "安装失败", "error");
+  }
+}
+
+async function onRemoveModel(id) {
+  try {
+    await removeStoreModel(id);
+    notify("已删除 " + id, "success");
+    await fetchStoreModels();
+  } catch (err) {
+    notify(err.message || "删除失败", "error");
+  }
+}
 
 watch(
   () => form.asr_backend,
@@ -286,6 +436,14 @@ async function load() {
 
 watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 
+watch(() => props.active, (v) => {
+  if (v) {
+    fetchStoreModels();
+  } else {
+    stopStorePolling();
+  }
+});
+
 function onSaveAll() {
   if (!validateAll()) {
     notify("请修正标红的字段后再保存", "error");
@@ -339,7 +497,15 @@ onMounted(() => {
     if (el) observer.observe(el);
   }
 });
-onBeforeUnmount(() => observer?.disconnect());
+onMounted(() => {
+  if (props.active) {
+    fetchStoreModels();
+  }
+});
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  stopStorePolling();
+});
 </script>
 
 <template>
@@ -381,7 +547,7 @@ onBeforeUnmount(() => observer?.disconnect());
               type="radio"
               name="theme-radio"
               :value="'light'"
-              @change="() => onThemeChange()"
+              @change="() => {}"
             >
             <span style="font-size: 13px; color: var(--fg);">浅色</span>
           </label>
@@ -391,7 +557,7 @@ onBeforeUnmount(() => observer?.disconnect());
               type="radio"
               name="theme-radio"
               :value="'dark'"
-              @change="() => onThemeChange()"
+              @change="() => {}"
             >
             <span style="font-size: 13px; color: var(--fg);">深色</span>
           </label>
@@ -610,36 +776,54 @@ onBeforeUnmount(() => observer?.disconnect());
           >
           <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
         </label>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-          <div>
-            <label
-              class="vs-eyebrow"
-              style="display: block; margin-bottom: 6px;"
-            >ASR 后端</label>
-            <select
-              id="asr_backend"
-              v-model="form.asr_backend"
-              class="vs-url"
-              style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg);"
+        <div style="display: flex; gap: 8px;">
+          <button
+            id="btn-asr-mode-local"
+            type="button"
+            :style="segStyle(!isCloud)"
+            @click="setAsrMode('local')"
+          >
+            本地转写
+          </button>
+          <button
+            id="btn-asr-mode-cloud"
+            type="button"
+            :style="segStyle(isCloud)"
+            @click="setAsrMode('cloud')"
+          >
+            云端 ASR
+          </button>
+        </div>
+
+        <div
+          v-if="!isCloud"
+          id="asr-local-fields"
+          style="display: flex; flex-direction: column; gap: 12px;"
+        >
+          <div style="display: flex; gap: 8px;">
+            <button
+              id="btn-asr-engine-whisper"
+              type="button"
+              :style="segStyle(asrEngine === 'faster-whisper')"
+              @click="setAsrEngine('faster-whisper')"
             >
-              <option value="faster-whisper">
-                faster-whisper
-              </option>
-              <option value="funasr">
-                funasr (paraformer-zh)
-              </option>
-              <option value="cloud">
-                云端 ASR (OpenAI 兼容接口)
-              </option>
-            </select>
+              Whisper
+            </button>
+            <button
+              id="btn-asr-engine-funasr"
+              type="button"
+              :style="segStyle(asrEngine === 'funasr')"
+              @click="setAsrEngine('funasr')"
+            >
+              funasr
+            </button>
           </div>
           <div>
             <label
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
-            >ASR 模型{{ form.asr_backend === 'cloud' ? '' : ' (Whisper)' }}</label>
+            >ASR 模型</label>
             <select
-              v-if="form.asr_backend !== 'cloud'"
               id="asr_model"
               v-model="form.asr_model"
               class="vs-url"
@@ -650,21 +834,10 @@ onBeforeUnmount(() => observer?.disconnect());
                 :key="option.value"
                 :value="option.value"
               >
-                {{ option.label }}
+                {{ asrOptionLabel(form.asr_backend, option) }}
               </option>
             </select>
-            <input
-              v-else
-              id="asr_model"
-              v-model="form.asr_model"
-              type="text"
-              class="vs-url"
-              style="width: 100%; padding: 8px 12px;"
-              placeholder="whisper-1"
-            >
           </div>
-        </div>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
           <div>
             <label
               class="vs-eyebrow"
@@ -679,46 +852,160 @@ onBeforeUnmount(() => observer?.disconnect());
               placeholder="Chinese"
             >
           </div>
+          <div
+            v-if="selectedStoreModel"
+            class="asr-model-status"
+            style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;"
+          >
+            <span :style="{ color: modelStatusColor(selectedStoreModel.status) }">
+              {{ MODEL_STATUS_LABELS[selectedStoreModel.status] || selectedStoreModel.status }}
+            </span>
+            <span style="color: var(--fg-dim); font-size: 12px;">
+              {{ fmtBytes(selectedStoreModel.installed_bytes) }} / {{ fmtBytes(selectedStoreModel.expected_bytes) }}
+            </span>
+            <template v-if="selectedStoreModel.status === 'installing'">
+              <div style="flex: 1; min-width: 80px; height: 6px; background: var(--ink-2); border-radius: 3px; overflow: hidden;">
+                <div
+                  :style="{
+                    width: (selectedStoreModel.progress || 0) * 100 + '%',
+                    height: '100%',
+                    background: 'var(--accent)',
+                  }"
+                ></div>
+              </div>
+              <span style="color: var(--accent); font-size: 12px;">
+                {{ Math.round((selectedStoreModel.progress || 0) * 100) }}%
+              </span>
+            </template>
+            <button
+              v-else-if="selectedStoreModel.status === 'installed'"
+              style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--err); color: var(--err); background: transparent; border-radius: 6px; cursor: pointer;"
+              @click="onRemoveModel(selectedStoreModel.id)"
+            >删除</button>
+            <button
+              v-else-if="selectedStoreModel.status === 'not_installed'"
+              style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
+              @click="onInstallModel(selectedStoreModel.id)"
+            >安装</button>
+            <button
+              v-else
+              style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
+              @click="onInstallModel(selectedStoreModel.id)"
+            >重新安装</button>
+            <span
+              v-if="selectedStoreModel.error"
+              style="color: var(--err); font-size: 12px;"
+            >{{ selectedStoreModel.error }}</span>
+          </div>
         </div>
+
         <div
-          v-if="form.asr_backend === 'cloud'"
-          style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;"
+          v-else
+          id="asr-cloud-fields"
+          style="display: flex; flex-direction: column; gap: 12px;"
         >
           <div>
             <label
               class="vs-eyebrow"
               style="display: block; margin-bottom: 6px;"
-            >云端 ASR API Base</label>
+            >云端 ASR 模型</label>
             <input
-              id="asr_api_base"
-              v-model="form.asr_api_base"
+              id="asr_model"
+              v-model="form.asr_model"
               type="text"
               class="vs-url"
               style="width: 100%; padding: 8px 12px;"
-              placeholder="https://api.openai.com/v1"
+              placeholder="whisper-1"
             >
           </div>
-          <div>
-            <label
-              class="vs-eyebrow"
-              style="display: block; margin-bottom: 6px;"
-            >云端 ASR API Key</label>
-            <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <label
+                class="vs-eyebrow"
+                style="display: block; margin-bottom: 6px;"
+              >云端 ASR API Base</label>
               <input
-                id="asr_api_key"
-                v-model="form.asr_api_key"
-                type="password"
+                id="asr_api_base"
+                v-model="form.asr_api_base"
+                type="text"
                 class="vs-url"
-                style="flex: 1; padding: 8px 12px;"
-                placeholder="保存在浏览器本地"
+                style="width: 100%; padding: 8px 12px;"
+                placeholder="https://api.openai.com/v1"
               >
-              <span
-                v-if="form.asr_api_key"
-                style="font-size: 11px; color: var(--accent); white-space: nowrap;"
-              >✓ 已配置</span>
+            </div>
+            <div>
+              <label
+                class="vs-eyebrow"
+                style="display: block; margin-bottom: 6px;"
+              >云端 ASR API Key</label>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <input
+                  id="asr_api_key"
+                  v-model="form.asr_api_key"
+                  type="password"
+                  class="vs-url"
+                  style="flex: 1; padding: 8px 12px;"
+                  placeholder="保存在浏览器本地"
+                >
+                <span
+                  v-if="form.asr_api_key"
+                  style="font-size: 11px; color: var(--accent); white-space: nowrap;"
+                >✓ 已配置</span>
+              </div>
             </div>
           </div>
         </div>
+      </div>
+
+      <div
+        id="sec-models"
+        class="vs-card"
+        style="padding: 20px; display: flex; flex-direction: column; gap: 14px;"
+      >
+        <h3 style="font-size: 14px; font-weight: 600;">
+          模型管理
+        </h3>
+        <p style="font-size: 12px; color: var(--fg-dim); margin: 0;">
+          本地 ASR 模型存放在 <code style="font-size: 12px;">{{ storeDir || '…' }}</code>。
+          首次转写时自动下载，也可在此或命令行 <code style="font-size: 12px;">vidsight models install --all</code> 预先安装。
+        </p>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+          <div
+            v-for="m in storeModels"
+            :key="m.id"
+            style="display: grid; grid-template-columns: 1fr 120px 110px 150px; align-items: center; gap: 10px; padding: 8px 12px; background: var(--ink-2); border-radius: 8px; font-size: 13px;"
+          >
+            <span style="color: var(--fg);">{{ m.id }}</span>
+            <span style="color: var(--fg-dim);">{{ m.backend }}</span>
+            <span style="color: var(--fg-dim);">{{ fmtBytes(m.installed_bytes) }}</span>
+            <span style="display: flex; justify-content: flex-end; align-items: center; gap: 8px;">
+              <span
+                v-if="m.status === 'installing'"
+                style="color: var(--accent); font-size: 12px; white-space: nowrap;"
+              >
+                安装中 {{ Math.round((m.progress || 0) * 100) }}%
+              </span>
+              <span
+                v-else
+                :style="{ color: modelStatusColor(m.status) }"
+                style="font-size: 12px; white-space: nowrap;"
+              >
+                {{ MODEL_STATUS_LABELS[m.status] || m.status }}
+              </span>
+              <button
+                v-if="m.status === 'installed'"
+                style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--err); color: var(--err); background: transparent; border-radius: 6px; cursor: pointer;"
+                @click="onRemoveModel(m.id)"
+              >删除</button>
+              <button
+                v-else-if="m.status !== 'installing'"
+                style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 6px; cursor: pointer;"
+                @click="onInstallModel(m.id)"
+              >安装</button>
+            </span>
+          </div>
+        </div>
+        <span style="font-size: 12px; color: var(--fg-dim);">合计: {{ fmtBytes(storeTotalBytes) }}</span>
       </div>
 
       <div

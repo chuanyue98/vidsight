@@ -42,3 +42,7 @@ web/static/index.html
 # === gitignore ===
 .coverage
 frontend/coverage/
+
+# Project-owned ASR model store: directory is ignored, manifest is committed.
+models/*
+!models/manifest.json

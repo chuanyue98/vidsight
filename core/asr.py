@@ -20,6 +20,14 @@ from typing import Any
 import httpx
 
 from core.models import SubtitleLine, VideoSummaryError
+from core.models_store import (
+    ensure as _ensure_model,
+)
+from core.models_store import (
+    funasr_cache_dir,
+    resolve_funasr_model_id,
+    resolve_whisper_model_id,
+)
 from core.net import download_audio
 
 _WHISPER_MODELS: dict[tuple[str, str, str], Any] = {}
@@ -169,6 +177,7 @@ for line in sys.stdin:
                     stderr=subprocess.PIPE,
                     text=True,
                     bufsize=1,
+                    env=dict(os.environ, MODELSCOPE_CACHE=str(funasr_cache_dir())),
                 )
                 self._last_used = time.time()
                 self._start_stderr_drain()
@@ -327,7 +336,7 @@ def transcribe_audio(
         return transcribe_with_cloud_asr(
             audio_path, work_dir, language, progress_callback, model, api_base, api_key
         )
-    whisper = get_whisper_model(model)
+    whisper = get_whisper_model(model, progress_callback)
     segments, info = whisper.transcribe(
         str(audio_path),
         language=normalize_asr_language(language),
@@ -351,7 +360,7 @@ def transcribe_audio(
     return lines
 
 
-def get_whisper_model(model: str) -> Any:
+def get_whisper_model(model: str, progress_callback=None) -> Any:
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -367,7 +376,17 @@ def get_whisper_model(model: str) -> Any:
             _WHISPER_MODELS.pop(key)
             _WHISPER_MODELS[key] = whisper
             return whisper
-        new_whisper = WhisperModel(model, device=device, compute_type=compute_type)
+    model_path = _ensure_model(
+        resolve_whisper_model_id(model),
+        progress_cb=progress_callback,
+    )
+    with _WHISPER_MODELS_LOCK:
+        whisper = _WHISPER_MODELS.get(key)
+        if whisper is not None:
+            _WHISPER_MODELS.pop(key)
+            _WHISPER_MODELS[key] = whisper
+            return whisper
+        new_whisper = WhisperModel(str(model_path), device=device, compute_type=compute_type)
         _WHISPER_MODELS[key] = new_whisper
         if len(_WHISPER_MODELS) > _MAX_CACHED_WHISPER_MODELS:
             oldest_key = next(iter(_WHISPER_MODELS))
@@ -389,8 +408,10 @@ def transcribe_with_funasr(
 ) -> list[SubtitleLine]:
     worker = _get_funasr_worker()
     model_id = resolve_funasr_model(model)
+    manifest_id = resolve_funasr_model_id(model_id)
+    model_path = _ensure_model(manifest_id, progress_cb=progress_callback)
     try:
-        payload = worker.transcribe(audio_path, model_id)
+        payload = worker.transcribe(audio_path, str(model_path))
     except VideoSummaryError:
         raise
     except Exception as exc:

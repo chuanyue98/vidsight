@@ -185,10 +185,7 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (!response.ok) {
-      // Replace the raw 401 detail from agent endpoints with an actionable
-      // prompt so the user knows to set their Agent Token on the server
-      // instead of seeing "Bearer ..." leaked into the toast.
-      if (response.status === 401 && isAgentEndpoint(url)) {
+if (response.status === 401 && isAgentEndpoint(url)) {
         throw new Error("Agent Token 鉴权失败：请在服务端配置有效的 Agent Token 后重试。");
       }
       throw new Error(await errorMessage(response, fallback));
@@ -418,3 +415,28 @@ export async function resolvePlaylist(url) {
   });
   return response;
 }
+
+export const listStoreModels = () =>
+  fetchJson("/api/models", {}, "获取模型列表失败");
+
+export const installStoreModel = (modelId) =>
+  fetchJson(
+    "/api/models/install",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId }),
+    },
+    "安装模型失败",
+  );
+
+export const removeStoreModel = (modelId) =>
+  fetchJson(
+    "/api/models/remove",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model_id: modelId }),
+    },
+    "删除模型失败",
+  );

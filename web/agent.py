@@ -429,7 +429,10 @@ def _is_same_origin_browser_request(request: Request) -> bool:
     candidate = request.headers.get("origin") or request.headers.get("referer")
     if not candidate:
         return False
-    return urllib.parse.urlparse(candidate).netloc == request.headers.get("host", "")
+    # Prefer X-Forwarded-Host (set by proxies) over the direct Host header,
+    # since the proxy may have rewritten Host to its own address.
+    actual_host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    return urllib.parse.urlparse(candidate).netloc == actual_host
 
 
 async def verify_agent_token(

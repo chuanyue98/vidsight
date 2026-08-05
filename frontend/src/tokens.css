@@ -6,11 +6,7 @@
 @import url("https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap");
 
 :root {
-  /* Native form controls (scrollbars, date pickers, autocomplete dropdowns,
-     range/checkbox accents) follow the page's dark canvas instead of
-     rendering light-on-dark flashes that clash with the graphite theme. */
   color-scheme: dark;
-
   /* ── Typeface stack ───────────────────────────────────────────────── */
   --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
@@ -164,11 +160,7 @@
 /* Light variant — opt-in via .theme-light wrapper.
    Warm editorial: ivory paper, deep charcoal type, brass-gold as jewelry. */
 .theme-light {
-  /* Switch native controls to their light variant whenever the user opts
-     into the warm-ivory theme; without this, scrollbars/dropdowns would
-     still render dark against the paper canvas. */
   color-scheme: light;
-
   --ink-0:  #E7E4DB;   /* backdrop behind app (warm) */
   --ink-1:  #F6F3EC;   /* app canvas — warm ivory */
   --ink-2:  #FFFFFF;   /* card surface */

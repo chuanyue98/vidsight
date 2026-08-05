@@ -235,8 +235,6 @@ onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
 async function onReanalyze() {
   if (reanalyzing.value) return;
   moreMenuOpen.value = false;
-  // 重新解析会清空当前 LLM 摘要并按最新配置重新生成，可能耗时数分钟；
-  // 这里先确认，避免误点把已生成的结果覆盖掉。
   const confirmed = await confirmDialog({
     title: "重新解析",
     message: "将重新下载视频/字幕并按当前配置重新生成摘要，过程可能耗时数分钟，且会覆盖当前结果。确定要继续吗？",
@@ -251,7 +249,6 @@ async function onReanalyze() {
 async function onRetranscribe() {
   if (retranscribing.value) return;
   moreMenuOpen.value = false;
-  // 重新 ASR 只重跑转写，但仍会消耗本地/云端 ASR 资源、可能覆盖现有字幕。
   const confirmed = await confirmDialog({
     title: "重新 ASR 转写",
     message: "将使用当前 ASR 配置重新转写音频，过程可能耗时数分钟，并覆盖现有的字幕轨。确定要继续吗？",
@@ -670,9 +667,9 @@ defineExpose({
             v-else
             id="wb-player"
             ref="playerRef"
+            title="视频播放器"
             style="position:absolute; inset:0; width:100%; height:100%; border:0;"
             src="about:blank"
-            title="视频播放器"
             allowfullscreen
           />
         </div>
