@@ -129,6 +129,13 @@ function openDetail(id) {
   emit("open", id);
 }
 
+function clearFilters() {
+  query.value = "";
+  platform.value = "";
+  category.value = "";
+  dateRange.value = "";
+}
+
 const exporting = ref(false);
 const deleting = ref(false);
 
@@ -473,25 +480,32 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
   </div>
   <div
     v-else-if="hasActiveFilter"
-    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
+    class="vs-library-empty"
   >
-    <span
-      class="material-symbols-outlined"
-      style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;"
-    >inventory_2</span>
+    <span class="material-symbols-outlined vs-library-empty-icon">inventory_2</span>
     <p>没有找到匹配的记录</p>
+    <p class="vs-library-empty-hint">
+      试试其他关键词，或清除当前筛选。
+    </p>
+    <button
+      id="btn-library-clear-filters"
+      class="vs-btn sm"
+      type="button"
+      @click="clearFilters"
+    >
+      清除筛选
+    </button>
   </div>
   <div
     v-else
-    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-muted);"
+    class="vs-library-empty"
   >
-    <span
-      class="material-symbols-outlined"
-      style="font-size: 48px; margin-bottom: 12px; opacity: 0.3;"
-    >video_library</span>
+    <span class="material-symbols-outlined vs-library-empty-icon">video_library</span>
     <p>还没有任何记录</p>
-    <p style="font-size: 12px; margin-top: 4px;">
-      回到首页粘贴一个链接，开始你的第一条解析
-    </p>
+    <a
+      id="btn-library-go-home"
+      class="vs-btn sm primary"
+      href="#/"
+    >回到首页，开始你的第一条解析</a>
   </div>
 </template>

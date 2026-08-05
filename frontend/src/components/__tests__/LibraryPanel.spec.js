@@ -69,6 +69,26 @@ describe("LibraryPanel", () => {
     expect(wrapper.text()).toContain("还没有任何记录");
   });
 
+  it("empty (no filter) shows a return-home action", async () => {
+    const wrapper = await mountWithItems([]);
+    expect(wrapper.get("#btn-library-go-home").exists()).toBe(true);
+    expect(wrapper.get("#btn-library-go-home").attributes("href")).toBe("#/");
+  });
+
+  it("empty filtered result shows clear-filters action that resets the query", async () => {
+    vi.useFakeTimers();
+    const wrapper = await mountWithItems([]);
+    await wrapper.find("input").setValue("不存在的关键词");
+    vi.advanceTimersByTime(500);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("没有找到匹配的记录");
+    const clearBtn = wrapper.get("#btn-library-clear-filters");
+    await clearBtn.trigger("click");
+    await flushPromises();
+    expect(wrapper.find("#btn-library-go-home").exists()).toBe(true);
+  });
+
   it("keeps clear-all inside the library overflow menu", async () => {
     const wrapper = await mountWithItems([item("a")]);
     const menu = wrapper.get(".lib-header .vs-menu-pop");
