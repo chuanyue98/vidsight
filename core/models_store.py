@@ -23,6 +23,13 @@ from core.models import VideoSummaryError
 MANIFEST_FILENAME = "manifest.json"
 _ENV_MODELS_DIR = "VIDSIGHT_MODELS_DIR"
 
+# The HuggingFace Xet transport has been observed to deadlock (threads parked in
+# futex_wait_queue forever) while downloading large model shards, which would
+# otherwise hang `_file_lock()` for every model operation. The flag is read once
+# at import time, so set it before huggingface_hub is ever imported (that import
+# happens lazily inside `_download`).
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+
 # Order in which the manifest ids are shown in CLI / Web (stable, not dict order).
 MANIFEST_IDS = [
     "whisper-tiny",
@@ -276,7 +283,20 @@ def disk_usage() -> int:
     return _dir_size(models_dir())
 
 
-_PROCESS_LOCK = threading.Lock()
+_MODEL_LOCK_GUARD = threading.Lock()
+_MODEL_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _model_lock(model_id: str) -> threading.Lock:
+    """In-process lock that only serialises operations on *this* model. A model
+    whose download hangs therefore never blocks installs/removes of unrelated
+    models (the original global-lock design deadlocked the whole store)."""
+    with _MODEL_LOCK_GUARD:
+        lock = _MODEL_LOCKS.get(model_id)
+        if lock is None:
+            lock = threading.Lock()
+            _MODEL_LOCKS[model_id] = lock
+        return lock
 
 
 def ensure(model_id: str, progress_cb=None) -> Path:
@@ -300,7 +320,7 @@ def install(model_id: str, progress_cb=None) -> Path:
 
 def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
     get_spec(model_id)  # validate the id before doing anything
-    with _PROCESS_LOCK, _file_lock():
+    with _model_lock(model_id), _model_file_lock(model_id):
         dest = model_dir(model_id)
         state = _check_dir(model_id)["status"]
         if state == STATUS_INSTALLED:
@@ -426,8 +446,11 @@ def _adopt_from_hf_cache(spec: ModelSpec, dest: Path) -> bool:
 
 
 @contextlib.contextmanager
-def _file_lock():
-    lock_path = models_dir() / ".lock"
+def _model_file_lock(model_id: str):
+    """Cross-process lock for a single model (a per-model flock file). Keeps the
+    old `models/.lock` name scheme so existing directories stay compatible, but
+    scoped to one model so a hung download can't block unrelated models."""
+    lock_path = models_dir() / ".locks" / f"{model_id}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("w") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -439,7 +462,7 @@ def _file_lock():
 
 def remove(model_id: str) -> None:
     get_spec(model_id)  # validate the id before doing anything
-    with _PROCESS_LOCK, _file_lock():
+    with _model_lock(model_id), _model_file_lock(model_id):
         with _INSTALLS_LOCK:
             _INSTALLS.pop(model_id, None)
         shutil.rmtree(model_dir(model_id), ignore_errors=True)

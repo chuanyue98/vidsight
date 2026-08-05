@@ -307,15 +307,15 @@ class TestAdoption:
 
 
 class TestLocking:
-    def test_file_lock_blocks_second_holder(self, tmp_path, monkeypatch):
+    def test_model_file_lock_blocks_second_holder(self, tmp_path, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         entered = threading.Event()
 
         def worker():
-            with models_store._file_lock():
+            with models_store._model_file_lock("whisper-tiny"):
                 entered.set()
 
-        with models_store._file_lock():
+        with models_store._model_file_lock("whisper-tiny"):
             t = threading.Thread(target=worker)
             t.start()
             assert entered.wait(1.0) is False  # blocked while main holds the lock
@@ -333,13 +333,26 @@ class TestLocking:
             models_store.remove("whisper-tiny")
             removed.set()
 
-        with models_store._file_lock():
+        with models_store._model_file_lock("whisper-tiny"):
             t = threading.Thread(target=worker)
             t.start()
             assert removed.wait(1.0) is False  # blocked while the install lock is held
         t.join(timeout=2)
         assert removed.is_set()
         assert not dest.exists()
+
+    def test_install_of_one_model_not_blocked_by_anothers_lock(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        spec = models_store.get_spec("whisper-tiny")
+
+        def fake_hf(**kwargs):
+            Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+            (Path(kwargs["local_dir"]) / "model.bin").write_bytes(b"x" * spec.size_bytes)
+
+        with models_store._model_file_lock("whisper-base"):
+            with patch("huggingface_hub.snapshot_download", side_effect=fake_hf):
+                path = models_store.ensure("whisper-tiny")
+        assert (path / "model.bin").is_file()
 
 
 def test_core_reexports_models_store_api():
