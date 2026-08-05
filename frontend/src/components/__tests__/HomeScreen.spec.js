@@ -105,6 +105,15 @@ describe("HomeScreen", () => {
     await wrapper.get("#local-file-input").trigger("change");
     expect(wrapper.emitted("upload")).toEqual([[file]]);
   });
+
+  it("配置 banner 可关闭，关闭后不再显示", async () => {
+    localStorage.clear();
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    expect(wrapper.find("#home-config-banner").exists()).toBe(true);
+    await wrapper.get("#btn-config-banner-close").trigger("click");
+    expect(wrapper.find("#home-config-banner").exists()).toBe(false);
+    localStorage.clear();
+  });
 });
 
 describe("HomeScreen playlist/collection mode", () => {

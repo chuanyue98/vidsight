@@ -10,11 +10,19 @@ const props = defineProps({
 const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings"]);
 
 // 新用户引导：若当前 provider 没填 API Key，解析时 LLM 总结会失败。
-// 在首页顶部展示一条温和的 banner，引导用户前往设置。
+// 在首页顶部展示一条温和的 banner，引导用户前往设置。用户可关闭，
+// 关闭后持久化，避免每次都打扰。
 const llmReady = computed(() => {
   const provider = getActiveProvider();
   return !!(provider && provider.api_key);
 });
+
+const configBannerDismissed = ref(localStorage.getItem("vidsight_config_banner_dismissed") === "1");
+const showConfigBanner = computed(() => !llmReady.value && !configBannerDismissed.value);
+function dismissConfigBanner() {
+  configBannerDismissed.value = true;
+  try { localStorage.setItem("vidsight_config_banner_dismissed", "1"); } catch { /* quota exceeded */ }
+}
 
 const url = ref("");
 const urlError = ref("");
@@ -119,7 +127,7 @@ function onResolvePlaylist() {
 <template>
   <div class="inner">
     <div
-      v-if="!llmReady"
+      v-if="showConfigBanner"
       id="home-config-banner"
       class="vs-config-banner"
       role="status"
@@ -143,6 +151,18 @@ function onResolvePlaylist() {
         @click="emit('open-settings')"
       >
         前往设置
+      </button>
+      <button
+        id="btn-config-banner-close"
+        class="vs-banner-close"
+        type="button"
+        aria-label="关闭提示"
+        @click="dismissConfigBanner"
+      >
+        <span
+          class="material-symbols-outlined"
+          style="font-size: 18px;"
+        >close</span>
       </button>
     </div>
     <span class="vs-eyebrow">新建解析</span>

@@ -18,6 +18,29 @@
   line-height: 1.55; margin-bottom: 26px;
 }
 
+/* first-run config banner — gentle, non-blocking, dismissible */
+.vs-config-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  margin-bottom: 22px;
+  border: 1px solid rgba(224, 163, 64, 0.28);
+  border-radius: 10px;
+  background: rgba(224, 163, 64, 0.08);
+}
+.vs-banner-close {
+  flex-shrink: 0;
+  width: 28px; height: 28px;
+  border: 0; background: transparent;
+  color: var(--fg-subtle);
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px;
+  align-self: center;
+}
+.vs-banner-close:hover { background: var(--bg-hover); color: var(--fg); }
+
 /* big URL input */
 .vs-url-lg {
   display: flex; align-items: center; gap: 10px;
