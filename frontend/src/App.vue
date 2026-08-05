@@ -337,18 +337,6 @@ defineExpose({
         </div>
       </div>
 
-      <div style="padding: 8px 14px; border-top: 1px solid var(--line); flex-shrink: 0;">
-        <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-          <input
-            id="sidebar-ai-toggle"
-            v-model="useLlm"
-            type="checkbox"
-            style="accent-color: var(--accent);"
-          >
-          <span class="material-symbols-outlined mi-sm">auto_awesome</span>
-          <span class="vs-mono">AI 总结：{{ useLlm ? "开" : "关" }}</span>
-        </label>
-      </div>
       <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
         <label
           class="vs-side-ai-toggle"
