@@ -63,24 +63,6 @@ function validateField(field) {
   errors[field] = "";
   return true;
 }
-function validateAll() {
-  let ok = true;
-  const provider = getActiveProvider();
-  if (provider) {
-    if (!validateField("api_base")) ok = false;
-    if (!validateField("api_key")) ok = false;
-    if (!validateField("model")) ok = false;
-    if (!validateField("temperature")) ok = false;
-  }
-  return ok;
-}
-function scrollToFirstError() {
-  const firstKey = Object.keys(errors).find((k) => errors[k]);
-  if (firstKey) {
-    const el = document.querySelector(`[id="${firstKey}"]`);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-  }
-}
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
@@ -455,15 +437,12 @@ watch(() => props.active, (v) => {
 });
 
 function onSaveAll() {
-  if (!validateAll()) {
-    notify("请修正标红的字段后再保存", "error");
-    scrollToFirstError();
-    return;
-  }
-  // validateAll() already enforces temperature range; we only need to
-  // guard against the empty case so we fall back to the default below.
   const active = getActiveProvider();
   if (active) {
+    const missing = ["api_base", "api_key", "model"].filter((f) => !String(form[f] || "").trim());
+    if (missing.length) {
+      notify(`模型服务信息不完整：${missing.map((m) => ({ api_base: "API Base", api_key: "API Key", model: "模型" }[m])).join("、")} 未填写，但已保存其它设置`, "warning");
+    }
     const temp = parseFloat(form.temperature);
     saveProvider({
       ...active,
