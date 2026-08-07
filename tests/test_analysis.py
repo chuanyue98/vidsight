@@ -654,3 +654,71 @@ class TestAnalyzeLocalFileAsrProgress:
         values = [e["asr_progress"] for e in progress_events]
         for i in range(1, len(values)):
             assert values[i] >= values[i - 1]
+
+
+class TestExtractTranscript:
+    @staticmethod
+    def _make_content(info=None, lines=None, **kw) -> ContentItem:
+        kwargs = dict(
+            info=info or ContentInfo(title="T", owner="O", description="D"),
+            transcript=lines or [],
+            transcript_source="youtube",
+            platform="youtube",
+            source_url="https://youtube.com/watch?v=123",
+            embed_url="",
+            media_url="",
+        )
+        kwargs.update(kw)
+        return ContentItem(**kwargs)
+
+    async def test_returns_text_without_summarize(self, service, deps, config):
+        info = ContentInfo(title="Hello World", owner="auth", description="desc")
+        lines = [SubtitleLine(text="hello", start=0, end=1),
+                 SubtitleLine(text="world", start=1, end=2)]
+        deps.resolve_content.return_value = self._make_content(info=info, lines=lines)
+
+        events = [e async for e in service.extract_transcript(config)]
+
+        assert events[0]["step"] == 0
+        assert events[1]["step"] == 1
+        text_event = events[-2]
+        assert text_event["step"] == 2
+        assert text_event["text"] == "hello\nworld"
+        assert text_event["timestamped_text"] == "[00:00-00:01] hello\n[00:01-00:02] world"
+        assert "--> " in text_event["srt"]
+        assert text_event["title"] == "Hello World"
+        assert events[-1]["done"] is True
+        deps.summarize_with_llm.assert_not_called()
+        deps.summarize_locally.assert_not_called()
+        deps.save_analysis.assert_not_called()
+
+    async def test_requires_asr_when_disabled(self, service, deps, config):
+        deps.resolve_content.return_value = self._make_content(requires_asr=True)
+        config.allow_asr = False
+
+        events = [e async for e in service.extract_transcript(config)]
+        assert "error" in events[-1]
+        assert "ASR 已关闭" in events[-1]["error"]
+        deps.save_analysis.assert_not_called()
+
+    async def test_empty_transcript(self, service, deps, config):
+        deps.resolve_content.return_value = self._make_content(requires_asr=True)
+        service._run_remote_asr = MagicMock(return_value=([], None))
+
+        events = [e async for e in service.extract_transcript(config)]
+        assert "error" in events[-1]
+        assert "转写结果为空" in events[-1]["error"]
+
+    async def test_asr_fallback(self, service, deps, config):
+        info = ContentInfo(title="T", owner="O", description="D")
+        deps.resolve_content.return_value = self._make_content(info=info, requires_asr=True)
+        service._run_remote_asr = MagicMock(
+            return_value=([SubtitleLine(text="spoken", start=0, end=100)], None)
+        )
+
+        events = [e async for e in service.extract_transcript(config)]
+        final_event = events[-2]
+        assert final_event["step"] == 2
+        assert final_event["source"] == "asr"
+        assert final_event["text"] == "spoken"
+        deps.save_analysis.assert_not_called()
