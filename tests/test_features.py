@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -62,6 +63,14 @@ def test_sync_to_obsidian_forbidden_path():
     # Sensitive hidden directory under home
     with pytest.raises(ValueError, match="配置目录"):
         sync_to_obsidian(data, str(Path.home() / ".ssh"))
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="WSL /mnt 路径规则在 Windows 上不生效",
+)
+def test_sync_to_obsidian_forbidden_mnt_path():
+    data = {"video": {"title": "Test"}}
     # Direct writes to /mnt or drive roots
     with pytest.raises(ValueError, match="驱动器根目录"):
         sync_to_obsidian(data, "/mnt")
@@ -72,6 +81,10 @@ def test_sync_to_obsidian_forbidden_path():
         sync_to_obsidian(data, "/mnt/e/.ssh/vault")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows 盘符到 /mnt 的转换在 Windows 上不成立",
+)
 def test_sync_to_obsidian_wsl_path():
     data = {
         "video": {

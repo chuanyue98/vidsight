@@ -1,11 +1,22 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from web.sync.obsidian import sync_to_obsidian
+
+# The /mnt (WSL mount) path rules and drive-letter conversion only make sense
+# on POSIX-like platforms: Windows pathlib is drive-rooted and never treats
+# /mnt as a mount root, so these tests encode semantics that don't exist there.
+# They still run on Linux (CI) and other POSIX systems.
+_skipif_windows = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="WSL /mnt 路径语义在 Windows 上不成立",
+)
+
 
 SAMPLE_DATA = {
     "video": {"title": "My Test Video"},
@@ -100,6 +111,7 @@ class TestSyncToObsidian:
         with pytest.raises(ValueError, match="Obsidian 仓库路径必须位于"):
             sync_to_obsidian(SAMPLE_DATA, str(vault_dir))
 
+    @_skipif_windows
     def test_wsl_drive_letter_conversion(self, monkeypatch, tmp_path):
         monkeypatch.setattr("sys.platform", "linux")
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -130,6 +142,7 @@ class TestSyncToObsidian:
 
         assert result.endswith("Video Summary.md")
 
+    @_skipif_windows
     def test_path_under_mnt_is_safe(self, monkeypatch, tmp_path):
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
@@ -148,6 +161,7 @@ class TestSyncToObsidian:
             import shutil
             shutil.rmtree(mnt_path, ignore_errors=True)
 
+    @_skipif_windows
     def test_mnt_root_raises(self, monkeypatch):
         monkeypatch.setattr("sys.platform", "linux")
         monkeypatch.setattr(Path, "home", lambda: Path("/nonexistent"))
@@ -155,6 +169,7 @@ class TestSyncToObsidian:
         with pytest.raises(ValueError, match="不允许直接写入挂载根目录"):
             sync_to_obsidian(SAMPLE_DATA, "/mnt")
 
+    @_skipif_windows
     def test_mnt_drive_root_raises(self, monkeypatch):
         monkeypatch.setattr("sys.platform", "linux")
         monkeypatch.setattr(Path, "home", lambda: Path("/nonexistent"))

@@ -420,7 +420,10 @@ class TestTranscribeRemoteContent:
             patch("web.analysis.tempfile.mkdtemp", return_value="/tmp/vidsight-asr-test"),
         ):
             lines, path = await service._transcribe_remote_content(content, "e2", config)
-        assert path == "/tmp/v.mp4"
+        # cached_video_path is str(video_path); str(Path) differs by platform
+        # (POSIX "/tmp/v.mp4" vs Windows "\\tmp\\v.mp4"), so compare against
+        # the platform-native spelling instead of a hardcoded POSIX path.
+        assert path == str(Path("/tmp/v.mp4"))
 
     async def test_downloads_with_work_dir(self, service, deps, config):
         content = ContentItem(
