@@ -33,6 +33,10 @@ web/static/index.html
 # Local git worktrees for isolated branch work
 .worktrees/
 
+# Runtime logs (uvicorn etc.) — machine-local, never committed
+logs/
+*.log
+
 # IDE / editor files
 .vscode/
 .idea/
