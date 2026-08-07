@@ -19,14 +19,14 @@ const progressMsg = ref("");
 const asrProgress = ref(0);
 const allowAsr = ref(getConfigBool("allow_asr", true));
 
-// 用户在 textarea 里手动改过的内容；为空字符串表示未改动，此时回退到
+// 用户在 textarea 里手动改过的内容；null 表示未改动，此时回退到
 // 按时间戳开关选中的 base 文本。这样切换时间戳能实时更新显示，
 // 而用户一旦编辑，编辑内容优先。
-const editing = ref("");
+const editing = ref(null);
 
 const displayText = computed({
   get: () =>
-    editing.value !== ""
+    editing.value !== null
       ? editing.value
       : withTimestamps.value ? timestampedText.value : rawText.value,
   set: (val) => {
@@ -51,7 +51,7 @@ async function onExtract() {
   rawText.value = "";
   timestampedText.value = "";
   srt.value = "";
-  editing.value = "";
+  editing.value = null;
   progressMsg.value = "";
   asrProgress.value = 0;
   try {
@@ -67,7 +67,7 @@ async function onExtract() {
         srt.value = ev.srt || "";
         source.value = ev.source || "";
         title.value = ev.title || "";
-        editing.value = "";
+        editing.value = null;
         done.value = true;
       } else if (typeof ev.asr_progress === "number") {
         asrProgress.value = Math.round(ev.asr_progress * 100);
