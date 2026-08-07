@@ -65,11 +65,21 @@ function validateField(field) {
 }
 function validateAll() {
   let ok = true;
-  if (!validateField("api_base")) ok = false;
-  if (!validateField("api_key")) ok = false;
-  if (!validateField("model")) ok = false;
-  if (!validateField("temperature")) ok = false;
+  const provider = getActiveProvider();
+  if (provider) {
+    if (!validateField("api_base")) ok = false;
+    if (!validateField("api_key")) ok = false;
+    if (!validateField("model")) ok = false;
+    if (!validateField("temperature")) ok = false;
+  }
   return ok;
+}
+function scrollToFirstError() {
+  const firstKey = Object.keys(errors).find((k) => errors[k]);
+  if (firstKey) {
+    const el = document.querySelector(`[id="${firstKey}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
 }
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
@@ -447,6 +457,7 @@ watch(() => props.active, (v) => {
 function onSaveAll() {
   if (!validateAll()) {
     notify("请修正标红的字段后再保存", "error");
+    scrollToFirstError();
     return;
   }
   // validateAll() already enforces temperature range; we only need to
