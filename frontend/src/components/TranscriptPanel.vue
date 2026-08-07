@@ -2,14 +2,8 @@
 import { ref, computed } from "vue";
 import { fetchTranscriptExtract, getConfigBool } from "../lib/api.js";
 import { readTranscriptStream } from "../lib/transcript.js";
+import { extractFirstUrl } from "../lib/content.js";
 import { copyToClipboard, notify } from "../lib/ui.js";
-
-const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
-const TRAILING_PUNCT = /[。）、！!？?，,；;：:」』「『~～…\s\u4e00-\u9fff\uff00-\uffef]+$/;
-function firstUrlIn(text) {
-  const m = (text || "").trim().match(URL_PATTERN);
-  return m ? m[0].replace(TRAILING_PUNCT, "") : null;
-}
 
 const url = ref("");
 const urlError = ref("");
@@ -41,7 +35,7 @@ const displayText = computed({
 });
 
 function validate() {
-  const f = firstUrlIn(url.value);
+  const f = extractFirstUrl(url.value);
   if (!f) { urlError.value = "链接格式不正确"; return null; }
   urlError.value = "";
   return f;

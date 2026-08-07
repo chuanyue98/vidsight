@@ -1,6 +1,6 @@
 <script setup>
 import { reactive, ref, computed } from "vue";
-import { contentTypeLabel, displayTitle, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
+import { contentTypeLabel, displayTitle, extractFirstUrl, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getActiveProvider } from "../lib/api.js";
 import VidsightEmpty from "./VidsightEmpty.vue";
 
@@ -52,21 +52,9 @@ function onImgError(id) {
   failedImages.add(id);
 }
 
-const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
-// 分享文案常在链接后带中文标点或紧跟中文文字，需从提取出的链接尾部剔除。
-const TRAILING_PUNCT = /[。）、！!？?，,；;：:」』「『~～…\s\u4e00-\u9fff\uff00-\uffef]+$/;
-
-// 抖音/小红书等分享文案常常在链接前后夹带一堆文字，
-// 先从中抠出第一个 http(s) 链接，再交给校验与解析。
-function firstUrlIn(text) {
-  const m = text.trim().match(URL_PATTERN);
-  if (!m) return null;
-  return m[0].replace(TRAILING_PUNCT, "");
-}
-
 function validateUrl(val) {
   if (!val || !val.trim()) return "请输入链接";
-  const found = firstUrlIn(val);
+  const found = extractFirstUrl(val);
   if (!found) return "链接格式不正确";
   try {
     const parsed = new URL(found);
@@ -84,7 +72,7 @@ function onParseClick() {
     return;
   }
   urlError.value = "";
-  emit("parse", firstUrlIn(url.value));
+  emit("parse", extractFirstUrl(url.value));
 }
 
 function onUrlKeydown(e) {
@@ -120,7 +108,7 @@ function onResolvePlaylist() {
     return;
   }
   urlError.value = "";
-  emit("resolve-list", firstUrlIn(url.value));
+  emit("resolve-list", extractFirstUrl(url.value));
   url.value = "";
 }
 </script>

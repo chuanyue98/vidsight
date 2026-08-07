@@ -101,6 +101,14 @@ export const firstImage = (item) =>
 
 export const displayTitle = (item) => item?.title || item?.description || "未命名记录";
 
+const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
+const TRAILING_PUNCT = /[。）、！!？?，,；;：:」』「『~～…\s\u4e00-\u9fff\uff00-\uffef]+$/;
+
+export function extractFirstUrl(text) {
+  const m = (text || "").trim().match(URL_PATTERN);
+  return m ? m[0].replace(TRAILING_PUNCT, "") : null;
+}
+
 export const renderInlineMarkdown = (text) => {
   if (!text) return "";
   const paragraphs = String(text).split(/\n\s*\n/).filter((p) => p.trim() !== "");

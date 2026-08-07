@@ -14,6 +14,7 @@ const ProcessingPanel = defineAsyncComponent(() => import("./components/Processi
 const WorkbenchPanel = defineAsyncComponent(() => import("./components/WorkbenchPanel.vue"));
 const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vue"));
 const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
+const TranscriptPanel = defineAsyncComponent(() => import("./components/TranscriptPanel.vue"));
 const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
 
 const store = useAppStore();
@@ -354,6 +355,17 @@ defineExpose({
         </label>
         <div style="flex: 1;" />
         <button
+          id="btn-sidebar-transcript"
+          class="vs-btn ghost icon vs-side-tool"
+          :class="{ active: store.activeScreen === 'transcript' }"
+          type="button"
+          aria-label="提取文案"
+          data-tip="提取文案"
+          @click="showScreen('transcript')"
+        >
+          <span class="material-symbols-outlined mi-md">subtitles</span>
+        </button>
+        <button
           id="btn-sidebar-lib"
           class="vs-btn ghost icon vs-side-tool"
           :class="{ active: store.activeScreen === 'library' }"
@@ -429,6 +441,14 @@ defineExpose({
           @open="viewDetail"
           @changed="loadLibrary"
         />
+      </section>
+
+      <section
+        v-show="store.activeScreen === 'transcript'"
+        id="screen-transcript"
+        class="vs-screen"
+      >
+        <TranscriptPanel />
       </section>
 
       <section
@@ -565,6 +585,16 @@ defineExpose({
       >
         <span class="material-symbols-outlined">video_library</span>
         内容库
+      </button>
+      <button
+        type="button"
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'transcript' }"
+        aria-label="提取文案"
+        @click="showScreen('transcript')"
+      >
+        <span class="material-symbols-outlined">subtitles</span>
+        文案
       </button>
       <button
         type="button"
