@@ -50,7 +50,10 @@ function sanitizeHtml(html) {
     });
     [...node.childNodes].forEach(walk);
   };
-  walk(doc.body);
+  // Walk the body's children, not the body itself: `body` is not in the
+  // allowlist, so passing it to `walk` would queue `body` for removal and skip
+  // the entire subtree, leaving `doc.body` null on the read below.
+  [...doc.body.childNodes].forEach(walk);
   toRemove.forEach((el) => el.remove());
   return doc.body.innerHTML;
 }
@@ -337,7 +340,9 @@ onUnmounted(() => window.removeEventListener("keydown", onEscape));
           <div class="who">
             {{ m.role === 'user' ? '你' : m.who }}
           </div>
-          <!-- eslint-disable vue/no-v-html (m.html is sanitized by the sanitizeHtml allowlist above) -->
+          <!-- m.html comes from renderInlineMarkdown, and history restored from
+               localStorage is re-run through the sanitizeHtml allowlist above. -->
+          <!-- eslint-disable vue/no-v-html -->
           <div
             class="txt"
             v-html="m.html"

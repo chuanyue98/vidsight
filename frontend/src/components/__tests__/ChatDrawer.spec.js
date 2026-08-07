@@ -192,6 +192,43 @@ describe("ChatDrawer", () => {
     expect(wrapper.find("#btn-chat-clear").exists()).toBe(true);
   });
 
+  it("restores a persisted conversation on mount", async () => {
+    localStorage.setItem("chat_v1", JSON.stringify([
+      { role: "user", who: "你", html: "上次的问题" },
+      { role: "assistant", who: "VIDSIGHT", html: "<p>上次的<strong>答案</strong></p>" },
+    ]));
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await nextTick();
+
+    expect(wrapper.text()).toContain("上次的问题");
+    expect(wrapper.text()).toContain("上次的答案");
+    // The greeting is replaced by the restored conversation, not appended to it.
+    expect(wrapper.text()).not.toContain("嗨！关于这条记录，你想深入了解什么？");
+  });
+
+  it("strips disallowed tags and attributes from restored history", async () => {
+    localStorage.setItem("chat_v1", JSON.stringify([
+      {
+        role: "assistant",
+        who: "VIDSIGHT",
+        html:
+          '<p onclick="steal()">保留</p>' +
+          '<iframe srcdoc="&lt;script&gt;alert(1)&lt;/script&gt;"></iframe>' +
+          '<span style="behavior: url(#x)">文本</span>',
+      },
+    ]));
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await nextTick();
+
+    const html = wrapper.get(".txt").html();
+    expect(html).toContain("保留");
+    // Allowlisted tags survive with their text, disallowed ones go entirely.
+    expect(html).toContain("文本");
+    expect(html).not.toContain("iframe");
+    expect(html).not.toContain("onclick");
+    expect(html).not.toContain("behavior");
+  });
+
   it("does not clear when the confirm dialog is cancelled", async () => {
     confirmDialog.mockResolvedValueOnce(false);
     askQuestion.mockResolvedValueOnce({ answer: "答案" });
