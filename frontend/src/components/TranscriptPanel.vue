@@ -215,6 +215,10 @@ function onDownloadSrt() {
   accent-color: var(--accent);
 }
 .vs-progress {
+  height: auto;
+  background: none;
+  border-radius: 0;
+  overflow: visible;
   font-size: 12.5px;
   color: var(--fg-muted);
   margin-bottom: 8px;
