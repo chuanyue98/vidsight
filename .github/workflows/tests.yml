@@ -61,8 +61,13 @@ jobs:
     - name: Install frontend dependencies
       run: npm ci
 
+    # `npm run lint` is read-only (no --fix) so CI never mutates sources;
+    # run `npm run lint:fix` locally to auto-format instead.
     - name: Run frontend lint
       run: npm run lint
+
+    - name: Run frontend typecheck
+      run: npm run typecheck
 
     - name: Run frontend tests
       run: npm run test

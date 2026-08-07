@@ -337,10 +337,12 @@ onUnmounted(() => window.removeEventListener("keydown", onEscape));
           <div class="who">
             {{ m.role === 'user' ? '你' : m.who }}
           </div>
+          <!-- eslint-disable vue/no-v-html (m.html is sanitized by the sanitizeHtml allowlist above) -->
           <div
             class="txt"
             v-html="m.html"
           />
+          <!-- eslint-enable vue/no-v-html -->
         </div>
       </div>
     </div>

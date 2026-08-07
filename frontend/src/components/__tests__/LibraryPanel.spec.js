@@ -200,7 +200,9 @@ describe("LibraryPanel", () => {
   });
 
   it("does not re-fetch when the same refreshTick value is watched (idempotency)", async () => {
-    const wrapper = mountPanel();
+    // Mount the panel so its refreshTick watcher is live; only the unused
+    // `wrapper` binding was dropped, the mount side effect is required.
+    mountPanel();
     const store = useAppStore();
     await flushPromises();
     listAnalyses.mockClear();

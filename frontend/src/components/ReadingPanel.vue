@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, nextTick, watch, Teleport, onMounted, onUnmounted } from "vue";
+import { computed, ref, nextTick, watch, onMounted, onUnmounted } from "vue";
 import { formatDuration } from "../lib/content.js";
 import { useAppStore } from "../stores/app.js";
 
