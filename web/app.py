@@ -243,6 +243,17 @@ async def prepare_video_content_stream(
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+@app.post("/api/transcript/extract")
+async def transcript_extract(http_request: Request, config: AnalyzeRequest):
+    service = build_analysis_service()
+
+    async def event_generator():
+        async for event in service.extract_transcript(config, http_request):
+            yield sse_message(event)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
 def init_db():
     repo_init_db(DB_PATH)
 

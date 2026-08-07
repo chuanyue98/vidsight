@@ -221,6 +221,18 @@ export const fetchAnalysisStream = (payload, signal) =>
     "API Error",
   );
 
+export const fetchTranscriptExtract = (payload, signal) =>
+  checkedFetch(
+    "/api/transcript/extract",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    },
+    "API Error",
+  );
+
 export const uploadLocalAnalysis = (file, signal) =>
   checkedFetch(
     "/api/analyze/local",

@@ -356,30 +356,34 @@ describe("App.vue", () => {
     });
   });
 
+  it("shows the transcript sidebar button", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    expect(wrapper.find("#btn-sidebar-transcript").exists()).toBe(true);
+  });
+
   describe("mobile bottom navigation", () => {
-    it("渲染四个移动端导航按钮", async () => {
+    it("渲染五个移动端导航按钮", async () => {
       const wrapper = mountApp();
       await flushPromises();
       const nav = wrapper.find(".vs-mobile-nav");
       expect(nav.exists()).toBe(true);
       const buttons = nav.findAll(".vs-mobile-nav-btn");
-      expect(buttons).toHaveLength(4);
-      // 新建 / 内容库 / AI / 设置
-      // The material-symbols-outlined span renders its ligature name as
-      // text in jsdom (no icon font), so each button's text() includes the
-      // icon name as well as the label. Assert the label is present.
+      expect(buttons).toHaveLength(5);
+      // 新建 / 内容库 / 文案 / AI / 设置
       const labels = buttons.map((b) => b.text());
       expect(labels[0]).toContain("新建");
       expect(labels[1]).toContain("内容库");
-      expect(labels[2]).toContain("AI");
-      expect(labels[3]).toContain("设置");
+      expect(labels[2]).toContain("文案");
+      expect(labels[3]).toContain("AI");
+      expect(labels[4]).toContain("设置");
     });
 
     it("点击设置按钮切换到设置屏", async () => {
       const wrapper = mountApp();
       await flushPromises();
       const nav = wrapper.find(".vs-mobile-nav");
-      const settingsBtn = nav.findAll(".vs-mobile-nav-btn")[3];
+      const settingsBtn = nav.findAll(".vs-mobile-nav-btn")[4];
       await settingsBtn.trigger("click");
       await flushPromises();
       expect(wrapper.find("#screen-settings").isVisible()).toBe(true);
@@ -390,8 +394,7 @@ describe("App.vue", () => {
       const wrapper = mountApp();
       await flushPromises();
       const nav = wrapper.find(".vs-mobile-nav");
-      const aiBtn = nav.findAll(".vs-mobile-nav-btn")[2];
-      // 默认开启，点击后应关闭
+      const aiBtn = nav.findAll(".vs-mobile-nav-btn")[3];
       expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(true);
       await aiBtn.trigger("click");
       expect(localStorage.getItem("use_llm")).toBe("false");

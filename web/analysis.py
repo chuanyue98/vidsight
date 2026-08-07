@@ -28,6 +28,7 @@ from core import (
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
 )
+from core.export import to_srt
 from platforms.base import ContentInfo, ContentItem
 from web.schemas import AnalyzeRequest, SyncRequest
 
@@ -522,6 +523,98 @@ class AnalysisService:
         parent_dir = Path(existing_video_path).parent
         if "vidsight-asr-" in parent_dir.name:
             shutil.rmtree(parent_dir, ignore_errors=True)
+
+    async def extract_transcript(
+        self,
+        config: AnalyzeRequest,
+        request: Request | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        cached_video_path: str | None = None
+
+        async def _ensure_connected() -> None:
+            if request is not None and await request.is_disconnected():
+                raise ClientDisconnected("客户端已断开连接，已中止分析")
+
+        try:
+            yield {"step": 0, "msg": "正在拉取视频信息..."}
+            content = await run_in_threadpool(
+                self.deps.resolve_content,
+                config.url,
+                config.zhihu_cookies,
+            )
+            info = content.info
+            entry_id = build_entry_id(content.platform, info)
+            yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
+            await _ensure_connected()
+
+            lines = content.transcript
+            source = content.transcript_source
+            if content.requires_asr:
+                if not config.allow_asr:
+                    raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
+                yield {"step": 1, "msg": "未找到字幕，启动本地 ASR 转写..."}
+
+                progress = _ASRProgress()
+
+                def progress_cb(current: float, total: float) -> None:
+                    with progress.lock:
+                        progress.current = current
+                        progress.total = total
+
+                loop = asyncio.get_running_loop()
+                future = loop.run_in_executor(
+                    None,
+                    self._run_remote_asr,
+                    content,
+                    entry_id,
+                    config,
+                    progress_cb,
+                )
+
+                last_pct = -1
+                while not future.done():
+                    if request is not None and await request.is_disconnected():
+                        future.cancel()
+                        raise ClientDisconnected("已中止分析")
+                    await asyncio.sleep(0.3)
+                    with progress.lock:
+                        if progress.total > 0:
+                            pct = min(progress.current / progress.total, 0.95)
+                            pct_int = int(pct * 100)
+                            if pct_int > last_pct:
+                                last_pct = pct_int
+                                yield {
+                                    "step": 1,
+                                    "msg": f"ASR 转写中... {pct_int}%",
+                                    "asr_progress": pct,
+                                }
+
+                lines, cached_video_path = future.result()
+                source = "asr"
+
+            if not lines:
+                raise VideoSummaryError("转写结果为空或不可用")
+
+            yield {
+                "step": 2,
+                "text": transcript_lines_to_text(lines),
+                "timestamped_text": transcript_lines_to_timestamped_text(lines),
+                "srt": to_srt([asdict(line) for line in lines]),
+                "source": source,
+                "title": info.title,
+            }
+            yield {"done": True}
+        except VideoSummaryError as exc:
+            yield {"error": str(exc)}
+        except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
+            logger.warning("Network/IO error during transcript extract: %s", exc)
+            yield {"error": f"网络或 IO 错误: {exc}"}
+        except Exception as exc:
+            logger.exception("Transcript extract failed")
+            yield {"error": f"系统错误: {exc}"}
+        finally:
+            if cached_video_path:
+                self.cleanup_asr_temp_parent(cached_video_path)
 
 
 def sse_message(event: dict[str, Any]) -> str:
