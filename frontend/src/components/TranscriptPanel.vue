@@ -23,13 +23,22 @@ const srt = ref("");
 const withTimestamps = ref(false);
 const progressMsg = ref("");
 const asrProgress = ref(0);
-const editing = ref("");
 const allowAsr = ref(getConfigBool("allow_asr", true));
 
-function displayCurrentText() {
-  const base = withTimestamps.value ? timestampedText.value : rawText.value;
-  return editing.value.trim() !== "" ? editing.value : base;
-}
+// 用户在 textarea 里手动改过的内容；为空字符串表示未改动，此时回退到
+// 按时间戳开关选中的 base 文本。这样切换时间戳能实时更新显示，
+// 而用户一旦编辑，编辑内容优先。
+const editing = ref("");
+
+const displayText = computed({
+  get: () =>
+    editing.value !== ""
+      ? editing.value
+      : withTimestamps.value ? timestampedText.value : rawText.value,
+  set: (val) => {
+    editing.value = val;
+  },
+});
 
 function validate() {
   const f = firstUrlIn(url.value);
@@ -64,7 +73,7 @@ async function onExtract() {
         srt.value = ev.srt || "";
         source.value = ev.source || "";
         title.value = ev.title || "";
-        editing.value = ev.text || "";
+        editing.value = "";
         done.value = true;
       } else if (typeof ev.asr_progress === "number") {
         asrProgress.value = Math.round(ev.asr_progress * 100);
@@ -81,7 +90,7 @@ async function onExtract() {
 }
 
 function onCopy() {
-  copyToClipboard(displayCurrentText());
+  copyToClipboard(displayText.value);
 }
 function download(fileName, content, mime) {
   const blob = new Blob([content], { type: mime });
@@ -94,7 +103,7 @@ function download(fileName, content, mime) {
   URL.revokeObjectURL(a.href);
 }
 function onDownloadTxt() {
-  download(`${title.value || "transcript"}.txt`, displayCurrentText(), "text/plain;charset=utf-8");
+  download(`${title.value || "transcript"}.txt`, displayText.value, "text/plain;charset=utf-8");
 }
 function onDownloadSrt() {
   if (srt.value) download(`${title.value || "transcript"}.srt`, srt.value, "application/x-subrip");
@@ -150,7 +159,7 @@ function onDownloadSrt() {
           <button v-if="withTimestamps" class="vs-btn ghost" type="button" @click="onDownloadSrt">下载 .srt</button>
         </div>
       </div>
-      <textarea v-model="editing" class="vs-transcript-textarea" rows="12"></textarea>
+      <textarea v-model="displayText" class="vs-transcript-textarea" rows="12"></textarea>
     </div>
   </section>
 </template>
