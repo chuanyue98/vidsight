@@ -21,6 +21,76 @@ export function notify(msg, type = "info") {
     setTimeout(close, type === "error" ? 7000 : 3600);
 }
 
+// 封面真·懒加载指令：浏览器原生 loading="lazy" 的预取阈值很宽（视口下方
+// 1~3 屏就提前下载），一屏几十张的列表仍会一次性拉起大量封面，让列表
+// 体感像“等图片一起出来”。这里用 IntersectionObserver 在图片真正接近
+// 视口时才设置 src：列表数据先秒出（缩略位是占位背景），图片滚到才加载。
+// 同时附加 decoding/fetchpriority 提示，避免解码阻塞主线程、降低图片与
+// 主任务的竞争。jsdom / 无 IO 环境回退为立即设置 src（与 SettingsPanel
+// 的既有约定一致），保证测试与老浏览器兼容。
+export const vLazyImg = {
+    mounted(el, binding) {
+        el.setAttribute("loading", "lazy");
+        el.setAttribute("decoding", "async");
+        el.setAttribute("fetchpriority", "low");
+        const src = binding.value;
+        if (typeof IntersectionObserver === "undefined") {
+            if (src) el.setAttribute("src", src);
+            return;
+        }
+        el._lazySrc = src;
+        const io = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) {
+                        if (el._lazySrc) el.setAttribute("src", el._lazySrc);
+                        io.unobserve(el);
+                    }
+                }
+            },
+            { rootMargin: "200px 0px" },
+        );
+        el._lazyIO = io;
+        io.observe(el);
+    },
+    updated(el, binding) {
+        // 列表用稳定 key（如 item.id），数据刷新后 DOM 复用、不会重新挂载；
+        // 封面 URL 变化时在此拾取新值（未加载的等滚到时用新值，已加载的
+        // 直接更新），避免旧封面残留。
+        if (binding.value === el._lazySrc) return;
+        el._lazySrc = binding.value;
+        if (el.getAttribute("src")) {
+            if (binding.value) el.setAttribute("src", binding.value);
+            else el.removeAttribute("src");
+        }
+    },
+    unmounted(el) {
+        el._lazyIO?.disconnect();
+    },
+};
+
+// 图片/封面加载失败时的轻提示。同一时间窗口（600ms）内的多次失败会合并成
+// 一条带计数的 toast——一屏多张裂图时只弹一条，而不是几十条刷屏。
+// 单条失败时可用 message 定制文案（如归档图片是“已隐藏”而非“占位图”）。
+let imgFailCount = 0;
+let imgFailTimer = null;
+
+export function notifyImageLoadFailed(message) {
+    imgFailCount += 1;
+    // 尾沿去抖：每次失败都重置窗口，同一批（含懒加载陆续到达的）失败
+    // 最终合并成一条计数 toast，避免慢速到达的失败被拆成多条。
+    if (imgFailTimer) clearTimeout(imgFailTimer);
+    imgFailTimer = setTimeout(() => {
+        imgFailTimer = null;
+        const n = imgFailCount;
+        imgFailCount = 0;
+        notify(
+            n > 1 ? `${n} 张图片加载失败` : (message || "封面加载失败，已显示占位图"),
+            "warning"
+        );
+    }, 600);
+}
+
 let currentDialogPromise = null;
 function setInertExcept(except, on) {
     for (const node of Array.from(document.body.children)) {

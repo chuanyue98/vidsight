@@ -10,7 +10,7 @@ import {
   platformLabel,
 } from "../lib/content.js";
 
-import { openUrl } from "../lib/ui.js";
+import { openUrl, notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -23,6 +23,7 @@ const imageUrl = computed(() => firstImage(props.item));
 const imgError = ref(false);
 function onImgError() {
   imgError.value = true;
+  notifyImageLoadFailed();
 }
 const sourceLabel = computed(() => platformLabel(props.item));
 const ownerLabel = computed(() => props.item.owner || platformLabel(props.item));
@@ -65,10 +66,9 @@ function openExport(format) {
     <div class="thumb">
       <img
         v-if="imageUrl && !imgError"
+        v-lazy-img="imageUrl"
         class="lib-thumb-img"
-        :src="imageUrl"
         alt=""
-        loading="lazy"
         referrerpolicy="no-referrer"
         @error="onImgError"
       >

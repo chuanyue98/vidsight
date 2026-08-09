@@ -6,7 +6,7 @@ import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog } from "./lib/debug.js";
-import { notify, confirmDialog } from "./lib/ui.js";
+import { notify, confirmDialog, notifyImageLoadFailed, vLazyImg } from "./lib/ui.js";
 
 const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
 const LibraryPanel = defineAsyncComponent(() => import("./components/LibraryPanel.vue"));
@@ -27,6 +27,7 @@ watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 const failedImages = reactive(new Set());
 function onImgError(id) {
   failedImages.add(id);
+  notifyImageLoadFailed();
 }
 
 const processingPanelRef = ref(null);
@@ -309,8 +310,7 @@ defineExpose({
             <div class="thumb">
               <img
                 v-if="firstImage(item) && !failedImages.has(item.id)"
-                :src="firstImage(item)"
-                loading="lazy"
+                v-lazy-img="firstImage(item)"
                 referrerpolicy="no-referrer"
                 style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
                 @error="onImgError(item.id)"

@@ -19,5 +19,8 @@ UV_GROUPS=()
 if [ "${VIDSIGHT_ASR:-}" = "funasr" ]; then
   UV_GROUPS=(--group funasr)
 fi
+# Playwright (Douyin user-homepage video lists) — same reasoning as ./serve:
+# keep the opt-in group in the runtime env so it isn't pruned by a plain `uv run`.
+UV_GROUPS+=(--group playwright)
 
 UV_CACHE_DIR=.uv-cache "$UV_BIN" run "${UV_GROUPS[@]+"${UV_GROUPS[@]}"}" python -m cli "$@"

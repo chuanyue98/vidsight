@@ -743,6 +743,74 @@ class TestRowToItem:
         item = next(i for i in result["items"] if i["id"] == "entry-3")
         assert item["pic"] is None
 
+    def test_missing_local_pic_falls_back_to_remote_image(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        archive_dir.mkdir()
+        _insert(db, id="entry-1", title="t",
+                pic="/static/archives/entry-1/cover.jpg",
+                images_json=json.dumps(["https://img.remote/1.jpg"]),
+                summary=json.dumps({}))
+        result = library.list_analyses(db, archive_dir=archive_dir)
+        item = next(i for i in result["items"] if i["id"] == "entry-1")
+        assert item["pic"] == "https://img.remote/1.jpg"
+
+    def test_missing_local_pic_falls_back_to_archive_cover(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        (archive_dir / "entry-1").mkdir(parents=True)
+        (archive_dir / "entry-1" / "cover.webp").write_bytes(b"img")
+        _insert(db, id="entry-1", title="t",
+                pic="/static/archives/entry-1/cover.jpg",
+                archive_json=json.dumps({"cover": "/static/archives/entry-1/cover.webp"}),
+                summary=json.dumps({}))
+        result = library.list_analyses(db, archive_dir=archive_dir)
+        item = next(i for i in result["items"] if i["id"] == "entry-1")
+        assert item["pic"] == "/static/archives/entry-1/cover.webp"
+
+    def test_missing_local_pic_skips_missing_fallback(self, tmp_path, db):
+        """A fallback that is itself a missing local file is skipped in favor
+        of the next remote candidate."""
+        archive_dir = tmp_path / "archives"
+        archive_dir.mkdir()
+        _insert(db, id="entry-1", title="t",
+                pic="/static/archives/entry-1/cover.jpg",
+                archive_json=json.dumps({"cover": "/static/archives/entry-1/missing.png"}),
+                images_json=json.dumps(["https://img.remote/1.jpg"]),
+                summary=json.dumps({}))
+        result = library.list_analyses(db, archive_dir=archive_dir)
+        item = next(i for i in result["items"] if i["id"] == "entry-1")
+        assert item["pic"] == "https://img.remote/1.jpg"
+
+    def test_existing_local_pic_kept(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        (archive_dir / "entry-1").mkdir(parents=True)
+        (archive_dir / "entry-1" / "cover.jpg").write_bytes(b"img")
+        _insert(db, id="entry-1", title="t",
+                pic="/static/archives/entry-1/cover.jpg",
+                summary=json.dumps({}))
+        result = library.list_analyses(db, archive_dir=archive_dir)
+        item = next(i for i in result["items"] if i["id"] == "entry-1")
+        assert item["pic"] == "/static/archives/entry-1/cover.jpg"
+
+    def test_missing_local_pic_no_fallback_is_none(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        archive_dir.mkdir()
+        _insert(db, id="entry-1", title="t",
+                pic="/static/archives/entry-1/cover.jpg",
+                summary=json.dumps({}))
+        result = library.list_analyses(db, archive_dir=archive_dir)
+        item = next(i for i in result["items"] if i["id"] == "entry-1")
+        assert item["pic"] is None
+
+    def test_remote_pic_unaffected_by_archive_dir(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        archive_dir.mkdir()
+        _insert(db, id="entry-1", title="t",
+                pic="https://img.remote/thumb.jpg",
+                summary=json.dumps({}))
+        result = library.list_analyses(db, archive_dir=archive_dir)
+        item = next(i for i in result["items"] if i["id"] == "entry-1")
+        assert item["pic"] == "https://img.remote/thumb.jpg"
+
     def test_platform_inferred(self, db):
         _insert(db, id="entry-4", title="t", source_url="https://x.com/status/1",
                 source="twitter", platform=None, summary=json.dumps({}))
@@ -925,6 +993,26 @@ class TestLoadAnalysisDetail:
         )
         detail = library.load_analysis_detail("entry-1", db)
         assert detail["video"]["platform"] == "twitter"
+
+    def test_missing_local_pic_falls_back_to_remote(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        archive_dir.mkdir()
+        _insert(db, id="entry-1",
+                pic="/static/archives/entry-1/cover.jpg",
+                images_json=json.dumps(["https://img.remote/1.jpg"]),
+                summary=json.dumps({}), plain_text="hello")
+        detail = library.load_analysis_detail("entry-1", db, archive_dir)
+        assert detail["video"]["pic"] == "https://img.remote/1.jpg"
+
+    def test_existing_local_pic_kept_in_detail(self, tmp_path, db):
+        archive_dir = tmp_path / "archives"
+        (archive_dir / "entry-1").mkdir(parents=True)
+        (archive_dir / "entry-1" / "cover.jpg").write_bytes(b"img")
+        _insert(db, id="entry-1",
+                pic="/static/archives/entry-1/cover.jpg",
+                summary=json.dumps({}), plain_text="hello")
+        detail = library.load_analysis_detail("entry-1", db, archive_dir)
+        assert detail["video"]["pic"] == "/static/archives/entry-1/cover.jpg"
 
 
 # ---------------------------------------------------------------------------

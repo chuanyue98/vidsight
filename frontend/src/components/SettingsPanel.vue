@@ -808,6 +808,14 @@ onBeforeUnmount(() => {
               funasr
             </button>
           </div>
+          <div style="font-size: 12px; color: var(--fg-dim); line-height: 1.5;">
+            <span v-if="asrEngine === 'funasr'">
+              当前引擎: funasr。paraformer-zh 直接输出简体中文。
+            </span>
+            <span v-else>
+              当前引擎: Whisper。Whisper 输出繁体，转写结果会自动转为简体。
+            </span>
+          </div>
           <div>
             <label
               class="vs-eyebrow"

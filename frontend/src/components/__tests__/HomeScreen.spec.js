@@ -127,23 +127,35 @@ describe("HomeScreen", () => {
   });
 });
 
-describe("HomeScreen playlist/collection mode", () => {
-  it("点击解析列表时发出 resolve-list 事件，而不是自己拉取列表", async () => {
+describe("HomeScreen auto-detection of collection links", () => {
+  it("单条模式粘贴抖音用户主页链接时自动发出 resolve-list，无需手动切模式", async () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
-    await wrapper.get("#mode-playlist-btn").trigger("click");
-    await wrapper.get("#home-url-input-pl").setValue("https://www.zhihu.com/collection/123");
-    await wrapper.get("#btn-home-parse-playlist").trigger("click");
+    const url = "https://www.douyin.com/user/MS4wLjABAAAAabc";
+    await wrapper.get("#home-url-input").setValue(url);
+    await wrapper.get("#btn-home-parse").trigger("click");
 
-    expect(wrapper.emitted("resolve-list")).toEqual([["https://www.zhihu.com/collection/123"]]);
-    expect(wrapper.get("#home-url-input-pl").element.value).toBe("");
+    expect(wrapper.emitted("resolve-list")).toEqual([[url]]);
+    expect(wrapper.emitted("parse")).toBeUndefined();
   });
 
-  it("列表链接为空时报错，不发出事件", async () => {
+  it("单条模式按回车粘贴知乎收藏夹链接时同样自动发出 resolve-list", async () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
-    await wrapper.get("#mode-playlist-btn").trigger("click");
-    await wrapper.get("#btn-home-parse-playlist").trigger("click");
+    const url = "https://www.zhihu.com/collection/123456";
+    await wrapper.get("#home-url-input").setValue(url);
+    await wrapper.get("#home-url-input").trigger("keydown", { key: "Enter" });
 
+    expect(wrapper.emitted("resolve-list")).toEqual([[url]]);
+    expect(wrapper.emitted("parse")).toBeUndefined();
+  });
+
+  it("普通视频链接仍走单条解析", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const url = "https://www.bilibili.com/video/BV1xx411c7mD";
+    await wrapper.get("#home-url-input").setValue(url);
+    await wrapper.get("#btn-home-parse").trigger("click");
+
+    expect(wrapper.emitted("parse")).toEqual([[url]]);
     expect(wrapper.emitted("resolve-list")).toBeUndefined();
-    expect(wrapper.text()).toContain("请输入链接");
   });
 });
+

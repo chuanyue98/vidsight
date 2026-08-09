@@ -520,6 +520,7 @@ def list_analyses(
     category: str = "",
     limit: int = 24,
     offset: int = 0,
+    archive_dir: Path | None = None,
 ) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -531,7 +532,8 @@ def list_analyses(
         use_fts = len(q_stripped) >= 3
         if use_fts:
             result = _list_analyses_fts(
-                conn, q_stripped, source, date_range, category, limit, offset
+                conn, q_stripped, source, date_range, category, limit, offset,
+                archive_dir,
             )
             if result is not None:
                 return result
@@ -571,7 +573,7 @@ def list_analyses(
         params.extend([limit, offset])
 
         rows = conn.execute(query, params).fetchall()
-        results = [_row_to_item(r) for r in rows]
+        results = [_row_to_item(r, archive_dir) for r in rows]
 
         return {"total": total, "items": results}
 
@@ -645,12 +647,49 @@ def _cover_fallback(archive: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
+_ARCHIVE_URL_PREFIX = "/static/archives/"
+
+
+def _pic_file_missing(pic: str | None, archive_dir: Path | None) -> bool:
+    """True when `pic` is a local archive URL whose file no longer exists.
+
+    Records can reference an archived cover that isn't on disk (the archive
+    dir moved, files were cleaned up, or the DB was imported from another
+    machine). Serving it makes the browser 404, so callers fall back to a
+    remote image or leave the field empty for the UI placeholder.
+    """
+    if not pic or not archive_dir or not pic.startswith(_ARCHIVE_URL_PREFIX):
+        return False
+    relative = pic[len(_ARCHIVE_URL_PREFIX):]
+    if not relative or relative.startswith("/") or ".." in relative:
+        return False
+    return not (archive_dir / relative).exists()
+
+
+def _first_usable_image(
+    candidates: list[str | None] | None, archive_dir: Path | None
+) -> str | None:
+    """First candidate that is remote or whose local file actually exists."""
+    for url in candidates or []:
+        if not url:
+            continue
+        if not _pic_file_missing(url, archive_dir):
+            return url
+    return None
+
+
+def _row_to_item(r: sqlite3.Row, archive_dir: Path | None = None) -> dict[str, Any]:
     summary_data = _loads_json(r["summary"], {})
     images_data = _loads_json(r["images_json"], [])
     platform = r["platform"] or infer_platform(r["source_url"], r["source"])
     pic = r["pic"]
-    if not pic:
+    if _pic_file_missing(pic, archive_dir):
+        # 本地封面文件缺失：回退到远程图 / 归档封面，避免浏览器 404。
+        archive_data = _loads_json(r["archive_json"], None)
+        pic = _first_usable_image(
+            [*images_data, _cover_fallback(archive_data)], archive_dir
+        )
+    elif not pic:
         archive_data = _loads_json(r["archive_json"], None)
         pic = _cover_fallback(archive_data)
     return {
@@ -683,6 +722,7 @@ def _list_analyses_fts(
     category: str,
     limit: int,
     offset: int,
+    archive_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     """Relevance-ranked search via FTS5 + bm25().
 
@@ -725,7 +765,7 @@ def _list_analyses_fts(
         return None
 
     total = rows[0]["_total"] if rows else 0
-    return {"total": total, "items": [_row_to_item(r) for r in rows]}
+    return {"total": total, "items": [_row_to_item(r, archive_dir) for r in rows]}
 
 
 def delete_analyses(ids: list[str], db_path: Path, archive_dir: Path) -> dict[str, Any]:
@@ -774,7 +814,7 @@ def delete_analysis(id: str, db_path: Path) -> None:
             raise AnalysisNotFound(id)
 
 
-def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
+def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM analyses WHERE id = ?", (id,)).fetchone()
@@ -789,6 +829,13 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
         block_images = [b["src"] for b in blocks_data if b.get("type") == "image" and b.get("src")]
         images_data = list(dict.fromkeys([*(images_data or []), *block_images]))
         platform = row["platform"] or infer_platform(row["source_url"], row["source"])
+        pic = row["pic"]
+        if _pic_file_missing(pic, archive_dir):
+            pic = _first_usable_image(
+                [*images_data, _cover_fallback(archive_data)], archive_dir
+            )
+        elif not pic:
+            pic = _cover_fallback(archive_data)
 
         return {
             "video": {
@@ -800,7 +847,7 @@ def load_analysis_detail(id: str, db_path: Path) -> dict[str, Any]:
                 "owner": row["owner"],
                 "owner_pic": row["owner_pic"],
                 "description": row["description"],
-                "pic": row["pic"],
+                "pic": pic,
                 "duration": row["duration"],
                 "source_url": row["source_url"],
                 "embed_url": row["embed_url"],

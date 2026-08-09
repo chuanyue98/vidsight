@@ -25,6 +25,7 @@ dependencies = [
     "python-multipart>=0.0.32",
     "rapidocr-onnxruntime>=1.3.0",
     "httpx>=0.27.0",
+    "opencc>=1.1.9",
 ]
 
 [project.urls]
@@ -51,6 +52,17 @@ funasr = [
     "funasr>=1.3.14",
     "torch",
     "torchaudio",
+]
+# Headless Chromium for Douyin user-homepage video lists. The web post API
+# needs a_bogus and the user page is a JS-VM anti-bot shell; letting Douyin's
+# own JS run in Chromium and paginating from inside the page is the
+# no-reverse-engineering path (see platforms/extractors/douyin.py). Like
+# funasr it's an opt-in group, but ./serve and ./vidsight always include it so
+# a plain `uv sync` doesn't silently prune it. The chromium browser binary is
+# a separate one-time install:
+#   uv run python -m playwright install chromium
+playwright = [
+    "playwright>=1.62.0",
 ]
 
 [tool.pytest.ini_options]

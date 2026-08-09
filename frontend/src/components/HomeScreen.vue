@@ -1,7 +1,8 @@
 <script setup>
 import { reactive, ref, computed } from "vue";
-import { contentTypeLabel, displayTitle, extractFirstUrl, firstImage, formatDate, formatDuration, isDocumentItem, platformLabel } from "../lib/content.js";
+import { contentTypeLabel, displayTitle, extractFirstUrl, firstImage, formatDate, formatDuration, isCollectionUrl, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getActiveProvider } from "../lib/api.js";
+import { notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
 import VidsightEmpty from "./VidsightEmpty.vue";
 
 const props = defineProps({
@@ -32,9 +33,6 @@ const dropHover = ref(false);
 const fileInputRef = ref(null);
 const urlInputRef = ref(null);
 
-const playlistMode = ref(false);
-const urlInputRefPl = ref(null);
-
 // Chips now open the platform site in a new tab so the user can grab the
 // real link there, rather than pre-filling the URL input with a bare
 // domain that's never a valid video link and would only confuse the
@@ -50,6 +48,7 @@ const recentItems = computed(() => props.items.slice(0, 3));
 const failedImages = reactive(new Set());
 function onImgError(id) {
   failedImages.add(id);
+  notifyImageLoadFailed();
 }
 
 function validateUrl(val) {
@@ -72,7 +71,15 @@ function onParseClick() {
     return;
   }
   urlError.value = "";
-  emit("parse", extractFirstUrl(url.value));
+  const clean = extractFirstUrl(url.value);
+  // 抖音用户主页 / 知乎收藏夹等列表链接自动进入“批量导入”流程（先列出、
+  // 勾选、再解析），不需要手动切换到播放列表模式。
+  if (isCollectionUrl(clean)) {
+    emit("resolve-list", clean);
+    url.value = "";
+    return;
+  }
+  emit("parse", clean);
 }
 
 function onUrlKeydown(e) {
@@ -99,17 +106,6 @@ function onDropKeydown(e) {
 
 function onFileChange() {
   if (fileInputRef.value.files.length) emit("upload", fileInputRef.value.files[0]);
-}
-
-function onResolvePlaylist() {
-  const error = validateUrl(url.value);
-  if (error) {
-    urlError.value = error;
-    return;
-  }
-  urlError.value = "";
-  emit("resolve-list", extractFirstUrl(url.value));
-  url.value = "";
 }
 </script>
 
@@ -161,7 +157,6 @@ function onResolvePlaylist() {
     </p>
 
     <div
-      v-show="!playlistMode"
       id="home-url-box"
       class="vs-url-lg"
       :class="{ focus: urlFocused }"
@@ -175,7 +170,7 @@ function onResolvePlaylist() {
         ref="urlInputRef"
         v-model="url"
         type="text"
-        placeholder="https://www.bilibili.com/video/…"
+        placeholder="粘贴视频链接；抖音用户主页 / 知乎收藏夹链接自动识别为列表"
         spellcheck="false"
         @focus="urlFocused = true"
         @blur="urlFocused = false"
@@ -200,58 +195,6 @@ function onResolvePlaylist() {
       style="color: var(--err); font-size: 11px; margin-top: 4px;"
     >
       {{ urlError }}
-    </div>
-
-    <div
-      v-if="playlistMode"
-      style="margin-top: 8px;"
-    >
-      <div
-        class="vs-url-lg"
-        :class="{ focus: urlFocused }"
-      >
-        <span class="pfx">▸</span>
-        <input
-          id="home-url-input-pl"
-          ref="urlInputRefPl"
-          v-model="url"
-          type="text"
-          placeholder="粘贴播放列表或收藏夹链接，如 B站播放列表 / 知乎收藏夹"
-          spellcheck="false"
-          @focus="urlFocused = true"
-          @blur="urlFocused = false"
-          @keydown.enter="onResolvePlaylist"
-        >
-        <button
-          id="btn-home-parse-playlist"
-          class="vs-btn primary lg"
-          @click="onResolvePlaylist"
-        >
-          解析列表
-          <span
-            class="material-symbols-outlined mi-sm"
-            style="margin-left: 4px;"
-          >arrow_forward</span>
-        </button>
-      </div>
-    </div>
-
-    <div style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 11px; color: var(--fg-subtle);">
-      <span style="margin-left: auto; display: flex; align-items: center; gap: 6px;">
-        <span style="font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--fg-subtle);">模式</span>
-        <button
-          id="mode-single-btn"
-          class="vs-mode-btn"
-          :class="{ on: !playlistMode }"
-          @click="playlistMode = false"
-        >单条</button>
-        <button
-          id="mode-playlist-btn"
-          class="vs-mode-btn"
-          :class="{ on: playlistMode }"
-          @click="playlistMode = true"
-        >播放列表/收藏夹</button>
-      </span>
     </div>
 
     <div class="vs-srcrow">
@@ -340,8 +283,7 @@ function onResolvePlaylist() {
           <div class="thumb">
             <img
               v-if="firstImage(item) && !failedImages.has(item.id)"
-              :src="firstImage(item)"
-              loading="lazy"
+              v-lazy-img="firstImage(item)"
               referrerpolicy="no-referrer"
               style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
               @error="onImgError(item.id)"

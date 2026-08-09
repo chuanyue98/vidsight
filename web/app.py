@@ -671,6 +671,7 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", cate
         category,
         limit,
         offset,
+        ARCHIVE_DIR,
     )
 
 
@@ -686,7 +687,7 @@ async def clear_all_analyses() -> dict[str, Any]:
 
 def load_analysis_detail(id: str) -> dict[str, Any]:
     try:
-        return repo_load_analysis_detail(id, DB_PATH)
+        return repo_load_analysis_detail(id, DB_PATH, ARCHIVE_DIR)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 

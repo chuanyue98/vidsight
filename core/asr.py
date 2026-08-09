@@ -50,6 +50,33 @@ _FUNASR_IDLE_TIMEOUT = 300
 _FUNASR_STARTUP_TIMEOUT = 10
 _FUNASR_READ_TIMEOUT = 3600
 
+# The whisper-family tokenizer only has Traditional Chinese glyphs, so any
+# whisper backend outputs 繁体 regardless of the spoken script. Normalise to
+# Simplified at the exit of every ASR backend so the UI/CLI always see 简体.
+_T2S_CONVERTER: Any | None = None
+_T2S_LOCK = threading.Lock()
+
+
+def _convert_to_simplified(text: str) -> str:
+    global _T2S_CONVERTER
+    if not text:
+        return text
+    with _T2S_LOCK:
+        if _T2S_CONVERTER is None:
+            try:
+                from opencc import OpenCC
+
+                _T2S_CONVERTER = OpenCC("t2s")
+            except Exception:
+                _T2S_CONVERTER = False
+        converter = _T2S_CONVERTER
+    if not converter:
+        return text
+    try:
+        return converter.convert(text)
+    except Exception:
+        return text
+
 
 _FUNASR_INSTALL_HINT = (
     "请用 `VIDSIGHT_ASR=funasr ./serve` 启动（会自动装上 funasr 依赖组），"
@@ -347,7 +374,7 @@ def transcribe_audio(
     lines = []
     transcript_parts = []
     for segment in segments:
-        text = segment.text.strip()
+        text = _convert_to_simplified(segment.text.strip())
         if not text:
             continue
         lines.append(SubtitleLine(start=segment.start, end=segment.end, text=text))
@@ -417,11 +444,11 @@ def transcribe_with_funasr(
     except Exception as exc:
         raise VideoSummaryError(f"FunASR 转写失败: {exc}") from exc
     lines = [
-        SubtitleLine(start=item["start"], end=item["end"], text=item["text"])
+        SubtitleLine(start=item["start"], end=item["end"], text=_convert_to_simplified(item["text"]))
         for item in payload
         if item.get("text")
     ]
-    transcript = "\n".join(item["text"] for item in payload)
+    transcript = "\n".join(_convert_to_simplified(item["text"]) for item in payload)
     transcript_path = work_dir / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
     return lines
@@ -485,7 +512,7 @@ def transcribe_with_cloud_asr(
     if not isinstance(segments, list):
         segments = []
     lines = [
-        SubtitleLine(start=float(seg.get("start", 0) or 0), end=float(seg.get("end", 0) or 0), text=text)
+        SubtitleLine(start=float(seg.get("start", 0) or 0), end=float(seg.get("end", 0) or 0), text=_convert_to_simplified(text))
         for seg in segments
         if isinstance(seg, dict) and (text := (seg.get("text") or "").strip())
     ]
@@ -493,7 +520,7 @@ def transcribe_with_cloud_asr(
         text = (payload.get("text") or "").strip()
         if text:
             duration = float(payload.get("duration") or 0)
-            lines = [SubtitleLine(start=0.0, end=duration, text=text)]
+            lines = [SubtitleLine(start=0.0, end=duration, text=_convert_to_simplified(text))]
 
     if progress_callback is not None and lines:
         total = max(line.end for line in lines)

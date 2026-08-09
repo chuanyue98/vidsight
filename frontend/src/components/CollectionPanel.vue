@@ -1,8 +1,8 @@
 <script setup>
-import { ref, computed, watch } from "vue";
+import { ref, reactive, computed, watch, onUnmounted } from "vue";
 import { resolvePlaylist } from "../lib/api.js";
 import { formatDuration, platformLabel } from "../lib/content.js";
-import { notify } from "../lib/ui.js";
+import { notify, notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
 
 const props = defineProps({
   url: { type: String, default: "" },
@@ -15,8 +15,32 @@ const items = ref([]);
 const platformName = ref("");
 const query = ref("");
 const selected = ref(new Set());
+const elapsed = ref(0);
+const failedImages = reactive(new Set());
+let elapsedTimer = null;
 let lastResolvedUrl = "";
 let resolveSeq = 0;
+
+function onImgError(itemUrl) {
+  failedImages.add(itemUrl);
+  notifyImageLoadFailed();
+}
+
+function startElapsedTimer() {
+  elapsed.value = 0;
+  elapsedTimer = setInterval(() => {
+    elapsed.value += 1;
+  }, 1000);
+}
+
+function stopElapsedTimer() {
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+}
+
+onUnmounted(stopElapsedTimer);
 
 async function resolve(targetUrl) {
   const seq = ++resolveSeq;
@@ -24,17 +48,19 @@ async function resolve(targetUrl) {
   error.value = "";
   items.value = [];
   selected.value = new Set();
+  failedImages.clear(); // 封面失败状态只在当次解析内有效
+  startElapsedTimer();
   try {
     const data = await resolvePlaylist(targetUrl);
     if (seq !== resolveSeq) return;
     items.value = data.items || [];
     platformName.value = data.platform || "";
-    // 默认全选；已经在库中的条目默认不选，避免重复解析浪费 LLM token。
-    selected.value = new Set(items.value.filter((it) => !it.in_library).map((it) => it.url));
+    // 先列出全部条目供用户自行勾选，默认不选任何一条，避免误触发批量解析。
   } catch (e) {
     error.value = e.message || "解析列表失败";
   } finally {
     loading.value = false;
+    stopElapsedTimer();
   }
 }
 
@@ -104,18 +130,30 @@ function submit() {
             v-if="items.length > 0"
             class="vs-mono"
             style="font-size: 13px; color: var(--fg-muted); font-weight: 400;"
-          >· 共 {{ items.length }} 条</span>
+          >· 共 {{ items.length }} 条 · 已选 {{ selected.size }}</span>
         </h1>
       </div>
     </div>
-    <button
+    <div
       v-if="items.length > 0"
-      class="vs-btn"
-      @click="toggleSelectAll"
+      style="display: flex; align-items: center; gap: 8px;"
     >
-      <span class="material-symbols-outlined mi-sm">{{ allFilteredSelected ? "deselect" : "select_all" }}</span>
-      {{ allFilteredSelected ? '取消全选' : '全选' }}
-    </button>
+      <button
+        class="vs-btn"
+        @click="toggleSelectAll"
+      >
+        <span class="material-symbols-outlined mi-sm">{{ allFilteredSelected ? "deselect" : "select_all" }}</span>
+        {{ allFilteredSelected ? '取消全选' : '全选' }}
+      </button>
+      <button
+        id="btn-collection-batch-parse"
+        class="vs-btn primary"
+        :disabled="selected.size === 0"
+        @click="submit"
+      >
+        批量解析 ({{ selected.size }})
+      </button>
+    </div>
   </div>
 
   <div
@@ -136,10 +174,13 @@ function submit() {
 
   <div
     v-if="loading"
-    style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--fg-muted);"
+    style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--fg-muted);"
   >
     <span class="vs-spin" />
-    正在解析列表...
+    <span>正在解析列表… 已等待 {{ elapsed }} 秒</span>
+    <span style="font-size: 11px; max-width: 420px; text-align: center; line-height: 1.6;">
+      抖音用户主页需要在无头浏览器中解析，首次可能需要十几秒到一分钟，请耐心等待。
+    </span>
   </div>
   <div
     v-else-if="error"
@@ -168,12 +209,13 @@ function submit() {
   <div
     v-else
     id="collection-item-list"
-    style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;"
+    class="vs-recent-grid"
+    style="flex: 1; overflow-y: auto; align-content: start; padding: 4px 2px 8px;"
   >
     <div
       v-for="item in filteredItems"
       :key="item.url"
-      class="vs-playlist-item"
+      class="vs-recent-card lib-card vs-pick-card"
       :class="{ selected: selected.has(item.url) }"
       role="button"
       tabindex="0"
@@ -183,36 +225,42 @@ function submit() {
       @keydown.enter.prevent="toggleItem(item.url)"
       @keydown.space.prevent="toggleItem(item.url)"
     >
-      <input
-        type="checkbox"
-        :checked="selected.has(item.url)"
-        tabindex="-1"
-        aria-hidden="true"
-        @click.stop="toggleItem(item.url)"
-      >
-      <span class="vs-playlist-title">{{ item.title }}</span>
-      <span
-        v-if="item.in_library"
-        class="vs-tag sm"
-      >已在库中</span>
-      <span
-        v-if="item.duration"
-        class="vs-playlist-duration"
-      >{{ formatDuration(item.duration) }}</span>
+      <div class="thumb">
+        <img
+          v-if="item.thumbnail && !failedImages.has(item.url)"
+          v-lazy-img="item.thumbnail"
+          class="lib-thumb-img pick-thumb-img"
+          alt=""
+          referrerpolicy="no-referrer"
+          @error="onImgError(item.url)"
+        >
+        <div
+          v-else
+          class="lib-thumb-placeholder"
+        >{{ platformLabel({ platform: item.platform }) }}</div>
+        <span
+          v-if="item.in_library"
+          class="vs-tag sm"
+        >已在库中</span>
+        <span
+          v-if="item.duration"
+          class="pill"
+        >{{ formatDuration(item.duration) }}</span>
+        <div
+          class="lib-checkbox-wrapper"
+          style="position:absolute; top:8px; left:8px; z-index:10;"
+        >
+          <input
+            type="checkbox"
+            class="lib-item-check"
+            :checked="selected.has(item.url)"
+            style="width:18px; height:18px; cursor:pointer;"
+            @click.stop="toggleItem(item.url)"
+          >
+        </div>
+      </div>
+      <div class="rt">{{ item.title }}</div>
     </div>
   </div>
 
-  <div
-    v-if="items.length > 0"
-    style="display: flex; justify-content: flex-end; padding-top: 16px; margin-top: 12px; border-top: 1px solid var(--line);"
-  >
-    <button
-      id="btn-collection-batch-parse"
-      class="vs-btn primary lg"
-      :disabled="selected.size === 0"
-      @click="submit"
-    >
-      批量解析 ({{ selected.size }})
-    </button>
-  </div>
 </template>

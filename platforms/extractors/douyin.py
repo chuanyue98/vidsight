@@ -7,8 +7,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any
 
-from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
+from core import USER_AGENT, SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
 
 from .. import signing
 from ..base import ContentInfo, ContentItem
@@ -146,6 +147,13 @@ def resolve_aweme(url: str) -> tuple[str, str]:
     if "v.douyin.com" in url:
         target = follow_short_link(url)
 
+    # A user homepage URL has no single aweme to resolve — tell the user the
+    # playlist/collection flow is the way to import it, instead of a cryptic
+    # "no ID" error from the single-video path.
+    if re.search(r"/user/[A-Za-z0-9_-]+", target):
+        raise VideoSummaryError(
+            "这是抖音用户主页链接，请使用首页「播放列表/收藏夹」模式导入视频列表。"
+        )
     match_obj = re.search(r"/(?:video|note)/(\d+)", target) or re.search(
         r"(?:modal_id|aweme_id|item_ids?)=(\d+)", target
     )
@@ -348,3 +356,221 @@ class _RedirectError(Exception):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise _RedirectError(newurl)
+
+
+# ---------------------------------------------------------------------------
+# Douyin user-homepage video list (collection / playlist flow).
+#
+# A user page can't be listed with plain HTTP: /aweme/v1/web/aweme/post/
+# answers unsigned clients with an empty body (it requires a_bogus), and the
+# page itself is served as a JS-VM anti-bot shell that renders only in a real
+# browser. The no-reverse-engineering path is to let Chromium run Douyin's own
+# JS (which computes a_bogus/msToken and passes the challenge), then paginate
+# the post API from *inside* the page context, where the server accepts the
+# requests (verified 2026-08-09). Playwright is an opt-in dependency group
+# (pyproject.toml); the chromium binary is a one-time `playwright install`.
+# ---------------------------------------------------------------------------
+
+USER_POST_API = "/aweme/v1/web/aweme/post/"
+_USER_URL_RE = re.compile(r"/user/([A-Za-z0-9_-]+)")
+_PLAYWRIGHT_INSTALL_HINT = (
+    "uv sync --group playwright && uv run python -m playwright install chromium"
+)
+_MAX_USER_POSTS = 500
+_USER_POSTS_TTL = 1800  # seconds; repeat resolves of the same homepage hit the cache
+_USER_POSTS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_USER_POSTS_LOCK = threading.Lock()
+
+# Paginates the post API from inside the loaded page. The browser session
+# (cookies set by the homepage visit + Douyin's own JS) is what makes the
+# server answer; we just walk max_cursor until has_more flips.
+_PAGINATE_POSTS_JS = r"""
+async (args) => {
+  const sec = args.sec, maxCount = args.max;
+  const all = [];
+  let cursor = 0;
+  let failures = 0;
+  for (let i = 0; i < 60; i++) {
+    const params = new URLSearchParams({
+      device_platform: 'webapp', aid: '6383', channel: 'channel_pc_web',
+      sec_user_id: sec, max_cursor: String(cursor), locate_query: 'false',
+      show_live_replay_strategy: '1', need_time_list: '1', time_list_query: '0',
+      cut_version: '1', count: '18', publish_video_strategy_type: '2',
+    });
+    // Douyin intermittently throttles this IP; bound each request so a hung
+    // response can't stall the whole resolve.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let text = '';
+    try {
+      const r = await fetch('/aweme/v1/web/aweme/post/?' + params.toString(), { credentials: 'include', signal: controller.signal });
+      text = await r.text();
+    } catch (e) { text = ''; }
+    clearTimeout(timer);
+    if (!text) { failures += 1; await new Promise(res => setTimeout(res, 1500)); continue; }
+    let data;
+    try { data = JSON.parse(text); } catch (e) { failures += 1; await new Promise(res => setTimeout(res, 1500)); continue; }
+    const list = data.aweme_list || [];
+    if (!list.length) { failures += 1; await new Promise(res => setTimeout(res, 1000)); continue; }
+    // Slim each aweme down so a big account doesn't ship tens of MB of raw
+    // JSON through the CDP bridge — we only need the playlist-picker fields.
+    for (const a of list) {
+      if (!a || !a.aweme_id) continue;
+      const v = a.video || {};
+      const covers = v.cover && v.cover.url_list ? v.cover.url_list : [];
+      all.push({
+        aweme_id: a.aweme_id,
+        desc: a.desc || '',
+        images: !!(a.images && a.images.length),
+        video: {
+          duration: v.duration || 0,
+          cover: covers.length ? { url_list: [covers[0]] } : {},
+        },
+      });
+    }
+    if (!data.has_more || all.length >= maxCount || failures >= 3) break;
+    cursor = data.max_cursor || 0;
+    await new Promise(res => setTimeout(res, 400));
+  }
+  return all;
+}
+"""
+
+
+def match_collection(url: str) -> bool:
+    """Claim Douyin user-homepage URLs (``/user/{sec_user_id}``) for the
+    collection/playlist flow. Single-video URLs keep using ``match``/``extract``."""
+    return is_douyin_url(url) and _USER_URL_RE.search(url) is not None
+
+
+def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[str, Any]]:
+    """Return the user's posted videos as flat ``{title, url, duration,
+    thumbnail, platform, external_id}`` items (same shape as
+    ``ytdlp.extract_playlist``) for the batch-parse picker."""
+    sec_user_id = parse_sec_user_id(url)
+    return fetch_user_posts(sec_user_id, raw_cookies=raw_cookies)
+
+
+def parse_sec_user_id(url: str) -> str:
+    match_obj = _USER_URL_RE.search(url)
+    if match_obj:
+        return match_obj.group(1)
+    match_obj = re.search(r"[?&]sec_user_id=([A-Za-z0-9_-]+)", url)
+    if match_obj:
+        return match_obj.group(1)
+    raise VideoSummaryError("未能从抖音主页链接中解析用户 ID。")
+
+
+def fetch_user_posts(
+    sec_user_id: str,
+    raw_cookies: str | None = None,
+    max_count: int = _MAX_USER_POSTS,
+) -> list[dict[str, Any]]:
+    """Return the user's posted videos, paginating the web post API from inside
+    a headless browser session. Requires the optional playwright dependency
+    group plus a one-time ``playwright install chromium``; otherwise a clear
+    install hint is raised."""
+    with _USER_POSTS_LOCK:
+        cached = _USER_POSTS_CACHE.get(sec_user_id)
+        if cached and time.time() - cached[0] < _USER_POSTS_TTL:
+            return cached[1]
+
+    if not _playwright_available():
+        raise VideoSummaryError(
+            "获取抖音用户主页需要 Playwright 无头浏览器，请先安装：\n"
+            f"  {_PLAYWRIGHT_INSTALL_HINT}"
+        )
+    from playwright.sync_api import sync_playwright
+
+    user_url = f"https://www.douyin.com/user/{sec_user_id}"
+    cookies = _browser_cookies(raw_cookies)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            try:
+                context = browser.new_context(
+                    user_agent=USER_AGENT,
+                    viewport={"width": 1280, "height": 900},
+                    locale="zh-CN",
+                )
+                if cookies:
+                    context.add_cookies(cookies)
+                page = context.new_page()
+                # Prime the douyin session (ttwid & friends) on the homepage so
+                # the post API accepts our in-page requests.
+                page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=60_000)
+                page.wait_for_timeout(2_500)
+                page.goto(user_url, wait_until="domcontentloaded", timeout=60_000)
+                page.wait_for_timeout(4_000)
+                awemes = page.evaluate(_PAGINATE_POSTS_JS, {"sec": sec_user_id, "max": max_count})
+            finally:
+                browser.close()
+    except Exception as exc:
+        hint = ""
+        message = str(exc)
+        if "Executable doesn't exist" in message or "playwright install" in message:
+            hint = f"\n请先安装浏览器内核：{_PLAYWRIGHT_INSTALL_HINT}"
+        raise VideoSummaryError(f"无头浏览器获取抖音用户视频列表失败：{message}{hint}") from exc
+
+    items = user_post_items(awemes if isinstance(awemes, list) else [])
+    if not items:
+        raise VideoSummaryError(
+            "未能获取到该用户的视频列表（可能是私密账号、或需要登录抖音 Cookie）。"
+        )
+    with _USER_POSTS_LOCK:
+        _USER_POSTS_CACHE[sec_user_id] = (time.time(), items)
+    return items
+
+
+def user_post_items(awemes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Map raw ``aweme_list`` entries to the shared flat playlist-item shape,
+    deduped by aweme_id and preserving order."""
+    items: dict[str, dict[str, Any]] = {}
+    for aweme in awemes:
+        if not isinstance(aweme, dict):
+            continue
+        aweme_id = str(aweme.get("aweme_id") or "")
+        if not aweme_id or aweme_id in items:
+            continue
+        video = aweme.get("video") or {}
+        covers = ((video.get("cover") or {}).get("url_list")) or []
+        kind = "note" if aweme.get("images") else "video"
+        items[aweme_id] = {
+            "title": clean_text(aweme.get("desc") or "") or "抖音内容",
+            "url": f"https://www.douyin.com/{kind}/{aweme_id}",
+            "duration": (video.get("duration") or 0) // 1000 or None,
+            "thumbnail": covers[0].replace("http://", "https://", 1) if covers else None,
+            "platform": "douyin",
+            "external_id": aweme_id,
+        }
+    return list(items.values())
+
+
+def _playwright_available() -> bool:
+    try:
+        import playwright  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _browser_cookies(raw_cookies: str | None = None) -> list[dict[str, str]]:
+    """Convert the platform cookie header (explicit arg > runtime store > env
+    files, see ``cookies.cookie_header``) into Playwright cookie dicts so a
+    logged-in session can unlock private/complete user pages."""
+    header = cookie_header("douyin", raw_cookies)
+    cookies: list[dict[str, str]] = []
+    for part in header.split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        name, _, value = part.partition("=")
+        name = name.strip()
+        if name:
+            cookies.append(
+                {"name": name, "value": value.strip(), "domain": ".douyin.com", "path": "/"}
+            )
+    return cookies
