@@ -807,8 +807,8 @@ defineExpose({
           >
             <img
               v-for="(src, i) in galleryImages"
-              :key="i"
               v-show="!galleryErrors.has(i)"
+              :key="i"
               :src="src"
               class="vs-archive-img"
               loading="lazy"

@@ -307,7 +307,9 @@ function downloadBatchResult(res) {
   <section class="vs-screen transcript-panel">
     <div class="vs-screen-head">
       <h1>提取视频文案</h1>
-      <p class="vs-sub">粘贴链接，直接抓取字幕/正文/转写文本；不保存到内容库、不做智能总结。抖音用户主页 / 知乎收藏夹链接会自动识别为列表，可勾选后批量提取。</p>
+      <p class="vs-sub">
+        粘贴链接，直接抓取字幕/正文/转写文本；不保存到内容库、不做智能总结。抖音用户主页 / 知乎收藏夹链接会自动识别为列表，可勾选后批量提取。
+      </p>
     </div>
 
     <div class="vs-card">
@@ -321,7 +323,7 @@ function downloadBatchResult(res) {
           placeholder="粘贴视频 / 图文链接，或抖音用户主页 / 知乎收藏夹链接（自动识别）"
           @input="urlError = ''"
           @keydown.enter="onSubmit"
-        />
+        >
         <button
           id="btn-tx-submit"
           class="vs-btn primary"
@@ -335,12 +337,14 @@ function downloadBatchResult(res) {
       <p
         v-if="urlError"
         class="vs-error"
-      >{{ urlError }}</p>
+      >
+        {{ urlError }}
+      </p>
       <label class="vs-opt">
         <input
           v-model="allowAsr"
           type="checkbox"
-        />
+        >
         没有字幕时自动语音转写 (ASR)
       </label>
     </div>
@@ -350,7 +354,9 @@ function downloadBatchResult(res) {
       v-if="batchResolving"
       class="vs-card"
     >
-      <div class="vs-progress">正在解析列表…</div>
+      <div class="vs-progress">
+        正在解析列表…
+      </div>
     </div>
 
     <!-- 批量模式：列表 + 勾选 -->
@@ -412,7 +418,9 @@ function downloadBatchResult(res) {
             <div
               v-else
               class="lib-thumb-placeholder"
-            >{{ platformLabel({ platform: item.platform }) }}</div>
+            >
+              {{ platformLabel({ platform: item.platform }) }}
+            </div>
             <span
               v-if="item.in_library"
               class="vs-tag sm"
@@ -434,7 +442,9 @@ function downloadBatchResult(res) {
               >
             </div>
           </div>
-          <div class="rt">{{ item.title }}</div>
+          <div class="rt">
+            {{ item.title }}
+          </div>
         </div>
       </div>
     </div>
@@ -444,7 +454,9 @@ function downloadBatchResult(res) {
       v-if="batchRunning || batchProgress"
       class="vs-card"
     >
-      <div class="vs-progress">{{ batchProgress }}</div>
+      <div class="vs-progress">
+        {{ batchProgress }}
+      </div>
       <div
         v-if="batchRunning"
         style="display: flex; align-items: center; gap: 8px; margin-top: 8px;"
@@ -466,7 +478,9 @@ function downloadBatchResult(res) {
       v-if="batchResults.length > 0"
       class="vs-card batch-results"
     >
-      <h2 class="batch-results-title">提取结果（{{ batchResults.length }} 条）</h2>
+      <h2 class="batch-results-title">
+        提取结果（{{ batchResults.length }} 条）
+      </h2>
       <div
         v-for="(res, idx) in batchResults"
         :key="res.url + '-' + idx"
@@ -486,26 +500,32 @@ function downloadBatchResult(res) {
               class="vs-btn ghost"
               type="button"
               @click="copyBatchResult(res)"
-            >复制</button>
+            >
+              复制
+            </button>
             <button
               v-if="res.text"
               class="vs-btn ghost"
               type="button"
               @click="downloadBatchResult(res)"
-            >下载 .txt</button>
+            >
+              下载 .txt
+            </button>
           </div>
         </div>
         <p
           v-if="res.error"
           class="vs-error"
-        >{{ res.error }}</p>
+        >
+          {{ res.error }}
+        </p>
         <textarea
           v-else
           readonly
           :value="res.text"
           class="vs-transcript-textarea"
           rows="6"
-        ></textarea>
+        />
       </div>
     </div>
 
@@ -527,7 +547,7 @@ function downloadBatchResult(res) {
         <div
           class="vs-bar-inner"
           :style="{ width: `${overallPercent}%` }"
-        ></div>
+        />
       </div>
 
       <ol class="ex-steps">
@@ -560,31 +580,37 @@ function downloadBatchResult(res) {
             <input
               v-model="withTimestamps"
               type="checkbox"
-            /> 显示时间戳
+            > 显示时间戳
           </label>
           <button
             class="vs-btn ghost"
             type="button"
             @click="onCopy"
-          >复制</button>
+          >
+            复制
+          </button>
           <button
             class="vs-btn ghost"
             type="button"
             @click="onDownloadTxt"
-          >下载 .txt</button>
+          >
+            下载 .txt
+          </button>
           <button
             v-if="withTimestamps"
             class="vs-btn ghost"
             type="button"
             @click="onDownloadSrt"
-          >下载 .srt</button>
+          >
+            下载 .srt
+          </button>
         </div>
       </div>
       <textarea
         v-model="displayText"
         class="vs-transcript-textarea"
         rows="12"
-      ></textarea>
+      />
     </div>
   </section>
 </template>

@@ -237,7 +237,9 @@ function submit() {
         <div
           v-else
           class="lib-thumb-placeholder"
-        >{{ platformLabel({ platform: item.platform }) }}</div>
+        >
+          {{ platformLabel({ platform: item.platform }) }}
+        </div>
         <span
           v-if="item.in_library"
           class="vs-tag sm"
@@ -259,8 +261,9 @@ function submit() {
           >
         </div>
       </div>
-      <div class="rt">{{ item.title }}</div>
+      <div class="rt">
+        {{ item.title }}
+      </div>
     </div>
   </div>
-
 </template>
