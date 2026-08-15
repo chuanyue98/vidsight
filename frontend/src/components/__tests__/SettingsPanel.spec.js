@@ -331,13 +331,25 @@ describe("SettingsPanel 字段校验", () => {
     expect(wrapper.text()).not.toContain("Temperature");
   });
 
-  it("保存时 temperature 越界会拦截并 notify", async () => {
+  it("temperature 越界时保存不被拦截，但落盘的是默认值而非越界值", async () => {
+    // 保存不再因 LLM 字段被拦截（见 81e34a5），可越界值也不能真的存进去：
+    // 后端 schema 限定 0–2，存下 5 会让之后每次解析都 422。
     const wrapper = mountSettingsPanel({ props: { active: true } });
     await wrapper.get("#temperature").setValue("5");
     await wrapper.get("#btn-settings-save").trigger("click");
     await flushPromises();
-    expect(notify).toHaveBeenCalledWith("请修正标红的字段后再保存", "error");
-    expect(saveProvider).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith("配置已保存", "success");
+    expect(saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ temperature: 0.2 }),
+    );
+  });
+
+  it("temperature 越界时输入框仍会标红提示", async () => {
+    // 保存不拦截，但字段级校验仍要给出可见反馈。
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.get("#temperature").setValue("5");
+    await wrapper.get("#temperature").trigger("blur");
+    expect(wrapper.text()).toContain("Temperature 取值范围为 0–2");
   });
 });
 

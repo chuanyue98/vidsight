@@ -443,13 +443,17 @@ function onSaveAll() {
     if (missing.length) {
       notify(`模型服务信息不完整：${missing.map((m) => ({ api_base: "API Base", api_key: "API Key", model: "模型" }[m])).join("、")} 未填写，但已保存其它设置`, "warning");
     }
+    // 保存本身不再被拦截（见 81e34a5），但越界的 temperature 也不能就这么
+    // 存下去：后端 schema 限定 0–2，存进去的 5 会让之后每次解析都 422。
+    // 和非数字一样回退到默认值，字段旁的标红提示负责告诉用户为什么。
     const temp = parseFloat(form.temperature);
+    const tempInRange = Number.isFinite(temp) && temp >= 0 && temp <= 2;
     saveProvider({
       ...active,
       api_base: form.api_base,
       api_key: form.api_key,
       model: form.model,
-      temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
+      temperature: tempInRange ? temp : DEFAULT_CONFIG.temperature,
     });
   }
   for (const k of Object.keys(FIELD_DEFAULTS)) {
