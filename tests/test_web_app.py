@@ -89,6 +89,12 @@ def test_infer_platform():
 
 @pytest.mark.anyio
 async def test_index_returns_html(client):
+    # web/static/ is a frontend build artifact and isn't committed to git; on a
+    # dev machine without a build (or without node deps) the file is simply
+    # absent. Skip instead of failing — CI builds the frontend (npm run build)
+    # before pytest, so this case still really runs there.
+    if not (web.app.STATIC_DIR / "index.html").exists():
+        pytest.skip("前端尚未构建（web/static/index.html 不存在），先运行 npm run build")
     resp = await client.get("/")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")

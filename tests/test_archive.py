@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -44,9 +45,13 @@ def test_resolve_archive_base_dir_custom():
 
 
 def test_resolve_archive_base_dir_env(monkeypatch):
-    monkeypatch.setenv("VIDSIGHT_ARCHIVE_DIR", "/tmp/archives_env")
+    # Use a genuinely absolute path for the current platform: "/tmp/..." is only
+    # absolute on POSIX — on Windows the env path gets re-anchored onto the
+    # current drive by _resolve_archive_base_dir, which is correct behavior there.
+    archive_dir = str(Path(tempfile.gettempdir()) / "vidsight_archives_env")
+    monkeypatch.setenv("VIDSIGHT_ARCHIVE_DIR", archive_dir)
     result = _resolve_archive_base_dir(None)
-    assert str(result) == "/tmp/archives_env"
+    assert result == Path(archive_dir)
 
 
 def test_archive_bilibili_video_download_and_danmaku(tmp_path, monkeypatch):

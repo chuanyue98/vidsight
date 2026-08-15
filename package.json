@@ -5,7 +5,8 @@
     "build": "vite build",
     "postbuild": "node scripts/prune-static-assets.cjs",
     "preview": "vite preview --host 127.0.0.1",
-    "lint": "eslint frontend/src/ --fix",
+    "lint": "eslint frontend/src/ --max-warnings 0",
+    "lint:fix": "eslint frontend/src/ --fix",
     "format": "prettier --write \"frontend/src/**/*.{js,vue,css}\"",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run"

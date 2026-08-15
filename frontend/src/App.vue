@@ -184,7 +184,7 @@ function onMessage(event) {
     } else if (data.type === "timeupdate" && typeof data.data === "number") {
       workbenchPanelRef.value?.updatePlaybackTime?.(data.data);
     }
-  } catch (_) { /* ignore cross-origin message errors */ }
+  } catch { /* ignore cross-origin message errors */ }
 }
 
 onMounted(async () => {

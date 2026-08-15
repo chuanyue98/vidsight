@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import ProcessingPanel from "../ProcessingPanel.vue";
-import { useAppStore } from "../../stores/app.js";
 
 vi.mock("../../lib/api.js", () => ({
   createAnalyzePayload: vi.fn((url) => ({ url })),
@@ -38,8 +37,8 @@ vi.mock("../../lib/ui.js", () => ({
   confirmDialog: vi.fn(),
 }));
 
-import { createAnalyzePayload, getAnalysisConfig, submitAgentAnalysis, submitLocalAnalysis, getAgentJobStatus, getAnalysisDetail } from "../../lib/api.js";
-import { notify, copyToClipboard, confirmDialog } from "../../lib/ui.js";
+import { submitAgentAnalysis, submitLocalAnalysis, getAgentJobStatus, getAnalysisDetail } from "../../lib/api.js";
+import { notify, confirmDialog } from "../../lib/ui.js";
 
 function makeJobMock(jobId = "job-1") {
   submitAgentAnalysis.mockResolvedValueOnce({ job_id: jobId });
@@ -177,7 +176,9 @@ describe("ProcessingPanel", () => {
 
   it("cancel button during local upload stops polling and transitions to cancelled", async () => {
     vi.useFakeTimers();
-    const job = makeLocalJobMock();
+    // Keep the mock setup (submitLocalAnalysis + poll state); only the
+    // unused `job` binding was dropped.
+    makeLocalJobMock();
     const wrapper = mountPanel();
     confirmDialog.mockResolvedValue(true);
 

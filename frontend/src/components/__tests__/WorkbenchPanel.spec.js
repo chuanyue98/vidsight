@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import WorkbenchPanel from "../WorkbenchPanel.vue";
-import { useAppStore } from "../../stores/app.js";
 
 vi.mock("../../lib/ui.js", () => ({
   notify: vi.fn(),

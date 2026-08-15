@@ -35,7 +35,6 @@ import {
   saveProvider,
   setActiveProvider,
   deleteProvider,
-  PROVIDER_FIELDS,
 } from "../../lib/api.js";
 
 const MOCK_PROVIDER = { id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5 };

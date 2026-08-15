@@ -1,301 +1,0 @@
-INFO:     Started server process [309110]
-INFO:     Waiting for application startup.
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8527 (Press CTRL+C to quit)
-INFO:     127.0.0.1:57898 - "GET /api/models HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:39498 - "POST /api/models/list HTTP/1.1" 200 OK
-INFO:     127.0.0.1:53604 - "GET / HTTP/1.1" 200 OK
-INFO:     127.0.0.1:53604 - "GET /static/assets/index-DN4zbBYi.js HTTP/1.1" 304 Not Modified
-INFO:     127.0.0.1:53606 - "GET /static/assets/index-mCyzpfLr.css HTTP/1.1" 304 Not Modified
-INFO:     127.0.0.1:53606 - "GET /static/vidsight-icon.svg HTTP/1.1" 304 Not Modified
-INFO:     127.0.0.1:53604 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:53606 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:53604 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:53632 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:53622 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:53634 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:53634 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:50986 - "GET / HTTP/1.1" 200 OK
-INFO:     127.0.0.1:50986 - "GET /static/fonts.css HTTP/1.1" 200 OK
-INFO:     127.0.0.1:50994 - "GET /static/assets/index-mCyzpfLr.css HTTP/1.1" 200 OK
-INFO:     127.0.0.1:51006 - "GET /static/assets/index-DN4zbBYi.js HTTP/1.1" 200 OK
-INFO:     127.0.0.1:51006 - "GET /static/vidsight-icon.svg HTTP/1.1" 200 OK
-INFO:     127.0.0.1:51006 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:51006 - "GET /static/MaterialSymbolsOutlined.woff2 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:50994 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:51006 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:50986 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:51012 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:51020 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:51020 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:51020 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:51020 - "POST /api/agent/analyze HTTP/1.1" 202 Accepted
-INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[generic] Extracting URL: https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0
-[generic] ?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0: Downloading webpage
-[redirect] Following redirect to https://v99-coldx.douyinvod.com/3fe8ef0a7aa0fd36fc90be73e8f1d26a/6a6478b9/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXhDgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784963576&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=20260725151256695ADD56CC5BB1D66B88
-[generic] Extracting URL: https://v99-coldx.douyinvod.com/3fe8ef0a7aa0fd36fc90be73e8f1d26a/6a6478b9/video/tos/cn/tos-cn-ve-...695ADD56CC5BB1D66B88
-[generic] ?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0|0|1|0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu: Downloading webpage
-[info] ?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0|0|1|0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu: Downloading 1 format(s): mp4
-[download] Destination: /tmp/vidsight-asr-k87s5bg8/video.mp4
-[download]   0.0% of  132.28MiB at  Unknown B/s ETA Unknown[download]   0.0% of  132.28MiB at  Unknown B/s ETA Unknown[download]   0.0% of  132.28MiB at  Unknown B/s ETA Unknown[download]   0.0% of  132.28MiB at    3.38MiB/s ETA 00:39  [download]   0.0% of  132.28MiB at    6.28MiB/s ETA 00:21[download]   0.0% of  132.28MiB at    8.20MiB/s ETA 00:16[download]   0.1% of  132.28MiB at    9.05MiB/s ETA 00:14[download]   0.2% of  132.28MiB at    9.83MiB/s ETA 00:13INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]   0.4% of  132.28MiB at    1.53MiB/s ETA 01:26[download]   0.8% of  132.28MiB at    2.16MiB/s ETA 01:00[download]   1.5% of  132.28MiB at    1.83MiB/s ETA 01:11INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]   2.7% of  132.28MiB at    1.75MiB/s ETA 01:13INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]   4.0% of  132.28MiB at    1.59MiB/s ETA 01:20[download]   5.0% of  132.28MiB at    1.55MiB/s ETA 01:20INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]   6.0% of  132.28MiB at    1.66MiB/s ETA 01:15[download]   7.9% of  132.28MiB at    1.70MiB/s ETA 01:11INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]   9.3% of  132.28MiB at    1.63MiB/s ETA 01:13INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  10.3% of  132.28MiB at    1.62MiB/s ETA 01:13INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  11.4% of  132.28MiB at    1.61MiB/s ETA 01:12[download]  12.6% of  132.28MiB at    1.59MiB/s ETA 01:12INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  13.7% of  132.28MiB at    1.60MiB/s ETA 01:11[download]  15.0% of  132.28MiB at    1.62MiB/s ETA 01:09INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  16.4% of  132.28MiB at    1.63MiB/s ETA 01:07INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  17.7% of  132.28MiB at    1.66MiB/s ETA 01:05INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  19.2% of  132.28MiB at    1.64MiB/s ETA 01:05[download]  20.3% of  132.28MiB at    1.63MiB/s ETA 01:04INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  21.4% of  132.28MiB at    1.61MiB/s ETA 01:04INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  22.4% of  132.28MiB at    1.59MiB/s ETA 01:04[download]  23.4% of  132.28MiB at    1.62MiB/s ETA 01:02INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  25.3% of  132.28MiB at    1.61MiB/s ETA 01:01INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  26.5% of  132.28MiB at    1.60MiB/s ETA 01:00[download]  27.5% of  132.28MiB at    1.60MiB/s ETA 00:59INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  28.8% of  132.28MiB at    1.58MiB/s ETA 00:59INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  29.8% of  132.28MiB at    1.60MiB/s ETA 00:58INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  31.5% of  132.28MiB at    1.59MiB/s ETA 00:57[download]  32.5% of  132.28MiB at    1.59MiB/s ETA 00:56INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  33.7% of  132.28MiB at    1.58MiB/s ETA 00:55INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  34.7% of  132.28MiB at    1.58MiB/s ETA 00:54[download]  36.1% of  132.28MiB at    1.59MiB/s ETA 00:53INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  37.3% of  132.28MiB at    1.59MiB/s ETA 00:52INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  38.7% of  132.28MiB at    1.60MiB/s ETA 00:50[download]  40.0% of  132.28MiB at    1.61MiB/s ETA 00:49INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  41.5% of  132.28MiB at    1.61MiB/s ETA 00:47INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  42.8% of  132.28MiB at    1.61MiB/s ETA 00:46[download]  44.1% of  132.28MiB at    1.61MiB/s ETA 00:45INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  45.3% of  132.28MiB at    1.62MiB/s ETA 00:44INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  46.6% of  132.28MiB at    1.62MiB/s ETA 00:43[download]  47.8% of  132.28MiB at    1.62MiB/s ETA 00:42INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  49.2% of  132.28MiB at    1.62MiB/s ETA 00:41INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  50.3% of  132.28MiB at    1.61MiB/s ETA 00:40[download]  51.3% of  132.28MiB at    1.61MiB/s ETA 00:40INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  52.5% of  132.28MiB at    1.61MiB/s ETA 00:38INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  53.8% of  132.28MiB at    1.61MiB/s ETA 00:37[download]  55.2% of  132.28MiB at    1.63MiB/s ETA 00:36INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  56.8% of  132.28MiB at    1.61MiB/s ETA 00:35INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  57.8% of  132.28MiB at    1.61MiB/s ETA 00:34[download]  58.8% of  132.28MiB at    1.61MiB/s ETA 00:33INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  60.3% of  132.28MiB at    1.61MiB/s ETA 00:32INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  61.6% of  132.28MiB at    1.61MiB/s ETA 00:31INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  62.7% of  132.28MiB at    1.60MiB/s ETA 00:30[download]  63.7% of  132.28MiB at    1.61MiB/s ETA 00:29INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  65.0% of  132.28MiB at    1.61MiB/s ETA 00:28INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  66.5% of  132.28MiB at    1.61MiB/s ETA 00:27[download]  67.6% of  132.28MiB at    1.61MiB/s ETA 00:26INFO:     127.0.0.1:51020 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-[download]  68.9% of  132.28MiB at    1.61MiB/s ETA 00:25[download]  70.1% of  132.28MiB at    1.61MiB/s ETA 00:24[download]  71.3% of  132.28MiB at    1.61MiB/s ETA 00:23[download]  72.5% of  132.28MiB at    1.60MiB/s ETA 00:22[download]  73.5% of  132.28MiB at    1.60MiB/s ETA 00:21[download]  74.5% of  132.28MiB at    1.59MiB/s ETA 00:21[download]  75.5% of  132.28MiB at    1.59MiB/s ETA 00:20[download]  76.6% of  132.28MiB at    1.60MiB/s ETA 00:19[download]  78.2% of  132.28MiB at    1.60MiB/s ETA 00:18[download]  79.3% of  132.28MiB at    1.59MiB/s ETA 00:17[download]  80.5% of  132.28MiB at    1.59MiB/s ETA 00:16[download]  81.7% of  132.28MiB at    1.59MiB/s ETA 00:15[download]  82.7% of  132.28MiB at    1.59MiB/s ETA 00:14[download]  84.1% of  132.28MiB at    1.58MiB/s ETA 00:13[download]  85.1% of  132.28MiB at    1.58MiB/s ETA 00:12[download]  86.0% of  132.28MiB at    1.58MiB/s ETA 00:11[download]  87.2% of  132.28MiB at    1.58MiB/s ETA 00:10[download]  88.3% of  132.28MiB at    1.57MiB/s ETA 00:09[download]  89.3% of  132.28MiB at    1.57MiB/s ETA 00:08[download]  90.4% of  132.28MiB at    1.56MiB/s ETA 00:08[download]  91.2% of  132.28MiB at    1.56MiB/s ETA 00:07[download]  92.2% of  132.28MiB at    1.56MiB/s ETA 00:06[download]  93.2% of  132.28MiB at    1.56MiB/s ETA 00:05[download]  94.3% of  132.28MiB at    1.55MiB/s ETA 00:04[download]  95.3% of  132.28MiB at    1.55MiB/s ETA 00:04[download]  96.4% of  132.28MiB at    1.56MiB/s ETA 00:03[download]  98.2% of  132.28MiB at    1.55MiB/s ETA 00:01[download]  99.1% of  132.28MiB at    1.54MiB/s ETA 00:00[download]  99.8% of  132.28MiB at    1.54MiB/s ETA 00:00[download] 100.0% of  132.28MiB at    1.54MiB/s ETA 00:00[download] 100% of  132.28MiB in 00:01:25 at 1.54MiB/s   
-2026-07-25 15:14:24,178 INFO [httpx] HTTP Request: GET https://huggingface.co/api/models/Systran/faster-whisper-base/revision/main "HTTP/1.1 200 OK"
-2026-07-25 15:14:26,814 INFO [faster_whisper] Processing audio with duration 37:08.558
-2026-07-25 15:14:29,954 INFO [faster_whisper] VAD filter removed 00:00.000 of audio
-INFO:     127.0.0.1:46768 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46782 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46782 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46782 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:46768 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:46796 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:46816 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:46812 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:46812 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-2026-07-25 15:16:46,101 ERROR [web.summarization] LLM request failed: model=deepseek-chat, host=api.deepseek.com, HTTP 400, body='{"error":{"message":"The supported API model names are deepseek-v4-pro or deepseek-v4-flash, but you passed deepseek-chat.","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}'
-INFO:     127.0.0.1:46812 - "GET /api/agent/jobs/dc4736d3-8cc5-4c35-97ef-4d9dd01875f8 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:38738 - "POST /api/models/list HTTP/1.1" 200 OK
-INFO:     127.0.0.1:38738 - "POST /api/models/list HTTP/1.1" 200 OK
-INFO:     127.0.0.1:38738 - "GET /api/analyses/6a4b722f000000001700a4bc HTTP/1.1" 200 OK
-INFO:     127.0.0.1:57564 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:57564 - "POST /api/agent/analyze HTTP/1.1" 202 Accepted
-INFO:     127.0.0.1:57564 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-[generic] Extracting URL: https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0
-[generic] ?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0: Downloading webpage
-[redirect] Following redirect to https://v99-coldx.douyinvod.com/aa55a581feef87b987108ea028fb8f38/6a6479d3/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXLNgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784963858&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=2026072515173887AEC4FBD21C26C8AD85
-[generic] Extracting URL: https://v99-coldx.douyinvod.com/aa55a581feef87b987108ea028fb8f38/6a6479d3/video/tos/cn/tos-cn-ve-...87AEC4FBD21C26C8AD85
-[generic] ?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0|0|1|0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu: Downloading webpage
-[info] ?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0|0|1|0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu: Downloading 1 format(s): mp4
-[download] Destination: /tmp/vidsight-asr-zdtwy770/video.mp4
-[download]   0.0% of  132.28MiB at  Unknown B/s ETA Unknown[download]   0.0% of  132.28MiB at  Unknown B/s ETA Unknown[download]   0.0% of  132.28MiB at  Unknown B/s ETA Unknown[download]   0.0% of  132.28MiB at    7.31MiB/s ETA 00:18  [download]   0.0% of  132.28MiB at   10.90MiB/s ETA 00:12[download]   0.0% of  132.28MiB at   13.17MiB/s ETA 00:10[download]   0.1% of  132.28MiB at   12.95MiB/s ETA 00:10[download]   0.2% of  132.28MiB at   11.87MiB/s ETA 00:11[download]   0.4% of  132.28MiB at    9.16MiB/s ETA 00:14[download]   0.8% of  132.28MiB at   10.07MiB/s ETA 00:13[download]   1.5% of  132.28MiB at    9.08MiB/s ETA 00:14INFO:     127.0.0.1:57564 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-[download]   3.0% of  132.28MiB at   10.18MiB/s ETA 00:12[download]   6.0% of  132.28MiB at    9.98MiB/s ETA 00:12[download]   9.1% of  132.28MiB at   10.07MiB/s ETA 00:11[download]  12.1% of  132.28MiB at   10.34MiB/s ETA 00:11INFO:     127.0.0.1:57564 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-[download]  15.1% of  132.28MiB at   10.08MiB/s ETA 00:11[download]  18.1% of  132.28MiB at   10.13MiB/s ETA 00:10[download]  21.2% of  132.28MiB at   10.19MiB/s ETA 00:10[download]  24.2% of  132.28MiB at   10.31MiB/s ETA 00:09INFO:     127.0.0.1:57564 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-[download]  27.2% of  132.28MiB at   10.39MiB/s ETA 00:09[download]  30.2% of  132.28MiB at   10.28MiB/s ETA 00:08[download]  33.3% of  132.28MiB at   10.31MiB/s ETA 00:08[download]  36.3% of  132.28MiB at   10.39MiB/s ETA 00:08[download]  39.3% of  132.28MiB at   10.34MiB/s ETA 00:07[download]  42.3% of  132.28MiB at   10.40MiB/s ETA 00:07[download]  45.4% of  132.28MiB at   10.45MiB/s ETA 00:06[download]  48.4% of  132.28MiB at   10.46MiB/s ETA 00:06[download]  51.4% of  132.28MiB at   10.43MiB/s ETA 00:06[download]  54.4% of  132.28MiB at   10.43MiB/s ETA 00:05[download]  57.5% of  132.28MiB at   10.47MiB/s ETA 00:05[download]  60.5% of  132.28MiB at   10.51MiB/s ETA 00:04[download]  63.5% of  132.28MiB at   10.49MiB/s ETA 00:04INFO:     127.0.0.1:57564 - "GET / HTTP/1.1" 200 OK
-INFO:     127.0.0.1:57564 - "GET /static/assets/index-DN4zbBYi.js HTTP/1.1" 304 Not Modified
-INFO:     127.0.0.1:45364 - "GET /static/assets/index-mCyzpfLr.css HTTP/1.1" 304 Not Modified
-INFO:     127.0.0.1:45364 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:57564 - "GET /static/vidsight-icon.svg HTTP/1.1" 304 Not Modified
-INFO:     127.0.0.1:45380 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45380 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45364 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45380 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:57564 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45390 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45382 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45382 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-[download]  66.5% of  132.28MiB at   10.51MiB/s ETA 00:04[download]  69.5% of  132.28MiB at   10.50MiB/s ETA 00:03[download]  72.6% of  132.28MiB at   10.52MiB/s ETA 00:03[download]  75.6% of  132.28MiB at   10.52MiB/s ETA 00:03[download]  78.6% of  132.28MiB at   10.54MiB/s ETA 00:02[download]  81.6% of  132.28MiB at   10.55MiB/s ETA 00:02[download]  84.7% of  132.28MiB at   10.55MiB/s ETA 00:01[download]  87.7% of  132.28MiB at   10.57MiB/s ETA 00:01[download]  90.7% of  132.28MiB at   10.58MiB/s ETA 00:01[download]  93.7% of  132.28MiB at   10.51MiB/s ETA 00:00[download]  96.8% of  132.28MiB at   10.43MiB/s ETA 00:00INFO:     127.0.0.1:45382 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45390 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45390 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45390 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45382 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:57564 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45380 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45364 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-[download]  99.8% of  132.28MiB at   10.41MiB/s ETA 00:00INFO:     127.0.0.1:45364 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-[download] 100.0% of  132.28MiB at   10.42MiB/s ETA 00:00[download] 100% of  132.28MiB in 00:00:12 at 10.39MiB/s  
-2026-07-25 15:17:53,473 INFO [faster_whisper] Processing audio with duration 37:08.558
-2026-07-25 15:17:56,126 INFO [faster_whisper] VAD filter removed 00:00.000 of audio
-INFO:     127.0.0.1:55460 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55476 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55476 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55476 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:55460 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:55482 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:55488 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:55492 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:55492 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:55492 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34886 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34900 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34900 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34886 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:34900 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:34908 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:34924 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:34932 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:34932 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/agent/jobs/ead89dc6-bd2d-4b1e-bce7-1f8087ae02ed HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/analyses/douyin%3A7665667077532831026 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /static/archives/douyin7665667077532831026/cover.webp HTTP/1.1" 200 OK
-INFO:     127.0.0.1:34932 - "GET /api/analyses/douyin%3A7665667077532831026 HTTP/1.1" 200 OK
-2026-07-25 15:21:25,207 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:21:25,270 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/1c3f4324b6130becdbc207a370271584/6a647ab6/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXRxgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964085&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=20260725152125DCA49E3FB82D93F00046 "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:34932 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:21:27,663 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:21:27,924 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/559d293abf679ffc2d68f9bd3fe9ba13/6a647ab8/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXBxgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964087&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=20260725152127DCA49E3FB82D93F0013E "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:56746 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:21:41,903 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:21:42,083 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/d103d907ee9405522441edf38d8087f3/6a647ac7/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXk~gw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964102&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=2026072515214209B0BA44C4CC10C3E698 "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:46184 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-INFO:     127.0.0.1:45610 - "GET /api/analyses?limit=20 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45624 - "GET /api/analyses/douyin%3A7665667077532831026 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:45624 - "GET /static/archives/6a4b722f000000001700a4bc/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45610 - "GET /static/archives/6a26d6bb0000000022027598/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45638 - "GET /static/archives/7653313736203160838/cover.webp HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45646 - "GET /static/archives/6a4fb1f20000000021022946/cover.jpg HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:45656 - "GET /static/archives/6a4e6cb30000000011006cd3/cover.jpg HTTP/1.1" 404 Not Found
-2026-07-25 15:22:45,885 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:22:45,918 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/a852cf50c1195479ee4f18a8ce8e5cbf/6a647b07/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXklgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964166&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=20260725152246574976ECB32C95D58583 "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:45656 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:22:46,945 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:22:46,979 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/aa1db69b72ef8e5894bd443057cf3277/6a647b08/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXPlgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964167&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=202607251522475E97B135D319AEC1718B "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:45646 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-INFO:     127.0.0.1:45638 - "GET /%40vite/client HTTP/1.1" 404 Not Found
-INFO:     127.0.0.1:56700 - "POST /api/analyses/douyin%3A7665667077532831026/ask HTTP/1.1" 200 OK
-2026-07-25 15:23:44,384 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:23:44,414 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/b801d4f4d4483157e1950ca4fb500d15/6a647b41/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXErgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964224&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=202607251523441EA2BF086CF80CD112DC "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:37108 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:23:48,624 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:23:48,636 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/a2d41ff92f85b79f350404ce33a39e01/6a647b45/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXnrgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=10sH_100y&dy_q=1784964228&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=2026072515234882C77D8F035A6402613C "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:37108 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:23:54,093 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:23:54,111 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/e5b730542214635e69d459c50e1330d8/6a647b4b/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iX-rgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=10sH_100y&dy_q=1784964234&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=20260725152354F91DEF0E731E00D41D99 "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:40444 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:23:57,446 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:23:57,456 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/547043b405a5b03ee15ea7cf463c5aca/6a647b4e/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXurgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964237&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=202607251523578ED8D929386830D60679 "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:40460 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:24:01,157 INFO [httpx] HTTP Request: GET https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v0d00fg10000d9gul9vog65g2ohnm71g&ratio=720p&line=0 "HTTP/1.1 302 Found"
-2026-07-25 15:24:01,212 INFO [httpx] HTTP Request: GET https://v99-coldx.douyinvod.com/48854490f04a844c84f79331e5d7074e/6a647b52/video/tos/cn/tos-cn-ve-15/oklJfABMD75AtieN1FHTVSNAgIbhBipEERwPi7/?a=1128&ch=0&cr=0&dr=0&lr=aweme_search_suffix&cd=0%7C0%7C1%7C0&cv=1&br=486&bt=486&cs=0&ds=3&ft=LjVHEX998xsRu.0mD0P58lZW_3iXYrgw9VJE6wVElbPD-Ipz&mime_type=video_mp4&qs=0&rc=Nzk0Mzo4ZWU5NTc0NTc0ZUBpajpxcmo5cjx4PDMzNGkzM0AuYy5fNWIyNjIxNjMxMmMuYSMuamUvMmRzaWRhLS1kLWFzcw%3D%3D&btag=c0010e000b8001&cquery=100y_10sH&dy_q=1784964241&feature_id=93c5283e1794c821af5e0ee1411bec9d&l=20260725152401C01B978A517945FBD9AE "HTTP/1.1 206 Partial Content"
-INFO:     127.0.0.1:59134 - "GET /api/media-proxy?platform=douyin&id=7665667077532831026 HTTP/1.1" 206 Partial Content
-2026-07-25 15:24:08,077 WARNING [web.app] Sync endpoint error: 没有配置任何同步的目标。请在“设置”中填写 Notion、Obsidian 或飞书配置。
-INFO:     127.0.0.1:59136 - "POST /api/analyses/douyin%3A7665667077532831026/sync HTTP/1.1" 500 Internal Server Error
-INFO:     127.0.0.1:33606 - "GET /api/analyses/douyin%3A7665667077532831026 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:33606 - "POST /api/analyses/douyin%3A7665667077532831026/sync HTTP/1.1" 200 OK
-INFO:     Shutting down
-INFO:     Waiting for application shutdown.
-INFO:     Application shutdown complete.
-INFO:     Finished server process [309110]
