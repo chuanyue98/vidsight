@@ -61,7 +61,7 @@ describe("TranscriptPanel batch mode", () => {
   it("视频链接自动走单条提取，主页链接自动走列表解析（无需切换模式）", async () => {
     resolvePlaylist.mockResolvedValue({ items: ITEMS, platform: "douyin" });
     readTranscriptStream.mockImplementation(async (_resp, onEvent) => {
-      onEvent({ step: 2, text: "文案X", timestamped_text: "文案X", srt: "", source: "douyin", title: "标题X" });
+      onEvent({ step: 3, result: true, text: "文案X", timestamped_text: "文案X", srt: "", source: "douyin", title: "标题X" });
     });
     const wrapper = mount(TranscriptPanel);
 
@@ -105,7 +105,8 @@ describe("TranscriptPanel batch mode", () => {
     resolvePlaylist.mockResolvedValue({ items: ITEMS, platform: "douyin" });
     readTranscriptStream.mockImplementationOnce(async (_resp, onEvent) => {
       onEvent({
-        step: 2,
+        step: 3,
+        result: true,
         text: "文案甲",
         timestamped_text: "文案甲",
         srt: "",
@@ -115,7 +116,8 @@ describe("TranscriptPanel batch mode", () => {
     });
     readTranscriptStream.mockImplementation(async (_resp, onEvent) => {
       onEvent({
-        step: 2,
+        step: 3,
+        result: true,
         text: "文案乙",
         timestamped_text: "文案乙",
         srt: "",
@@ -160,7 +162,8 @@ describe("TranscriptPanel batch mode", () => {
     });
     readTranscriptStream.mockImplementation(async (_resp, onEvent) => {
       onEvent({
-        step: 2,
+        step: 3,
+        result: true,
         text: "文案乙",
         timestamped_text: "文案乙",
         srt: "",
@@ -199,7 +202,7 @@ describe("TranscriptPanel batch mode", () => {
     const gate = new Promise((resolve) => { releaseStream = resolve; });
     readTranscriptStream.mockImplementationOnce(() => gate);
     readTranscriptStream.mockImplementation(async (_resp, onEvent) => {
-      onEvent({ step: 2, text: "文案乙", timestamped_text: "文案乙", srt: "", source: "douyin", title: "标题乙" });
+      onEvent({ step: 3, result: true, text: "文案乙", timestamped_text: "文案乙", srt: "", source: "douyin", title: "标题乙" });
     });
     const wrapper = mount(TranscriptPanel);
     await resolveList(wrapper);

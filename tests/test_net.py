@@ -9,6 +9,8 @@ import pytest
 
 from core.models import VideoSummaryError
 from core.net import (
+    DOWNLOAD_PROGRESS_PREFIX,
+    DOWNLOAD_PROGRESS_TEMPLATE,
     MAX_IMAGE_DOWNLOAD_BYTES,
     build_ytdlp_download_command,
     build_ytdlp_metadata_command,
@@ -16,8 +18,10 @@ from core.net import (
     download_image,
     download_video_and_audio,
     fetch_text,
+    parse_download_progress,
     require_command,
     run_command,
+    run_command_with_progress,
     should_write_danmaku,
     yt_dlp_command,
     ytdlp_request_args,
@@ -283,3 +287,83 @@ def test_ytdlp_request_args_sends_referer_for_douyin_cdn():
     args = ytdlp_request_args("https://v26-web.douyinvod.com/abc/video/tos/cn/x")
     assert "--add-header" in args
     assert "Referer:https://www.douyin.com/" in args
+
+
+# --- yt-dlp download progress (drives the UI's download bar) ---
+
+
+def test_parse_download_progress_reads_exact_total():
+    line = f"{DOWNLOAD_PROGRESS_PREFIX} 512 2048 NA"
+    assert parse_download_progress(line) == (512.0, 2048.0)
+
+
+def test_parse_download_progress_falls_back_to_estimate():
+    # total_bytes is "NA" on streamed formats; the estimate keeps the bar alive.
+    line = f"{DOWNLOAD_PROGRESS_PREFIX} 512 NA 4096"
+    assert parse_download_progress(line) == (512.0, 4096.0)
+
+
+def test_parse_download_progress_ignores_other_output():
+    assert parse_download_progress("[download] Destination: video.mp4") is None
+    assert parse_download_progress("") is None
+
+
+def test_parse_download_progress_ignores_unknown_total():
+    # Before yt-dlp knows the size there is nothing to draw a bar against.
+    assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} 0 NA NA") is None
+
+
+def test_run_command_with_progress_reports_and_succeeds():
+    seen = []
+
+    class FakeProcess:
+        returncode = 0
+        stdout = iter([
+            "[download] Destination: video.mp4\n",
+            f"{DOWNLOAD_PROGRESS_PREFIX} 50 100 NA\n",
+            f"{DOWNLOAD_PROGRESS_PREFIX} 100 100 NA\n",
+        ])
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    with patch("core.net.subprocess.Popen", return_value=FakeProcess()):
+        run_command_with_progress(["yt-dlp"], "下载视频失败", lambda a, b: seen.append((a, b)))
+
+    assert seen == [(50.0, 100.0), (100.0, 100.0)]
+
+
+def test_run_command_with_progress_raises_on_nonzero_exit():
+    class FakeProcess:
+        returncode = 1
+        stdout = iter([])
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    with patch("core.net.subprocess.Popen", return_value=FakeProcess()):
+        with pytest.raises(VideoSummaryError, match="退出码 1"):
+            run_command_with_progress(["yt-dlp"], "下载视频失败", lambda a, b: None)
+
+
+def test_download_video_and_audio_stays_silent_without_callback(tmp_path):
+    # No callback => original non-streaming runner, unchanged behaviour.
+    with patch("core.net.run_command") as run_mock, \
+         patch("core.net.run_command_with_progress") as stream_mock:
+        (tmp_path / "video.mp4").write_bytes(b"x")
+        download_video_and_audio("https://example.com/v", tmp_path)
+    run_mock.assert_called_once()
+    stream_mock.assert_not_called()
+
+
+def test_download_video_and_audio_adds_progress_flags(tmp_path):
+    with patch("core.net.run_command_with_progress") as stream_mock:
+        (tmp_path / "video.mp4").write_bytes(b"x")
+        download_video_and_audio("https://example.com/v", tmp_path, progress_callback=lambda a, b: None)
+    command = stream_mock.call_args[0][0]
+    assert "--newline" in command
+    assert DOWNLOAD_PROGRESS_TEMPLATE in command
+    # The URL must stay the trailing argument.
+    assert command[-1] == "https://example.com/v"

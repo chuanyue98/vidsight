@@ -8,6 +8,15 @@ import { copyToClipboard, notify, notifyImageLoadFailed, vLazyImg } from "../lib
 const url = ref("");
 const urlError = ref("");
 
+// 提取文案的阶段，与后端 extract_transcript 发出的 step 一一对应。
+// 有字幕可直接读取时会跳过 1、2 两步，直接落到"整理文本"。
+const STEPS = [
+  { label: "拉取内容信息", detail: "正在识别平台并读取标题、作者和封面。" },
+  { label: "下载媒体", detail: "正在下载音视频文件，用于本地转写。" },
+  { label: "语音转写", detail: "正在本地 ASR 转写，长视频需要较久。" },
+  { label: "整理文本", detail: "正在生成纯文本、带时间戳文本和 SRT。" },
+];
+
 // 单个输入框，按链接类型自动识别：视频/图文链接走单条提取，
 // 抖音用户主页 / 知乎收藏夹等列表链接走“解析列表 → 勾选 → 批量提取”。
 const detectedCollection = computed(() => isCollectionUrl(extractFirstUrl(url.value)));
@@ -23,7 +32,29 @@ const srt = ref("");
 const withTimestamps = ref(false);
 const progressMsg = ref("");
 const asrProgress = ref(0);
+const downloadProgress = ref(0);
+const activeStep = ref(0);
+const stage = ref("");
 const allowAsr = ref(getConfigBool("allow_asr", true));
+
+// 每一步占进度条的一个等宽区段。下载和转写这两步会持续很久，所以用它们
+// 各自的百分比在区段内插值，而不是让进度条在原地不动。
+function computePercent(step, fraction) {
+  const slice = 100 / STEPS.length;
+  const start = step * slice;
+  if (typeof fraction !== "number" || fraction <= 0) return Math.round(start);
+  return Math.round(Math.min(start + slice * Math.min(1, fraction), 99));
+}
+
+const overallPercent = computed(() => {
+  if (done.value) return 100;
+  const fraction = stage.value === "download"
+    ? downloadProgress.value / 100
+    : stage.value === "asr" ? asrProgress.value / 100 : 0;
+  return computePercent(activeStep.value, fraction);
+});
+
+const stepDetail = computed(() => STEPS[activeStep.value]?.detail || "");
 
 // 用户在 textarea 里手动改过的内容；null 表示未改动，此时回退到
 // 按时间戳开关选中的 base 文本。这样切换时间戳能实时更新显示，
@@ -78,6 +109,9 @@ function resetSingle() {
   editing.value = null;
   progressMsg.value = "";
   asrProgress.value = 0;
+  downloadProgress.value = 0;
+  activeStep.value = 0;
+  stage.value = "";
 }
 
 function resetBatch() {
@@ -122,7 +156,9 @@ async function onExtract(clean) {
     );
     await readTranscriptStream(resp, (ev) => {
       if (ev.error) throw new Error(ev.error);
-      if (ev.step === 2) {
+      if (typeof ev.step === "number") activeStep.value = ev.step;
+      if (ev.stage) stage.value = ev.stage;
+      if (ev.result) {
         rawText.value = ev.text || "";
         timestampedText.value = ev.timestamped_text || "";
         srt.value = ev.srt || "";
@@ -130,9 +166,12 @@ async function onExtract(clean) {
         title.value = ev.title || "";
         editing.value = null;
         done.value = true;
+      } else if (typeof ev.download_progress === "number") {
+        downloadProgress.value = Math.round(ev.download_progress * 100);
+        progressMsg.value = ev.msg || `正在下载媒体... ${downloadProgress.value}%`;
       } else if (typeof ev.asr_progress === "number") {
         asrProgress.value = Math.round(ev.asr_progress * 100);
-        progressMsg.value = ev.msg || `ASR 转写中... ${asrProgress.value}%`;
+        progressMsg.value = ev.msg || `语音转写中... ${asrProgress.value}%`;
       } else if (ev.msg) {
         progressMsg.value = ev.msg;
       }
@@ -208,12 +247,14 @@ async function startBatchExtract() {
           throw new Error("已取消");
         }
         if (ev.error) throw new Error(ev.error);
-        if (ev.step === 2) {
+        if (ev.result) {
           text = ev.text || "";
           src = ev.source || "";
           t = ev.title || "";
+        } else if (typeof ev.download_progress === "number") {
+          batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（下载 ${Math.round(ev.download_progress * 100)}%）`;
         } else if (typeof ev.asr_progress === "number") {
-          batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（ASR ${Math.round(ev.asr_progress * 100)}%）`;
+          batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（转写 ${Math.round(ev.asr_progress * 100)}%）`;
         } else if (ev.msg) {
           batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（${ev.msg}）`;
         }
@@ -473,15 +514,35 @@ function downloadBatchResult(res) {
       v-if="running"
       class="vs-card"
     >
-      <div class="vs-progress">{{ progressMsg }}</div>
-      <div
-        v-if="asrProgress > 0"
-        class="vs-bar"
-      >
+      <div class="ex-head">
+        <div class="vs-progress">
+          {{ progressMsg || STEPS[activeStep].label }}
+        </div>
+        <span class="vs-mono ex-tag">
+          STEP {{ activeStep + 1 }}/{{ STEPS.length }} · {{ overallPercent }}%
+        </span>
+      </div>
+
+      <div class="vs-bar">
         <div
           class="vs-bar-inner"
-          :style="{ width: `${asrProgress}%` }"
+          :style="{ width: `${overallPercent}%` }"
         ></div>
+      </div>
+
+      <ol class="ex-steps">
+        <li
+          v-for="(st, i) in STEPS"
+          :key="st.label"
+          :class="{ active: i === activeStep, done: i < activeStep }"
+        >
+          <span class="ex-dot">{{ i < activeStep ? "✓" : i + 1 }}</span>
+          <span class="ex-label">{{ st.label }}</span>
+        </li>
+      </ol>
+
+      <div class="ex-detail vs-sub">
+        {{ stepDetail }}
       </div>
     </div>
 
@@ -604,6 +665,58 @@ function downloadBatchResult(res) {
   background: linear-gradient(90deg, var(--accent), var(--accent-hi));
   border-radius: 999px;
   transition: width 300ms var(--ease-out);
+}
+.ex-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ex-tag {
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ex-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ex-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ex-steps li.active {
+  color: var(--fg);
+}
+.ex-steps li.done {
+  color: var(--fg-muted);
+}
+.ex-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+  line-height: 1;
+}
+.ex-steps li.active .ex-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.ex-detail {
+  margin-top: 10px;
+  font-size: 12px;
 }
 .vs-card.result,
 .vs-card.batch-list,

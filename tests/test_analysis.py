@@ -681,8 +681,9 @@ class TestExtractTranscript:
 
         assert events[0]["step"] == 0
         assert events[1]["step"] == 1
-        text_event = events[-2]
-        assert text_event["step"] == 2
+        # The result is flagged by `result`, not by a step number, so the step
+        # sequence can grow without breaking consumers.
+        text_event = next(e for e in events if e.get("result"))
         assert text_event["text"] == "hello\nworld"
         assert text_event["timestamped_text"] == "[00:00-00:01] hello\n[00:01-00:02] world"
         assert "--> " in text_event["srt"]
@@ -717,8 +718,10 @@ class TestExtractTranscript:
         )
 
         events = [e async for e in service.extract_transcript(config)]
-        final_event = events[-2]
-        assert final_event["step"] == 2
+        final_event = next(e for e in events if e.get("result"))
         assert final_event["source"] == "asr"
         assert final_event["text"] == "spoken"
+        # The download stage is announced before ASR starts, so a long
+        # transfer no longer looks like a stalled transcription.
+        assert any(e.get("stage") == "download" for e in events)
         deps.save_analysis.assert_not_called()

@@ -41,10 +41,28 @@ class ClientDisconnected(VideoSummaryError):
 
 
 class _ASRProgress:
+    """Progress shared between the worker thread and the SSE generator.
+
+    ``stage`` distinguishes the two long phases that used to look identical
+    from the outside — pulling the media file down, then transcribing it — so
+    the UI can name the one it is actually waiting on.
+    """
+
     def __init__(self) -> None:
+        self.stage = "asr"
         self.current = 0.0
         self.total = 0.0
         self.lock = threading.Lock()
+
+    def set(self, stage: str, current: float, total: float) -> None:
+        with self.lock:
+            self.stage = stage
+            self.current = current
+            self.total = total
+
+    def snapshot(self) -> tuple[str, float, float]:
+        with self.lock:
+            return self.stage, self.current, self.total
 
 
 @dataclass
@@ -364,13 +382,16 @@ class AnalysisService:
         entry_id: str,
         config: AnalyzeRequest,
         progress_callback: Callable[[float, float], None] | None = None,
+        download_callback: Callable[[float, float], None] | None = None,
     ) -> tuple[list[SubtitleLine], str | None]:
         cached_video_path: str | None = None
         transcribe_url = content.media_url or content.source_url
 
         def do_download_and_transcribe(work_path: Path) -> list[SubtitleLine]:
             nonlocal cached_video_path
-            video_path, audio_path = download_video_and_audio(transcribe_url, work_path)
+            video_path, audio_path = download_video_and_audio(
+                transcribe_url, work_path, progress_callback=download_callback
+            )
             cached_video_path = str(video_path)
             return transcribe_audio(
                 audio_path,
@@ -552,15 +573,13 @@ class AnalysisService:
             if content.requires_asr:
                 if not config.allow_asr:
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
-                yield {"step": 1, "msg": "未找到字幕，启动本地 ASR 转写..."}
+                yield {
+                    "step": 1,
+                    "stage": "download",
+                    "msg": "未找到字幕，正在下载媒体文件...",
+                }
 
                 progress = _ASRProgress()
-
-                def progress_cb(current: float, total: float) -> None:
-                    with progress.lock:
-                        progress.current = current
-                        progress.total = total
-
                 loop = asyncio.get_running_loop()
                 future = loop.run_in_executor(
                     None,
@@ -568,26 +587,41 @@ class AnalysisService:
                     content,
                     entry_id,
                     config,
-                    progress_cb,
+                    lambda current, total: progress.set("asr", current, total),
+                    lambda current, total: progress.set("download", current, total),
                 )
 
-                last_pct = -1
+                last_emitted: tuple[str, int] | None = None
                 while not future.done():
                     if request is not None and await request.is_disconnected():
                         future.cancel()
                         raise ClientDisconnected("已中止分析")
                     await asyncio.sleep(0.3)
-                    with progress.lock:
-                        if progress.total > 0:
-                            pct = min(progress.current / progress.total, 0.95)
-                            pct_int = int(pct * 100)
-                            if pct_int > last_pct:
-                                last_pct = pct_int
-                                yield {
-                                    "step": 1,
-                                    "msg": f"ASR 转写中... {pct_int}%",
-                                    "asr_progress": pct,
-                                }
+                    stage, current, total = progress.snapshot()
+                    if total <= 0:
+                        continue
+                    # Cap below 100% so a finished sub-phase doesn't read as
+                    # "done" while the next one is still spinning up.
+                    pct = min(current / total, 0.99)
+                    pct_int = int(pct * 100)
+                    if last_emitted == (stage, pct_int):
+                        continue
+                    last_emitted = (stage, pct_int)
+                    if stage == "download":
+                        yield {
+                            "step": 1,
+                            "stage": "download",
+                            "msg": f"正在下载媒体... {pct_int}% "
+                            f"({current / 1024 / 1024:.1f}/{total / 1024 / 1024:.1f} MB)",
+                            "download_progress": pct,
+                        }
+                    else:
+                        yield {
+                            "step": 2,
+                            "stage": "asr",
+                            "msg": f"语音转写中... {pct_int}%",
+                            "asr_progress": pct,
+                        }
 
                 lines, cached_video_path = future.result()
                 source = "asr"
@@ -596,7 +630,13 @@ class AnalysisService:
                 raise VideoSummaryError("转写结果为空或不可用")
 
             yield {
-                "step": 2,
+                "step": 3,
+                "stage": "compose",
+                "msg": f"获取到 {len(lines)} 条文本，正在整理...",
+            }
+            yield {
+                "step": 3,
+                "result": True,
                 "text": transcript_lines_to_text(lines),
                 "timestamped_text": transcript_lines_to_timestamped_text(lines),
                 "srt": to_srt([asdict(line) for line in lines]),
