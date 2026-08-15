@@ -221,6 +221,18 @@ export const fetchAnalysisStream = (payload, signal) =>
     "API Error",
   );
 
+export const fetchTranscriptExtract = (payload, signal) =>
+  checkedFetch(
+    "/api/transcript/extract",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    },
+    "API Error",
+  );
+
 export const uploadLocalAnalysis = (file, signal) =>
   checkedFetch(
     "/api/analyze/local",
@@ -406,13 +418,21 @@ export async function exportBatch(ids, format = "markdown") {
   return response.blob();
 }
 
+// Douyin user-homepage lists resolve through a headless browser; Douyin
+// intermittently rate-limits us so a resolve can take a minute+. The default
+// 30s fetch timeout would abort mid-browser-launch, so give it a big ceiling.
 export async function resolvePlaylist(url) {
   const { zhihu_cookies } = getAnalysisConfig();
-  const response = await fetchJson("/api/playlist/resolve", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, zhihu_cookies }),
-  });
+  const response = await fetchJson(
+    "/api/playlist/resolve",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, zhihu_cookies }),
+    },
+    "API Error",
+    180000,
+  );
   return response;
 }
 

@@ -9,6 +9,7 @@ import {
   listAvailableModels, submitAgentAnalysis,
   getAgentJobStatus, submitLocalAnalysis, resolvePlaylist,
   isAgentEndpoint, listStoreModels, installStoreModel, removeStoreModel,
+  fetchTranscriptExtract,
 } from "../api.js";
 
 beforeEach(() => {
@@ -310,6 +311,23 @@ describe("API endpoint functions", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }));
+    expect(result).toBe(resp);
+  });
+
+  it("fetchTranscriptExtract calls /api/transcript/extract with POST", async () => {
+    const resp = { ok: true };
+    fetch.mockResolvedValue(resp);
+    const payload = { url: "https://example.com/v", allow_asr: true };
+    const signal = new AbortController().signal;
+    const result = await fetchTranscriptExtract(payload, signal);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/transcript/extract",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+    );
     expect(result).toBe(resp);
   });
 

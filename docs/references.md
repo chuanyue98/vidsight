@@ -90,6 +90,15 @@ URL。具体可参考/复用哪些开源项目见下节。
 `platforms/extractors/douyin.py` 的兜底逻辑（PR #31）。如果分享页也收紧了，就得在
 `platforms/signing.py` 那个 seam 里接一个真正的 a_bogus 签名器（MediaCrawler 有参考实现）。
 
+**抖音用户主页视频列表（验证于 2026-08-09）：** 用户主页/用户分享页会返回 `_$jsvmprt` JS-VM
+反爬壳，`/aweme/v1/web/aweme/post/` 无签名返回空体（需要 `a_bogus`），yt-dlp 也不支持
+`/user/` 链接。已实现的方案：可选依赖 **Playwright 无头浏览器** —— 让 Chromium 运行抖音自己的
+JS（自动算 a_bogus/msToken、过反爬壳），再从页面上下文内 `fetch` 翻页 `/aweme/v1/web/aweme/post/`
+（`max_cursor` 循环直到 `has_more=false`）。实测匿名可拿全量列表；`platforms/cookies.py` 里的
+登录 Cookie 会注入浏览器上下文，用于私密/超长列表。接进 `match_collection`/`extract_collection`
+（`platforms/extractors/douyin.py`），首页「播放列表/收藏夹」模式可直接用。若哪天匿名接口开始拒
+绝页面内请求，再考虑在 `platforms/signing.py` seam 里接真实 a_bogus 签名器（MediaCrawler 有参考实现）。
+
 **为什么要留这些参考**：抖音/小红书这类平台的 web 接口和签名经常变，这些项目会持续跟进当前可用的
 接口，省得我们每次都从零逆向。
 

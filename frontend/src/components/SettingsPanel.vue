@@ -63,14 +63,6 @@ function validateField(field) {
   errors[field] = "";
   return true;
 }
-function validateAll() {
-  let ok = true;
-  if (!validateField("api_base")) ok = false;
-  if (!validateField("api_key")) ok = false;
-  if (!validateField("model")) ok = false;
-  if (!validateField("temperature")) ok = false;
-  return ok;
-}
 const activeSection = ref(SECTIONS[0].id);
 const contentRef = ref(null);
 let observer = null;
@@ -445,21 +437,23 @@ watch(() => props.active, (v) => {
 });
 
 function onSaveAll() {
-  if (!validateAll()) {
-    notify("请修正标红的字段后再保存", "error");
-    return;
-  }
-  // validateAll() already enforces temperature range; we only need to
-  // guard against the empty case so we fall back to the default below.
   const active = getActiveProvider();
   if (active) {
+    const missing = ["api_base", "api_key", "model"].filter((f) => !String(form[f] || "").trim());
+    if (missing.length) {
+      notify(`模型服务信息不完整：${missing.map((m) => ({ api_base: "API Base", api_key: "API Key", model: "模型" }[m])).join("、")} 未填写，但已保存其它设置`, "warning");
+    }
+    // 保存本身不再被拦截（见 81e34a5），但越界的 temperature 也不能就这么
+    // 存下去：后端 schema 限定 0–2，存进去的 5 会让之后每次解析都 422。
+    // 和非数字一样回退到默认值，字段旁的标红提示负责告诉用户为什么。
     const temp = parseFloat(form.temperature);
+    const tempInRange = Number.isFinite(temp) && temp >= 0 && temp <= 2;
     saveProvider({
       ...active,
       api_base: form.api_base,
       api_key: form.api_key,
       model: form.model,
-      temperature: Number.isFinite(temp) ? temp : DEFAULT_CONFIG.temperature,
+      temperature: tempInRange ? temp : DEFAULT_CONFIG.temperature,
     });
   }
   for (const k of Object.keys(FIELD_DEFAULTS)) {
@@ -817,6 +811,14 @@ onBeforeUnmount(() => {
             >
               funasr
             </button>
+          </div>
+          <div style="font-size: 12px; color: var(--fg-dim); line-height: 1.5;">
+            <span v-if="asrEngine === 'funasr'">
+              当前引擎: funasr。paraformer-zh 直接输出简体中文。
+            </span>
+            <span v-else>
+              当前引擎: Whisper。Whisper 输出繁体，转写结果会自动转为简体。
+            </span>
           </div>
           <div>
             <label

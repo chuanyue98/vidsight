@@ -4,12 +4,14 @@ from typing import Any
 
 from core import normalize_url
 
-from .extractors import zhihu
+from .extractors import douyin, zhihu
 
 # One-to-many "收藏夹"/collection listers, mirroring resolver.py's one-to-one
 # match/extract pairing. A platform opts in by adding match_collection() and
 # extract_collection() to its extractor module and registering it here.
-COLLECTION_EXTRACTORS = [zhihu]
+# Douyin claims /user/{sec_user_id} homepage URLs (headless-browser based,
+# see platforms/extractors/douyin.py) ahead of the zhihu collection extractor.
+COLLECTION_EXTRACTORS = [douyin, zhihu]
 
 
 def resolve_collection(url: str, raw_cookies: str | None = None) -> list[dict[str, Any]] | None:

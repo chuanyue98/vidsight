@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   renderInlineMarkdown, escapeHtml, formatDuration, formatDate,
   platformLabel, contentTypeLabel, isDocument, isDocumentItem,
-  firstImage, displayTitle,
+  firstImage, displayTitle, isCollectionUrl,
 } from "../content.js";
 
 describe("renderInlineMarkdown", () => {
@@ -214,5 +214,27 @@ describe("displayTitle", () => {
   it("returns 未命名记录 when no title or description", () => {
     expect(displayTitle({})).toBe("未命名记录");
     expect(displayTitle(null)).toBe("未命名记录");
+  });
+});
+
+describe("isCollectionUrl", () => {
+  it("detects douyin user homepages", () => {
+    expect(isCollectionUrl("https://www.douyin.com/user/MS4wLjABAAAAabc")).toBe(true);
+    expect(isCollectionUrl("https://www.douyin.com/user/MS4wLjABAAAAabc?from_tab_name=main")).toBe(true);
+  });
+
+  it("detects zhihu collections", () => {
+    expect(isCollectionUrl("https://www.zhihu.com/collection/123456")).toBe(true);
+    expect(isCollectionUrl("https://zhuanlan.zhihu.com/collection/42")).toBe(true);
+  });
+
+  it("rejects single-video and other URLs", () => {
+    expect(isCollectionUrl("https://www.douyin.com/video/123456")).toBe(false);
+    expect(isCollectionUrl("https://v.douyin.com/4Xu6wTOnia4/")).toBe(false);
+    expect(isCollectionUrl("https://www.bilibili.com/video/BV1xx411c7mD")).toBe(false);
+    expect(isCollectionUrl("https://www.zhihu.com/question/1")).toBe(false);
+    expect(isCollectionUrl("not a url")).toBe(false);
+    expect(isCollectionUrl("")).toBe(false);
+    expect(isCollectionUrl(null)).toBe(false);
   });
 });

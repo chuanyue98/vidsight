@@ -6,9 +6,12 @@ import { resolvePlaylist } from "../../lib/api.js";
 vi.mock("../../lib/api.js", () => ({
   resolvePlaylist: vi.fn(),
 }));
-vi.mock("../../lib/ui.js", () => ({
-  notify: vi.fn(),
-}));
+vi.mock("../../lib/ui.js", async () => {
+  // 保留真实的 vLazyImg 等指令实现（jsdom 下回退为立即设置 src），
+  // 只把 notify 换成 mock 以便断言提示行为。
+  const actual = await vi.importActual("../../lib/ui.js");
+  return { ...actual, notify: vi.fn() };
+});
 
 const ITEMS = [
   { title: "如何装备一个学术型的 iPad？", url: "https://www.zhihu.com/question/1/answer/1", duration: null, thumbnail: null, platform: "zhihu", external_id: "1", in_library: false },
@@ -31,54 +34,84 @@ describe("CollectionPanel", () => {
   it("挂载时用 url 调用 resolvePlaylist 并展示条目", async () => {
     const wrapper = await mountResolved();
     expect(resolvePlaylist).toHaveBeenCalledWith("https://www.zhihu.com/collection/123");
-    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(3);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(3);
     expect(wrapper.text()).toContain("共 3 条");
   });
 
-  it("默认全选，但已在库中的条目默认不选", async () => {
+  it("默认不勾选任何条目，需用户自行选择后再解析", async () => {
     const wrapper = await mountResolved();
-    const rows = wrapper.findAll(".vs-playlist-item");
-    expect(rows[0].find("input[type=checkbox]").element.checked).toBe(true);
-    expect(rows[1].find("input[type=checkbox]").element.checked).toBe(true);
+    const rows = wrapper.findAll(".lib-card");
+    expect(rows[0].find("input[type=checkbox]").element.checked).toBe(false);
+    expect(rows[1].find("input[type=checkbox]").element.checked).toBe(false);
     expect(rows[2].find("input[type=checkbox]").element.checked).toBe(false);
     expect(rows[2].text()).toContain("已在库中");
-    expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("2");
+    // 计数与操作收敛在头部行，底部不再有重复的提示条
+    expect(wrapper.text()).toContain("已选 0");
+    expect(wrapper.text()).not.toContain("请先勾选要解析的内容");
+    expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("0");
+    expect(wrapper.get("#btn-collection-batch-parse").attributes("disabled")).toBeDefined();
   });
 
   it("搜索框按标题过滤，且全选/取消全选只作用于当前过滤出的条目", async () => {
     const wrapper = await mountResolved();
     await wrapper.get("input[placeholder='搜索标题...']").setValue("作文");
-    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
 
-    // 过滤出的这一条默认已选中，按钮应显示"取消全选"；点击后只应取消这一条，
-    // 不影响被过滤掉、但原本也是选中状态的第一条。
-    expect(wrapper.text()).toContain("取消全选");
+    // 过滤出的这一条默认未选中；点“全选”只选中过滤出的这一条，
+    // 不影响被过滤掉的第一条；再点一次则全部取消。
+    expect(wrapper.text()).toContain("全选");
     await wrapper.findAll(".lib-header button").at(1).trigger("click");
     expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("1");
+    expect(wrapper.text()).toContain("取消全选");
+    await wrapper.findAll(".lib-header button").at(1).trigger("click");
+    expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("0");
   });
 
   it("点击条目可以手动切换勾选状态", async () => {
     const wrapper = await mountResolved();
-    const thirdRow = wrapper.findAll(".vs-playlist-item")[2];
+    const thirdRow = wrapper.findAll(".lib-card")[2];
     await thirdRow.trigger("click");
     expect(thirdRow.find("input[type=checkbox]").element.checked).toBe(true);
-    expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("3");
+    expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("1");
   });
 
   it("直接点击复选框本身也能切换勾选状态（而不只是点这一行的其它地方）", async () => {
     const wrapper = await mountResolved();
-    const firstRow = wrapper.findAll(".vs-playlist-item")[0];
-    expect(firstRow.find("input[type=checkbox]").element.checked).toBe(true);
+    const firstRow = wrapper.findAll(".lib-card")[0];
+    expect(firstRow.find("input[type=checkbox]").element.checked).toBe(false);
 
     await firstRow.find("input[type=checkbox]").trigger("click");
-    expect(firstRow.find("input[type=checkbox]").element.checked).toBe(false);
+    expect(firstRow.find("input[type=checkbox]").element.checked).toBe(true);
     expect(wrapper.get("#btn-collection-batch-parse").text()).toContain("1");
   });
 
   it("点击批量解析时发出选中的 URL 列表", async () => {
     const wrapper = await mountResolved();
+    // 先手动勾选第一条和第三条（在库中也可勾选）
+    await wrapper.findAll(".lib-card")[0].trigger("click");
+    await wrapper.findAll(".lib-card")[2].trigger("click");
     await wrapper.get("#btn-collection-batch-parse").trigger("click");
-    expect(wrapper.emitted("parse-batch")).toEqual([[[ITEMS[0].url, ITEMS[1].url]]]);
+    expect(wrapper.emitted("parse-batch")).toEqual([[[ITEMS[0].url, ITEMS[2].url]]]);
+  });
+
+  it("条目带网络封面 URL 时渲染封面图；无封面或加载失败回退到平台占位", async () => {
+    const items = [
+      { ...ITEMS[0], thumbnail: "https://example.com/cover.jpg" },
+      ITEMS[1],
+    ];
+    resolvePlaylist.mockResolvedValue({ items, platform: "zhihu" });
+    const wrapper = mount(CollectionPanel, { props: { url: "https://www.zhihu.com/collection/123" } });
+    await flushPromises();
+
+    const imgs = wrapper.findAll("img.pick-thumb-img");
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].attributes("src")).toBe("https://example.com/cover.jpg");
+    expect(wrapper.findAll(".lib-thumb-placeholder")).toHaveLength(1);
+
+    // 封面加载失败 → 该卡回退到平台占位
+    await imgs[0].trigger("error");
+    expect(wrapper.findAll("img.pick-thumb-img")).toHaveLength(0);
+    expect(wrapper.findAll(".lib-thumb-placeholder")).toHaveLength(2);
   });
 
   it("点击返回时发出 back 事件", async () => {
@@ -103,7 +136,7 @@ describe("CollectionPanel", () => {
     await wrapper.setProps({ url: "https://www.zhihu.com/collection/456" });
     await flushPromises();
     expect(resolvePlaylist).toHaveBeenCalledWith("https://www.zhihu.com/collection/456");
-    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
   });
 
   it("ignores a stale resolve when url changes mid-flight (race guard)", async () => {
@@ -121,11 +154,11 @@ describe("CollectionPanel", () => {
     await wrapper.setProps({ url: "https://www.zhihu.com/collection/456" });
     await flushPromises();
     // the second url returned 1 item -> UI shows 1, not waiting for first
-    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
     // now let the stale first request resolve with 3 items
     resolveFirst({ items: ITEMS, platform: "zhihu" });
     await flushPromises();
     // stale result must be ignored; UI still shows 1 item
-    expect(wrapper.findAll(".vs-playlist-item")).toHaveLength(1);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
   });
 });

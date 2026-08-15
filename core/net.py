@@ -7,6 +7,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 from core.models import VideoSummaryError
@@ -20,7 +21,10 @@ def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
     args = ["--user-agent", user_agent]
     if "bilibili.com" in url or "b23.tv" in url:
         args.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-    elif "douyin.com" in url:
+    # douyinvod.com is the CDN host on signed play_addr URLs; it does not
+    # contain the substring "douyin.com", so it needs naming here explicitly or
+    # the media download goes out with no Referer at all.
+    elif "douyin.com" in url or "douyinvod.com" in url:
         args.extend(["--add-header", "Referer:https://www.douyin.com/"])
     elif "x.com" in url or "twitter.com" in url:
         args.extend(["--add-header", "Referer:https://x.com/"])
@@ -124,6 +128,70 @@ def run_command(command: list[str], error_prefix: str) -> None:
         raise VideoSummaryError(f"{error_prefix}，退出码 {exc.returncode}。") from exc
 
 
+# yt-dlp's own progress lines are meant for a terminal (carriage returns, human
+# units). `--progress-template` makes it emit one machine-readable line per
+# update instead, which is what lets the UI show a real download percentage
+# rather than sitting silent for the whole transfer.
+DOWNLOAD_PROGRESS_PREFIX = "VSDLPROGRESS"
+DOWNLOAD_PROGRESS_TEMPLATE = (
+    f"{DOWNLOAD_PROGRESS_PREFIX} %(progress.downloaded_bytes)s "
+    "%(progress.total_bytes)s %(progress.total_bytes_estimate)s"
+)
+
+
+def parse_download_progress(line: str) -> tuple[float, float] | None:
+    """Parse one templated yt-dlp progress line into ``(downloaded, total)``.
+
+    Returns None for any other output, and for updates with no known total
+    (yt-dlp writes "NA" before the size is known) since a bar needs a total.
+    """
+    if not line.startswith(DOWNLOAD_PROGRESS_PREFIX):
+        return None
+    parts = line.split()
+    if len(parts) < 4:
+        return None
+
+    def number(raw: str) -> float:
+        try:
+            return float(raw)
+        except ValueError:
+            return 0.0
+
+    downloaded = number(parts[1])
+    # total_bytes is exact but absent on streamed formats; fall back to the
+    # estimate so the bar still moves.
+    total = number(parts[2]) or number(parts[3])
+    if total <= 0:
+        return None
+    return downloaded, total
+
+
+def run_command_with_progress(
+    command: list[str],
+    error_prefix: str,
+    progress_callback: Callable[[float, float], None],
+) -> None:
+    """Run *command*, feeding parsed download progress to *progress_callback*."""
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except OSError as exc:
+        raise VideoSummaryError(f"{error_prefix}: {exc}") from exc
+
+    with process:
+        for line in process.stdout or ():
+            parsed = parse_download_progress(line.strip())
+            if parsed:
+                progress_callback(*parsed)
+    if process.returncode != 0:
+        raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
+
+
 def download_audio(url: str, work_dir: Path) -> Path:
     url = normalize_url(url)
     output_template = str(work_dir / "audio.%(ext)s")
@@ -144,8 +212,17 @@ def download_audio(url: str, work_dir: Path) -> Path:
     return max(candidates, key=lambda path: path.stat().st_size)
 
 
-def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
-    """Download both video and audio for a URL in a single pass."""
+def download_video_and_audio(
+    url: str,
+    work_dir: Path,
+    progress_callback: Callable[[float, float], None] | None = None,
+) -> tuple[Path, Path]:
+    """Download both video and audio for a URL in a single pass.
+
+    Passing *progress_callback* switches to the streaming runner so the caller
+    can report transfer progress; without it the download stays silent and
+    behaves exactly as before.
+    """
     url = normalize_url(url)
     # Use different templates to avoid collisions
     video_template = str(work_dir / "video.%(ext)s")
@@ -156,7 +233,18 @@ def download_video_and_audio(url: str, work_dir: Path) -> tuple[Path, Path]:
         format_selector="bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
         write_danmaku=should_write_danmaku(url),
     )
-    run_command(command, "下载视频失败")
+    if progress_callback is None:
+        run_command(command, "下载视频失败")
+    else:
+        # The URL is the trailing argument; keep it there.
+        command = [
+            *command[:-1],
+            "--newline",
+            "--progress-template",
+            DOWNLOAD_PROGRESS_TEMPLATE,
+            command[-1],
+        ]
+        run_command_with_progress(command, "下载视频失败", progress_callback)
 
     video_path = work_dir / "video.mp4"
     if not video_path.exists():

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { notify, confirmDialog, copyToClipboard } from "../ui.js";
+import { notify, confirmDialog, copyToClipboard, notifyImageLoadFailed } from "../ui.js";
 
 function mountConfirmModalDom() {
   document.body.innerHTML = `
@@ -49,6 +49,69 @@ describe("notify", () => {
     const toast = document.querySelector("#toast-root .vs-toast");
     expect(toast.className).toContain("error");
     expect(toast.innerHTML).toContain("error");
+    vi.useRealTimers();
+  });
+});
+
+describe("notifyImageLoadFailed", () => {
+  beforeEach(() => mountConfirmModalDom());
+
+  it("shows a warning toast with the default message for a single failure", () => {
+    vi.useFakeTimers();
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(600);
+    const toast = document.querySelector("#toast-root .vs-toast");
+    expect(toast).not.toBeNull();
+    expect(toast.className).toContain("warning");
+    expect(toast.textContent).toContain("封面加载失败，已显示占位图");
+    vi.useRealTimers();
+  });
+
+  it("coalesces a burst of failures into a single counted toast", () => {
+    vi.useFakeTimers();
+    notifyImageLoadFailed();
+    notifyImageLoadFailed();
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(600);
+    const toasts = document.querySelectorAll("#toast-root .vs-toast");
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].textContent).toContain("3 张图片加载失败");
+    vi.useRealTimers();
+  });
+
+  it("shows a custom message for a single failure", () => {
+    vi.useFakeTimers();
+    notifyImageLoadFailed("部分图片加载失败，已隐藏");
+    vi.advanceTimersByTime(600);
+    const toast = document.querySelector("#toast-root .vs-toast");
+    expect(toast.textContent).toContain("部分图片加载失败，已隐藏");
+    vi.useRealTimers();
+  });
+
+  it("keeps merging failures arriving within the window (trailing-edge)", () => {
+    vi.useFakeTimers();
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(500);
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(500);
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(600);
+    const toasts = document.querySelectorAll("#toast-root .vs-toast");
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].textContent).toContain("3 张图片加载失败");
+    vi.useRealTimers();
+  });
+
+  it("resets the burst counter after the window closes", () => {
+    vi.useFakeTimers();
+    notifyImageLoadFailed();
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(600);
+    notifyImageLoadFailed();
+    vi.advanceTimersByTime(600);
+    const toasts = document.querySelectorAll("#toast-root .vs-toast");
+    expect(toasts).toHaveLength(2);
+    expect(toasts[1].textContent).toContain("封面加载失败，已显示占位图");
     vi.useRealTimers();
   });
 });

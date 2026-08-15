@@ -49,6 +49,11 @@ UV_GROUPS=()
 if [ "${VIDSIGHT_ASR:-}" = "funasr" ]; then
   UV_GROUPS=(--group funasr)
 fi
+# Playwright (Douyin user-homepage video lists) is another opt-in group. Keep
+# it in the runtime env so the feature doesn't silently break after a plain
+# `uv sync` prunes it. The chromium browser binary stays on-demand: run
+# `uv run python -m playwright install chromium` once to enable the feature.
+UV_GROUPS+=(--group playwright)
 
 UV_CACHE_DIR=.uv-cache "$UV_BIN" run "${UV_GROUPS[@]+"${UV_GROUPS[@]}"}" \
   uvicorn web.app:app --host 127.0.0.1 --port 8527 "$@"

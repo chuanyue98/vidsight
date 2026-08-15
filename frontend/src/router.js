@@ -31,6 +31,11 @@ const routes = [
     component: { render: () => null }
   },
   {
+    path: '/transcript',
+    name: 'transcript',
+    component: { render: () => null }
+  },
+  {
     path: '/workbench/:id',
     name: 'workbench',
     component: { render: () => null }

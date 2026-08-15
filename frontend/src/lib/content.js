@@ -101,6 +101,41 @@ export const firstImage = (item) =>
 
 export const displayTitle = (item) => item?.title || item?.description || "未命名记录";
 
+const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
+const TRAILING_PUNCT = /[。）、！!？?，,；;：:」』「『~～…\s\u4e00-\u9fff\uff00-\uffef]+$/;
+
+export function extractFirstUrl(text) {
+  const m = (text || "").trim().match(URL_PATTERN);
+  return m ? m[0].replace(TRAILING_PUNCT, "") : null;
+}
+
+// Collection-listing URL shapes the backend's /api/playlist/resolve can
+// handle (kept in sync with platforms/collections.py COLLECTION_EXTRACTORS):
+//   - Douyin user homepage:  douyin.com/user/{sec_user_id}
+//   - Zhihu collection:      zhihu.com/collection/{id}
+// Used to auto-route pasted links to the picker screen instead of forcing a
+// manual playlist-mode switch.
+export function isCollectionUrl(url) {
+  if (!url) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname;
+  if (host === "douyin.com" || host.endsWith(".douyin.com")) {
+    return /^\/user\//.test(path);
+  }
+  if (host === "zhihu.com" || host.endsWith(".zhihu.com")) {
+    // 与后端 match_collection 保持一致：link.zhihu.com 是跳转/分享域名，不识别为收藏夹
+    if (host.startsWith("link.")) return false;
+    return /^\/collection\//.test(path);
+  }
+  return false;
+}
+
 export const renderInlineMarkdown = (text) => {
   if (!text) return "";
   const paragraphs = String(text).split(/\n\s*\n/).filter((p) => p.trim() !== "");

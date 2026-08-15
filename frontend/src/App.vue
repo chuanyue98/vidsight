@@ -6,7 +6,7 @@ import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog } from "./lib/debug.js";
-import { notify, confirmDialog } from "./lib/ui.js";
+import { notify, confirmDialog, notifyImageLoadFailed, vLazyImg } from "./lib/ui.js";
 
 const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
 const LibraryPanel = defineAsyncComponent(() => import("./components/LibraryPanel.vue"));
@@ -14,6 +14,7 @@ const ProcessingPanel = defineAsyncComponent(() => import("./components/Processi
 const WorkbenchPanel = defineAsyncComponent(() => import("./components/WorkbenchPanel.vue"));
 const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vue"));
 const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
+const TranscriptPanel = defineAsyncComponent(() => import("./components/TranscriptPanel.vue"));
 const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
 
 const store = useAppStore();
@@ -26,6 +27,7 @@ watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
 const failedImages = reactive(new Set());
 function onImgError(id) {
   failedImages.add(id);
+  notifyImageLoadFailed();
 }
 
 const processingPanelRef = ref(null);
@@ -308,8 +310,7 @@ defineExpose({
             <div class="thumb">
               <img
                 v-if="firstImage(item) && !failedImages.has(item.id)"
-                :src="firstImage(item)"
-                loading="lazy"
+                v-lazy-img="firstImage(item)"
                 referrerpolicy="no-referrer"
                 style="width:100%; height:100%; object-fit:cover; opacity:0.8;"
                 @error="onImgError(item.id)"
@@ -353,6 +354,17 @@ defineExpose({
           <span class="vs-mono">AI {{ useLlm ? '开' : '关' }}</span>
         </label>
         <div style="flex: 1;" />
+        <button
+          id="btn-sidebar-transcript"
+          class="vs-btn ghost icon vs-side-tool"
+          :class="{ active: store.activeScreen === 'transcript' }"
+          type="button"
+          aria-label="提取文案"
+          data-tip="提取文案"
+          @click="showScreen('transcript')"
+        >
+          <span class="material-symbols-outlined mi-md">subtitles</span>
+        </button>
         <button
           id="btn-sidebar-lib"
           class="vs-btn ghost icon vs-side-tool"
@@ -429,6 +441,14 @@ defineExpose({
           @open="viewDetail"
           @changed="loadLibrary"
         />
+      </section>
+
+      <section
+        v-show="store.activeScreen === 'transcript'"
+        id="screen-transcript"
+        class="vs-screen"
+      >
+        <TranscriptPanel />
       </section>
 
       <section
@@ -565,6 +585,16 @@ defineExpose({
       >
         <span class="material-symbols-outlined">video_library</span>
         内容库
+      </button>
+      <button
+        type="button"
+        class="vs-mobile-nav-btn"
+        :class="{ active: store.activeScreen === 'transcript' }"
+        aria-label="提取文案"
+        @click="showScreen('transcript')"
+      >
+        <span class="material-symbols-outlined">subtitles</span>
+        文案
       </button>
       <button
         type="button"

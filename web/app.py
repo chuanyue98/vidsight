@@ -243,6 +243,17 @@ async def prepare_video_content_stream(
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+@app.post("/api/transcript/extract")
+async def transcript_extract(http_request: Request, config: AnalyzeRequest):
+    service = build_analysis_service()
+
+    async def event_generator():
+        async for event in service.extract_transcript(config, http_request):
+            yield sse_message(event)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
 def init_db():
     repo_init_db(DB_PATH)
 
@@ -660,6 +671,7 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", cate
         category,
         limit,
         offset,
+        ARCHIVE_DIR,
     )
 
 
@@ -675,7 +687,7 @@ async def clear_all_analyses() -> dict[str, Any]:
 
 def load_analysis_detail(id: str) -> dict[str, Any]:
     try:
-        return repo_load_analysis_detail(id, DB_PATH)
+        return repo_load_analysis_detail(id, DB_PATH, ARCHIVE_DIR)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 

@@ -67,57 +67,6 @@
 .vs-url-lg input::placeholder { color: var(--fg-subtle); }
 .vs-btn.lg { padding: 10px 18px; font-size: 13.5px; border-radius: 9px; gap: 7px; }
 
-/* playlist UI */
-.vs-playlist {
-  margin-top: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-3);
-  padding: 12px;
-  max-height: 300px;
-  overflow-y: auto;
-}
-.vs-playlist-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-.vs-playlist-items { display: flex; flex-direction: column; gap: 2px; }
-.vs-playlist-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: var(--r-2);
-  cursor: pointer;
-  user-select: none;
-}
-.vs-playlist-item:hover {
-  background: var(--bg-hover);
-}
-.vs-playlist-item.selected {
-  background: var(--accent-tint);
-}
-.vs-playlist-item input[type="checkbox"] {
-  accent-color: var(--accent);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.vs-playlist-title {
-  flex: 1;
-  font-size: 13px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.vs-playlist-duration {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
 /* source chip row */
 .vs-srcrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
 .vs-srcchip {
@@ -383,6 +332,29 @@
 .vs-recent-grid .lib-card .vs-tag-inline.sm {
     padding: 1px 6px;
     font-size: 10px;
+}
+
+/* picker card grid (collection / batch-selection lists) */
+.vs-pick-card {
+    position: relative;
+    cursor: pointer;
+}
+.vs-pick-card .pick-thumb-img {
+    /* 填充 16:9 缩略框，而不是 contain 留黑边 */
+    object-fit: cover;
+}
+.vs-pick-card.selected {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+    box-shadow: 0 0 0 2px var(--accent-glow), 0 6px 18px rgba(20, 20, 28, 0.08);
+}
+.vs-pick-card .thumb .vs-tag {
+    position: absolute;
+    bottom: 4px;
+    left: 4px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #f4f1ea;
+    border: 0;
 }
 
 .lib-header {

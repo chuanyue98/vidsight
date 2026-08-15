@@ -1,8 +1,8 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { formatDate, formatDuration, isDocument } from "../lib/content.js";
 import { debugLog } from "../lib/debug.js";
-import { notify, copyToClipboard, confirmDialog, openUrl } from "../lib/ui.js";
+import { notify, copyToClipboard, confirmDialog, openUrl, notifyImageLoadFailed } from "../lib/ui.js";
 import { syncAnalysis, getAnalysisConfig, deleteAnalyses } from "../lib/api.js";
 import { useAppStore } from "../stores/app.js";
 
@@ -31,6 +31,23 @@ const procTime = computed(() => {
 const docMode = computed(() => (video.value ? isDocument(video.value) : false));
 
 const ownerPic = computed(() => video.value?.owner_pic || "");
+const ownerPicError = ref(false);
+function onOwnerPicError() {
+  ownerPicError.value = true;
+  notifyImageLoadFailed();
+}
+
+const galleryImages = computed(() => {
+  if (docMode.value) return [];
+  if (archive.value?.images?.length) return archive.value.images;
+  if (video.value?.images?.length) return video.value.images;
+  return [];
+});
+const galleryErrors = reactive(new Set());
+function onGalleryError(idx) {
+  galleryErrors.add(idx);
+  notifyImageLoadFailed("部分图片加载失败，已隐藏");
+}
 
 function switchTab(tabId) {
   activeTab.value = tabId;
@@ -143,13 +160,6 @@ watch(playerKind, (kind) => {
   }
   embedSrc.value = url;
 }, { immediate: true });
-
-const galleryImages = computed(() => {
-  if (docMode.value) return [];
-  if (archive.value?.images?.length) return archive.value.images;
-  if (video.value?.images?.length) return video.value.images;
-  return [];
-});
 
 // --- Sync status badge ---
 function computeBadge(status, error, platforms) {
@@ -683,13 +693,18 @@ defineExpose({
               style="width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; overflow: hidden; background: var(--ink-3);"
             >
               <img
-                v-if="ownerPic"
+                v-if="ownerPic && !ownerPicError"
                 :src="ownerPic"
                 alt=""
                 loading="lazy"
                 style="width:100%; height:100%; object-fit:cover;"
                 referrerpolicy="no-referrer"
+                @error="onOwnerPicError"
               >
+              <span
+                v-else
+                style="width:100%; height:100%; display:flex; align-items:center; justify-content:center; font-size:13px; color:var(--fg-muted);"
+              >{{ (video?.owner || '?').slice(0, 1) }}</span>
             </div>
             <div style="flex: 1; min-width: 0;">
               <div
@@ -792,10 +807,12 @@ defineExpose({
           >
             <img
               v-for="(src, i) in galleryImages"
+              v-show="!galleryErrors.has(i)"
               :key="i"
               :src="src"
               class="vs-archive-img"
               loading="lazy"
+              @error="onGalleryError(i)"
             >
           </div>
           <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
