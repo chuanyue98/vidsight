@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import re
 import threading
@@ -25,6 +26,9 @@ MOBILE_UA = (
 )
 DETAIL_API = "https://www.douyin.com/aweme/v1/web/aweme/detail/"
 SHARE_PAGE = "https://www.iesdouyin.com/share/video/{aweme_id}/"
+# Any iesdouyin page Set-Cookie's a fresh anonymous `ttwid` device token; the
+# root is used because it needs no valid aweme id (see bootstrap_ttwid).
+TTWID_BOOTSTRAP_URL = "https://www.iesdouyin.com/"
 
 
 def match(url: str) -> bool:
@@ -68,10 +72,7 @@ def extract(url: str) -> ContentItem:
 
 def build_video(detail: dict, base_info: dict, page_url: str) -> ContentItem:
     video = detail.get("video") or {}
-    url_list = ((video.get("play_addr") or {}).get("url_list")) or []
-    if not url_list:
-        raise VideoSummaryError("未能获取抖音视频播放地址。")
-    play_url = url_list[0].replace("http://", "https://", 1)
+    play_url = pick_play_url(((video.get("play_addr") or {}).get("url_list")) or [])
 
     duration_ms = video.get("duration") or 0
     info = ContentInfo(
@@ -141,6 +142,44 @@ def build_image_album(detail: dict, base_info: dict, page_url: str, images: list
     )
 
 
+# Douyin ships several CDN mirrors per play_addr and their order varies between
+# responses. They are not equally permissive: v26-web.douyinvod.com (observed
+# 2026-08-15) needs a douyin.com Referer and 403s without one, while its
+# siblings serve the same file to anyone. The downloader does send that Referer
+# (see net.ytdlp_request_args), but the browser player can't — it sends this
+# app's own origin — so prefer a mirror that answers with no Referer at all.
+_PLAY_PROBE_TIMEOUT = 8
+
+
+def pick_play_url(url_list: list[str]) -> str:
+    """Return the first play URL that answers unconditionally, from the mirrors."""
+    candidates = [url.replace("http://", "https://", 1) for url in url_list if url]
+    if not candidates:
+        raise VideoSummaryError("未能获取抖音视频播放地址。")
+    for url in candidates:
+        if play_url_reachable(url):
+            return url
+    # Every mirror refused (offline, or Douyin rejecting the whole set). Return
+    # the first so the downloader surfaces the real transport error instead of
+    # a probe-flavoured one.
+    return candidates[0]
+
+
+def play_url_reachable(url: str) -> bool:
+    # Ask for two bytes: enough to see the CDN's verdict without pulling video.
+    # Deliberately Referer-less — that is the strict condition a mirror must
+    # pass to also be playable from the browser.
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": MOBILE_UA, "Range": "bytes=0-1"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_PLAY_PROBE_TIMEOUT) as response:
+            return response.status < 400
+    except (urllib.error.URLError, OSError):
+        return False
+
+
 def resolve_aweme(url: str) -> tuple[str, str]:
     """Return ``(aweme_id, canonical_page_url)`` for any Douyin link form."""
     target = url
@@ -181,10 +220,7 @@ def fresh_play_url(aweme_id: str, now: float | None = None) -> str:
             return cached[1]
     detail = fetch_detail(aweme_id)
     video = detail.get("video") or {}
-    url_list = (video.get("play_addr") or {}).get("url_list") or []
-    if not url_list:
-        raise VideoSummaryError("未能获取抖音视频播放地址。")
-    play_url = url_list[0].replace("http://", "https://", 1)
+    play_url = pick_play_url((video.get("play_addr") or {}).get("url_list") or [])
     with _PLAY_URL_LOCK:
         # Evict oldest entries when at capacity (amortized O(1) since we pop one per insert)
         if len(_PLAY_URL_CACHE) >= _PLAY_URL_MAX:
@@ -229,15 +265,21 @@ def fetch_detail_from_api(aweme_id: str) -> dict:
         {"aweme_id": aweme_id, "device_platform": "webapp", "aid": "6383"},
         DETAIL_API,
     )
-    headers = {"User-Agent": MOBILE_UA}
+    url = f"{DETAIL_API}?{urllib.parse.urlencode(query)}"
+
+    # The API answers cookie-less clients with an empty body. A logged-in
+    # cookie is *not* required — an anonymous `ttwid` is enough — so fall back
+    # to bootstrapping one when the user hasn't configured any cookies. A
+    # stale ttwid also yields an empty body, hence the one forced refresh.
     cookies = cookie_header("douyin")
-    if cookies:
-        headers["Cookie"] = cookies
-    raw = fetch_text(
-        f"{DETAIL_API}?{urllib.parse.urlencode(query)}",
-        referer="https://www.douyin.com/",
-        headers=headers,
-    )
+    raw = _request_detail(url, cookies or bootstrap_ttwid())
+    if not raw.strip() and not cookies:
+        raw = _request_detail(url, bootstrap_ttwid(force=True))
+    if not raw.strip():
+        raise VideoSummaryError(
+            "抖音详情接口返回空响应（设备令牌被拒绝，可在设置中填入抖音 Cookie 重试）。"
+        )
+
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -251,14 +293,65 @@ def fetch_detail_from_api(aweme_id: str) -> dict:
     return detail
 
 
+def _request_detail(url: str, cookies: str) -> str:
+    headers = {"User-Agent": MOBILE_UA}
+    if cookies:
+        headers["Cookie"] = cookies
+    return fetch_text(url, referer="https://www.douyin.com/", headers=headers)
+
+
+# An anonymous ttwid stays valid for a long time, so one bootstrap serves many
+# extractions; it is only re-fetched on TTL expiry or an explicit refresh.
+_TTWID_TTL = 3600
+_TTWID_CACHE: tuple[float, str] | None = None
+_TTWID_LOCK = threading.Lock()
+
+
+def bootstrap_ttwid(force: bool = False, now: float | None = None) -> str:
+    """Return a ``ttwid=...`` cookie header obtained anonymously, or "".
+
+    Douyin hands every visitor a `ttwid` device token via Set-Cookie, and the
+    web detail API accepts it in place of a login session. Failure returns ""
+    so the caller still attempts the request (and reports the real API error)
+    rather than masking it with a bootstrap error.
+    """
+    global _TTWID_CACHE
+    now = time.time() if now is None else now
+    with _TTWID_LOCK:
+        cached = _TTWID_CACHE
+        if not force and cached and now - cached[0] < _TTWID_TTL:
+            return cached[1]
+
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    request = urllib.request.Request(TTWID_BOOTSTRAP_URL, headers={"User-Agent": MOBILE_UA})
+    try:
+        with opener.open(request, timeout=15) as response:
+            response.read(1024)
+    except (urllib.error.URLError, OSError):
+        return ""
+
+    header = "; ".join(f"{c.name}={c.value}" for c in jar if c.name == "ttwid")
+    if not header:
+        return ""
+    with _TTWID_LOCK:
+        _TTWID_CACHE = (now, header)
+    return header
+
+
 def fetch_detail_from_share_page(aweme_id: str) -> dict:
     """Parse the aweme item out of the anonymous share page.
 
-    The share page embeds the item in ``window._ROUTER_DATA`` and needs no
-    signature or cookies, so it is the fallback for when the web detail API
-    starts demanding a_bogus (it answers unsigned requests with an empty body).
-    The item schema matches ``aweme_detail`` for every field we read: desc,
-    author.nickname, video.play_addr/duration/cover, images.
+    The item, when present, sits in ``window._ROUTER_DATA`` and needs no
+    signature or cookies. Its schema matches ``aweme_detail`` for every field
+    we read: desc, author.nickname, video.play_addr/duration/cover, images.
+
+    As of 2026-08-15 Douyin serves anonymous clients a routing shell whose
+    ``_ROUTER_DATA`` holds only page context (itemId, AB flags) and no
+    ``videoInfoRes``, so this path no longer resolves on its own — the ttwid
+    bootstrap in ``fetch_detail_from_api`` is what carries extraction. It is
+    kept as a fallback because it costs one request and still answers whenever
+    Douyin serves the SSR payload.
     """
     html = fetch_text(SHARE_PAGE.format(aweme_id=aweme_id), headers={"User-Agent": MOBILE_UA})
     # First check the prefix is present so we can distinguish

@@ -704,3 +704,195 @@ def test_fetch_user_posts_caches_result(monkeypatch):
 def test_resolve_aweme_user_page_gives_playlist_hint():
     with pytest.raises(VideoSummaryError, match="播放列表/收藏夹"):
         douyin.resolve_aweme("https://www.douyin.com/user/MS4wLjABAAAAtest")
+
+
+# --- ttwid bootstrap (anonymous device token for the detail API) ---
+
+
+class _FakeCookie:
+    def __init__(self, name, value):
+        self.name = name
+        self.value = value
+
+
+def _install_fake_bootstrap(monkeypatch, cookies, calls=None):
+    """Make build_opener yield a cookie jar preloaded with ``cookies``."""
+    class FakeResponse:
+        def read(self, *args):
+            return b""
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    class FakeOpener:
+        def open(self, req, timeout=15):
+            if calls is not None:
+                calls.append(req.full_url)
+            return FakeResponse()
+
+    monkeypatch.setattr(douyin.http.cookiejar, "CookieJar", lambda: list(cookies))
+    monkeypatch.setattr(douyin.urllib.request, "HTTPCookieProcessor", lambda jar: jar)
+    monkeypatch.setattr(douyin.urllib.request, "build_opener", lambda *a: FakeOpener())
+
+
+@pytest.fixture(autouse=True)
+def _clear_ttwid_cache():
+    douyin._TTWID_CACHE = None
+    yield
+    douyin._TTWID_CACHE = None
+
+
+def test_bootstrap_ttwid_returns_header_and_caches(monkeypatch):
+    calls: list[str] = []
+    _install_fake_bootstrap(monkeypatch, [_FakeCookie("ttwid", "TOKEN"), _FakeCookie("other", "x")], calls)
+    assert douyin.bootstrap_ttwid() == "ttwid=TOKEN"
+    # Second call inside the TTL must not hit the network again.
+    assert douyin.bootstrap_ttwid() == "ttwid=TOKEN"
+    assert len(calls) == 1
+    # force=True refreshes regardless of the cache.
+    assert douyin.bootstrap_ttwid(force=True) == "ttwid=TOKEN"
+    assert len(calls) == 2
+
+
+def test_bootstrap_ttwid_expires_after_ttl(monkeypatch):
+    calls: list[str] = []
+    _install_fake_bootstrap(monkeypatch, [_FakeCookie("ttwid", "TOKEN")], calls)
+    douyin.bootstrap_ttwid(now=1000.0)
+    douyin.bootstrap_ttwid(now=1000.0 + douyin._TTWID_TTL + 1)
+    assert len(calls) == 2
+
+
+def test_bootstrap_ttwid_returns_empty_when_no_token(monkeypatch):
+    _install_fake_bootstrap(monkeypatch, [_FakeCookie("__ac_nonce", "x")])
+    assert douyin.bootstrap_ttwid() == ""
+
+
+def test_bootstrap_ttwid_returns_empty_on_network_error(monkeypatch):
+    class FailingOpener:
+        def open(self, req, timeout=15):
+            raise douyin.urllib.error.URLError("boom")
+
+    monkeypatch.setattr(douyin.urllib.request, "build_opener", lambda *a: FailingOpener())
+    assert douyin.bootstrap_ttwid() == ""
+
+
+def test_fetch_detail_from_api_sends_bootstrapped_ttwid(monkeypatch):
+    sent: list[str] = []
+
+    def fake_fetch(url, referer=None, headers=None):
+        sent.append((headers or {}).get("Cookie", ""))
+        return json.dumps({"aweme_detail": {"desc": "标题"}})
+
+    monkeypatch.setattr(douyin, "fetch_text", fake_fetch)
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    monkeypatch.setattr(douyin, "cookie_header", lambda platform: "")
+    monkeypatch.setattr(douyin, "bootstrap_ttwid", lambda force=False: "ttwid=TOKEN")
+
+    assert douyin.fetch_detail_from_api("1")["desc"] == "标题"
+    assert sent == ["ttwid=TOKEN"]
+
+
+def test_fetch_detail_from_api_prefers_configured_cookies(monkeypatch):
+    sent: list[str] = []
+
+    def fake_fetch(url, referer=None, headers=None):
+        sent.append((headers or {}).get("Cookie", ""))
+        return json.dumps({"aweme_detail": {"desc": "标题"}})
+
+    monkeypatch.setattr(douyin, "fetch_text", fake_fetch)
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    monkeypatch.setattr(douyin, "cookie_header", lambda platform: "sessionid=abc")
+    monkeypatch.setattr(douyin, "bootstrap_ttwid", lambda force=False: pytest.fail("should not bootstrap"))
+
+    assert douyin.fetch_detail_from_api("1")["desc"] == "标题"
+    assert sent == ["sessionid=abc"]
+
+
+def test_fetch_detail_from_api_retries_once_with_fresh_ttwid(monkeypatch):
+    sent: list[str] = []
+    tokens = iter(["ttwid=STALE", "ttwid=FRESH"])
+
+    def fake_fetch(url, referer=None, headers=None):
+        cookie = (headers or {}).get("Cookie", "")
+        sent.append(cookie)
+        # A stale device token is rejected with an empty body.
+        if cookie == "ttwid=STALE":
+            return ""
+        return json.dumps({"aweme_detail": {"desc": "标题"}})
+
+    monkeypatch.setattr(douyin, "fetch_text", fake_fetch)
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    monkeypatch.setattr(douyin, "cookie_header", lambda platform: "")
+    monkeypatch.setattr(douyin, "bootstrap_ttwid", lambda force=False: next(tokens))
+
+    assert douyin.fetch_detail_from_api("1")["desc"] == "标题"
+    assert sent == ["ttwid=STALE", "ttwid=FRESH"]
+
+
+def test_fetch_detail_from_api_empty_body_raises_clear_error(monkeypatch):
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "")
+    monkeypatch.setattr(douyin.signing, "sign", lambda p, q, r="": q)
+    monkeypatch.setattr(douyin, "cookie_header", lambda platform: "")
+    monkeypatch.setattr(douyin, "bootstrap_ttwid", lambda force=False: "ttwid=TOKEN")
+    with pytest.raises(VideoSummaryError, match="返回空响应"):
+        douyin.fetch_detail_from_api("1")
+
+
+# --- play_addr mirror selection (Douyin ships several, not all permissive) ---
+
+
+def test_pick_play_url_skips_unreachable_mirrors(monkeypatch):
+    monkeypatch.setattr(
+        douyin, "play_url_reachable", lambda url: "good" in url
+    )
+    picked = douyin.pick_play_url(
+        ["https://bad1.douyinvod.com/a", "https://good.douyinvod.com/b", "https://bad2/c"]
+    )
+    assert picked == "https://good.douyinvod.com/b"
+
+
+def test_pick_play_url_upgrades_http_to_https(monkeypatch):
+    monkeypatch.setattr(douyin, "play_url_reachable", lambda url: True)
+    assert douyin.pick_play_url(["http://v11.douyinvod.com/a"]) == "https://v11.douyinvod.com/a"
+
+
+def test_pick_play_url_falls_back_to_first_when_all_refuse(monkeypatch):
+    # Everything refused (offline / whole set rejected): hand back the first so
+    # the downloader reports the real transport error.
+    monkeypatch.setattr(douyin, "play_url_reachable", lambda url: False)
+    assert douyin.pick_play_url(["https://a/1", "https://b/2"]) == "https://a/1"
+
+
+def test_pick_play_url_empty_list_raises():
+    with pytest.raises(VideoSummaryError, match="未能获取抖音视频播放地址"):
+        douyin.pick_play_url([])
+
+
+def test_play_url_reachable_sends_no_referer(monkeypatch):
+    seen = {}
+
+    class FakeResponse:
+        status = 206
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    def fake_urlopen(request, timeout=None):
+        seen["headers"] = dict(request.headers)
+        return FakeResponse()
+
+    monkeypatch.setattr(douyin.urllib.request, "urlopen", fake_urlopen)
+    assert douyin.play_url_reachable("https://v11.douyinvod.com/a") is True
+    # A mirror must pass the strict, Referer-less condition to be picked.
+    assert not any(k.lower() == "referer" for k in seen["headers"])
+    assert seen["headers"].get("Range") == "bytes=0-1"
+
+
+def test_play_url_reachable_false_on_http_error(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise douyin.urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(douyin.urllib.request, "urlopen", fake_urlopen)
+    assert douyin.play_url_reachable("https://v26-web.douyinvod.com/a") is False

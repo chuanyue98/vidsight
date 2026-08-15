@@ -275,3 +275,11 @@ class TestDownloadVideoAndAudio:
         ):
             with pytest.raises(VideoSummaryError, match="未能找到下载的视频文件"):
                 download_video_and_audio("https://example.com/video", work_dir)
+
+
+def test_ytdlp_request_args_sends_referer_for_douyin_cdn():
+    # Signed play URLs live on douyinvod.com, which does NOT contain the
+    # substring "douyin.com"; that mirror 403s without a douyin.com Referer.
+    args = ytdlp_request_args("https://v26-web.douyinvod.com/abc/video/tos/cn/x")
+    assert "--add-header" in args
+    assert "Referer:https://www.douyin.com/" in args

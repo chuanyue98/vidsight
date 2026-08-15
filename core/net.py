@@ -20,7 +20,10 @@ def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
     args = ["--user-agent", user_agent]
     if "bilibili.com" in url or "b23.tv" in url:
         args.extend(["--add-header", "Referer:https://www.bilibili.com/"])
-    elif "douyin.com" in url:
+    # douyinvod.com is the CDN host on signed play_addr URLs; it does not
+    # contain the substring "douyin.com", so it needs naming here explicitly or
+    # the media download goes out with no Referer at all.
+    elif "douyin.com" in url or "douyinvod.com" in url:
         args.extend(["--add-header", "Referer:https://www.douyin.com/"])
     elif "x.com" in url or "twitter.com" in url:
         args.extend(["--add-header", "Referer:https://x.com/"])
