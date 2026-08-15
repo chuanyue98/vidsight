@@ -16,20 +16,23 @@ export async function readTranscriptStream(response, onEvent) {
     buffer = parts.pop() ?? "";
     for (const part of parts) {
       const line = part.trim();
-      if (line.startsWith("data: ")) {
-        try {
-          onEvent(JSON.parse(line.slice(6)));
-        } catch {
-          // ignore
-        }
+      if (!line.startsWith("data: ")) continue;
+      let ev;
+      try {
+        ev = JSON.parse(line.slice(6));
+      } catch {
+        continue;
       }
+      onEvent(ev);
     }
   }
   if (buffer.startsWith("data: ")) {
+    let ev;
     try {
-      onEvent(JSON.parse(buffer.trim().slice(6)));
+      ev = JSON.parse(buffer.trim().slice(6));
     } catch {
-      /* ignore */
+      ev = null;
     }
+    if (ev) onEvent(ev);
   }
 }
