@@ -42,10 +42,14 @@ jobs:
       run: uv run pytest --cov --cov-report=term --cov-report=html
 
     - name: Upload Python coverage report
+      # Coverage is a nice-to-have; an artifact-storage quota hit (free tier
+      # is small and recalculated on a delay) must not fail the test job.
+      continue-on-error: true
       uses: actions/upload-artifact@v4
       with:
         name: python-coverage
         path: htmlcov/
+        retention-days: 7
 
   frontend-tests:
     runs-on: ubuntu-latest
