@@ -261,12 +261,20 @@ class JobManager:
             return self.get_job(job_id)
         if job["status"] not in ("queued", "running"):
             return job
-        job["status"] = "cancelled"
-        job["message"] = "任务已取消"
+        if job.get("record_id"):
+            # The analysis record is already saved: the parse effectively
+            # succeeded, only post-save work (archive/sync) was cut short.
+            # Reporting "cancelled" would invite re-parsing (and re-spending
+            # LLM tokens on) a record that exists.
+            job["status"] = "done"
+            job["message"] = "记录已保存；取消请求只中止了收尾任务"
+        else:
+            job["status"] = "cancelled"
+            job["message"] = "任务已取消"
         job["error"] = None
         job["completed_at"] = time.time()
         task = self._active_tasks.get(job_id)
-        if task is not None:
+        if task is not None and not task.done():
             task.cancel()
         await self._persist_now(job_id)
         return job
@@ -295,6 +303,11 @@ class JobManager:
             self._jobs[job_id]["asr_progress"] = event["asr_progress"]
         if "video" in event:
             self._jobs[job_id]["video"] = event["video"]
+        if "saved" in event:
+            # The analysis record is durably in the library now. A cancel
+            # arriving after this point must not mark the job cancelled —
+            # the work the user cares about already succeeded.
+            self._jobs[job_id]["record_id"] = event["saved"]
         terminal = False
         if event.get("done") and "payload" in event:
             payload = event["payload"]

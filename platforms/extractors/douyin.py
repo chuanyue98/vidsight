@@ -473,6 +473,11 @@ _MAX_USER_POSTS = 500
 _USER_POSTS_TTL = 1800  # seconds; repeat resolves of the same homepage hit the cache
 _USER_POSTS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _USER_POSTS_LOCK = threading.Lock()
+# Serialise headless browser sessions: each one is a full Chromium (hundreds
+# of MB), so concurrent homepage resolves must queue instead of multiplying
+# memory use. A plain Semaphore(1) rather than a Lock so a future raise of
+# the ceiling is a one-character change.
+_USER_POSTS_BROWSER_SEMAPHORE = threading.Semaphore(1)
 
 # Paginates the post API from inside the loaded page. The browser session
 # (cookies set by the homepage visit + Douyin's own JS) is what makes the
@@ -578,29 +583,37 @@ def fetch_user_posts(
     user_url = f"https://www.douyin.com/user/{sec_user_id}"
     cookies = _browser_cookies(raw_cookies)
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
-            try:
-                context = browser.new_context(
-                    user_agent=USER_AGENT,
-                    viewport={"width": 1280, "height": 900},
-                    locale="zh-CN",
+        with _USER_POSTS_BROWSER_SEMAPHORE:
+            # Double-checked cache: an earlier resolve of this homepage may
+            # have finished while we waited for the semaphore.
+            with _USER_POSTS_LOCK:
+                cached = _USER_POSTS_CACHE.get(sec_user_id)
+            if cached and time.time() - cached[0] < _USER_POSTS_TTL:
+                return cached[1]
+
+            with sync_playwright() as p:
+                browser = p.chromium.launch(
+                    headless=True,
+                    args=["--disable-blink-features=AutomationControlled"],
                 )
-                if cookies:
-                    context.add_cookies(cookies)
-                page = context.new_page()
-                # Prime the douyin session (ttwid & friends) on the homepage so
-                # the post API accepts our in-page requests.
-                page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=60_000)
-                page.wait_for_timeout(2_500)
-                page.goto(user_url, wait_until="domcontentloaded", timeout=60_000)
-                page.wait_for_timeout(4_000)
-                awemes = page.evaluate(_PAGINATE_POSTS_JS, {"sec": sec_user_id, "max": max_count})
-            finally:
-                browser.close()
+                try:
+                    context = browser.new_context(
+                        user_agent=USER_AGENT,
+                        viewport={"width": 1280, "height": 900},
+                        locale="zh-CN",
+                    )
+                    if cookies:
+                        context.add_cookies(cookies)
+                    page = context.new_page()
+                    # Prime the douyin session (ttwid & friends) on the homepage so
+                    # the post API accepts our in-page requests.
+                    page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=60_000)
+                    page.wait_for_timeout(2_500)
+                    page.goto(user_url, wait_until="domcontentloaded", timeout=60_000)
+                    page.wait_for_timeout(4_000)
+                    awemes = page.evaluate(_PAGINATE_POSTS_JS, {"sec": sec_user_id, "max": max_count})
+                finally:
+                    browser.close()
     except Exception as exc:
         hint = ""
         message = str(exc)

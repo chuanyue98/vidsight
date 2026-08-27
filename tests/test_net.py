@@ -155,7 +155,9 @@ class TestRunCommand:
     def test_success(self):
         with patch("subprocess.run") as mock_run:
             run_command(["echo", "hello"], "失败")
-        mock_run.assert_called_once_with(["echo", "hello"], check=True)
+        mock_run.assert_called_once_with(
+            ["echo", "hello"], check=True, timeout=1800.0
+        )
 
     def test_failure_raises(self):
         import subprocess
@@ -327,6 +329,8 @@ def test_run_command_with_progress_reports_and_succeeds():
             return self
         def __exit__(self, *args):
             return False
+        def wait(self, timeout=None):
+            return self.returncode
 
     with patch("core.net.subprocess.Popen", return_value=FakeProcess()):
         run_command_with_progress(["yt-dlp"], "下载视频失败", lambda a, b: seen.append((a, b)))
@@ -342,10 +346,88 @@ def test_run_command_with_progress_raises_on_nonzero_exit():
             return self
         def __exit__(self, *args):
             return False
+        def wait(self, timeout=None):
+            return self.returncode
 
     with patch("core.net.subprocess.Popen", return_value=FakeProcess()):
         with pytest.raises(VideoSummaryError, match="退出码 1"):
             run_command_with_progress(["yt-dlp"], "下载视频失败", lambda a, b: None)
+
+
+def test_run_command_times_out_hung_subprocess():
+    """A hung child (network stall, dead CDN) must be killed after the
+    timeout instead of occupying its executor thread forever."""
+    with pytest.raises(VideoSummaryError, match="超时"):
+        run_command(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            "下载失败",
+            timeout=0.5,
+        )
+
+
+def test_run_command_succeeds_within_timeout():
+    run_command(
+        [sys.executable, "-c", "print('ok')"],
+        "下载失败",
+        timeout=30,
+    )
+
+
+def test_run_command_with_progress_kills_stalled_process():
+    """A child that stops emitting output (hung transfer) must be killed
+    after stall_timeout instead of blocking forever — while a child that
+    keeps producing progress lines is never killed for taking long."""
+    stall_cmd = [
+        sys.executable,
+        "-c",
+        "print(f'VSDLPROGRESS 10 100 NA', flush=True); import time; time.sleep(30)",
+    ]
+    with pytest.raises(VideoSummaryError, match="无输出"):
+        run_command_with_progress(
+            stall_cmd, "下载视频失败", lambda a, b: None, stall_timeout=0.5
+        )
+
+
+def test_run_command_with_progress_survives_slow_but_active_process():
+    """Stall detection is based on output, not total runtime: a process
+    that keeps emitting progress lines runs to completion even if slow."""
+    slow_cmd = [
+        sys.executable,
+        "-c",
+        "import time\n"
+        "for i in range(3):\n"
+        "    print(f'VSDLPROGRESS {i} 3 NA', flush=True)\n"
+        "    time.sleep(0.2)\n",
+    ]
+    seen = []
+    run_command_with_progress(
+        slow_cmd, "下载视频失败", lambda a, b: seen.append((a, b)), stall_timeout=1.0
+    )
+    assert seen == [(0.0, 3.0), (1.0, 3.0), (2.0, 3.0)]
+
+
+def test_run_command_with_progress_kills_process_when_callback_raises():
+    """A raising progress_callback must not leave the child running: the
+    `with process:` exit would otherwise block waiting for the child's full
+    30s sleep. Assert the error surfaces fast (child was killed)."""
+    import time as _time
+
+    cmd = [
+        sys.executable,
+        "-c",
+        "import time\n"
+        "print('VSDLPROGRESS 1 100 NA', flush=True)\n"
+        "time.sleep(30)\n",
+    ]
+
+    def bad_callback(a, b):
+        raise RuntimeError("ui gone")
+
+    started = _time.monotonic()
+    with pytest.raises(RuntimeError):
+        run_command_with_progress(cmd, "下载视频失败", bad_callback, stall_timeout=20)
+    elapsed = _time.monotonic() - started
+    assert elapsed < 10, f"child was not killed on callback failure ({elapsed:.1f}s)"
 
 
 def test_download_video_and_audio_stays_silent_without_callback(tmp_path):

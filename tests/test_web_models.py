@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -33,18 +32,17 @@ def _row(model_id="whisper-base", status="not_installed"):
 @pytest.mark.anyio
 async def test_get_models_lists_store(client):
     rows = [_row()]
-    with (
-        patch("core.models_store.list_installed", return_value=rows) as mock_list,
-        patch("core.models_store.disk_usage", return_value=42),
-        patch("core.models_store.models_dir", return_value=Path("/tmp/models")),
-    ):
+    overview = {
+        "models": rows,
+        "total_bytes": 42,
+        "models_dir": "/tmp/models",
+    }
+    with patch("core.models_store.store_overview", return_value=overview) as mock_overview:
         resp = await client.get("/api/models")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["models"] == rows
-    assert body["total_bytes"] == 42
-    assert body["models_dir"] == "/tmp/models"
-    mock_list.assert_called_once()
+    assert body == overview
+    mock_overview.assert_called_once()
 
 
 @pytest.mark.anyio

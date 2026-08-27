@@ -54,7 +54,12 @@ from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
 from web.agent import UploadTooLargeError, job_manager, max_upload_bytes, stream_upload_to_tempfile
 from web.agent import router as agent_router
-from web.analysis import AnalysisDependencies, AnalysisService, sse_message
+from web.analysis import (
+    AnalysisDependencies,
+    AnalysisService,
+    sse_message,
+    sweep_stale_asr_temp_dirs,
+)
 from web.library import (
     AnalysisNotFound,
 )
@@ -145,6 +150,9 @@ _HTTPX_CLIENT: httpx.AsyncClient | None = None
 async def lifespan(_: FastAPI):
     await run_in_threadpool(init_db)
     await run_in_threadpool(prepare_archive_dir)
+    # Remove ASR temp dirs leaked by past crashes/kills (disconnect-path
+    # leaks are handled by schedule_asr_temp_cleanup at runtime).
+    await run_in_threadpool(sweep_stale_asr_temp_dirs)
     job_manager.configure_persistence(DB_PATH)
     await run_in_threadpool(job_manager.recover_after_restart)
     global _HTTPX_CLIENT
@@ -528,13 +536,8 @@ async def list_models(request: ModelListRequest):
 
 @app.get("/api/models")
 async def get_store_models():
-    models = await run_in_threadpool(models_store.list_installed)
-    total = await run_in_threadpool(models_store.disk_usage)
-    return {
-        "models": models,
-        "total_bytes": total,
-        "models_dir": str(models_store.models_dir()),
-    }
+    overview = await run_in_threadpool(models_store.store_overview)
+    return overview
 
 
 @app.post("/api/models/install")
@@ -700,7 +703,7 @@ async def get_analysis_detail(id: str) -> dict[str, Any]:
 @app.delete("/api/analyses/{id}")
 async def delete_analysis(id: str) -> dict[str, str]:
     try:
-        await run_in_threadpool(repo_delete_analysis, id, DB_PATH)
+        await run_in_threadpool(repo_delete_analysis, id, DB_PATH, ARCHIVE_DIR)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
     return {"status": "ok"}
@@ -773,6 +776,19 @@ async def export_batch(request: Request):
         raise HTTPException(status_code=400, detail=f"不支持的格式: {fmt}")
 
     buffer = io.BytesIO()
+    used_names: set[str] = set()
+
+    def _unique_zip_name(base: str, ext: str) -> str:
+        """Multi-part content shares one title across records; identical zip
+        entry names silently overwrite, so suffix duplicates (title_2.md)."""
+        name = f"{base}.{ext}"
+        n = 2
+        while name in used_names:
+            name = f"{base}_{n}.{ext}"
+            n += 1
+        used_names.add(name)
+        return name
+
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for record_id in ids:
             try:
@@ -798,15 +814,18 @@ async def export_batch(request: Request):
             video = data.get("video") or {}
             title = video.get("title") or f"record_{record_id}"
             safe_title = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]", "_", title)[:30]
-            filename = f"{safe_title}.{ext}"
+            filename = _unique_zip_name(safe_title, ext)
             zf.writestr(filename, content)
 
             archive = data.get("archive") or {}
             files = archive.get("files") or []
+            # Pair archive entries with this record's deduped base name so
+            # same-title records don't mix their archives into one dir.
+            base_name = filename[: -len(f".{ext}")]
             for f in files:
                 if f.get("type") == "video":
                     zf.writestr(
-                        f"{safe_title}_archive/{f['path'].split('/')[-1]}",
+                        f"{base_name}_archive/{f['path'].split('/')[-1]}",
                         "(archived)",
                     )
 
@@ -821,18 +840,34 @@ async def export_batch(request: Request):
 async def _annotate_in_library(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flag each item that already has a saved record, so the picker UI can
     default it to unchecked instead of re-summarizing (and re-spending LLM
-    tokens on) content that's already in the library."""
-    from web.library import existing_analysis_ids
+    tokens on) content that's already in the library.
 
-    candidate_ids = {
-        f"{item['platform']}:{item['external_id']}"
-        for item in items
-        if item.get("external_id") and item.get("platform")
-    }
-    existing = await run_in_threadpool(existing_analysis_ids, list(candidate_ids), DB_PATH) if candidate_ids else set()
+    Records saved before the platform-namespaced entry_id change keep their
+    bare external_id primary key, so probe both id forms; a bare-id hit only
+    counts when the stored platform matches (bare ids across platforms are
+    exactly the collision namespacing was introduced to fix)."""
+    from web.library import existing_analysis_records
+
+    lookup: set[str] = set()
     for item in items:
-        entry_id = f"{item['platform']}:{item['external_id']}" if item.get("external_id") and item.get("platform") else None
-        item["in_library"] = entry_id in existing if entry_id else False
+        if item.get("external_id") and item.get("platform"):
+            lookup.add(f"{item['platform']}:{item['external_id']}")
+            lookup.add(item["external_id"])
+    existing = (
+        await run_in_threadpool(existing_analysis_records, list(lookup), DB_PATH)
+        if lookup
+        else {}
+    )
+    for item in items:
+        if not (item.get("external_id") and item.get("platform")):
+            item["in_library"] = False
+            continue
+        platform = item["platform"]
+        external_id = item["external_id"]
+        item["in_library"] = (
+            f"{platform}:{external_id}" in existing
+            or existing.get(external_id) == platform
+        )
     return items
 
 
@@ -844,9 +879,46 @@ async def resolve_playlist(request: Request):
         raise HTTPException(status_code=400, detail="请提供播放列表链接")
     zhihu_cookies = (body or {}).get("zhihu_cookies", "").strip() or None
 
+    import re as _re
+    from urllib.parse import urlparse as _urlparse
+
     from platforms.collections import resolve_collection
+    from platforms.extractors.xiaohongshu import extract_profile_note_list
     from platforms.extractors.ytdlp import extract_playlist
     from platforms.resolver import resolve_content
+
+    # --- Xiaohongshu user-profile pages ---
+    # 仅纯主页（/user/profile/{userId} 或带尾斜杠）；/user/profile/{userId}/{noteId}
+    # 是从主页复制的单条笔记链接，不属于列表页。
+    _xhs_profile = _re.search(r"/user/profile/[^/]+/?$", _urlparse(url).path)
+    if _xhs_profile:
+        try:
+            _final_url, notes = await run_in_threadpool(extract_profile_note_list, url)
+        except VideoSummaryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        items = []
+        for n in notes:
+            note_id = n.get("noteId", "")
+            note_url = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else ""
+            items.append({
+                "title": n.get("title") or "无标题",
+                "url": note_url,
+                "duration": None,
+                "thumbnail": None,
+                "platform": "xiaohongshu",
+                "external_id": note_id,
+            })
+        if not items:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "无法获取该主页的笔记列表：小红书不再向未登录访问返回笔记列表"
+                    "（主页笔记需登录后才能获取链接）。"
+                    "请在该主页打开任意笔记、复制链接后直接粘贴解析。"
+                ),
+            )
+        items = await _annotate_in_library(items)
+        return {"items": items, "platform": "xiaohongshu"}
 
     try:
         collection_items = await run_in_threadpool(resolve_collection, url, zhihu_cookies)

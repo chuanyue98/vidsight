@@ -39,10 +39,13 @@ async def client(test_db):
         yield client
 
 
-def _insert_saved_record(test_db, entry_id: str) -> None:
+def _insert_saved_record(test_db, entry_id: str, platform: str = "zhihu") -> None:
     import sqlite3
     with sqlite3.connect(test_db) as conn:
-        conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", (entry_id, "已导入"))
+        conn.execute(
+            "INSERT INTO analyses (id, title, platform) VALUES (?, ?, ?)",
+            (entry_id, "已导入", platform),
+        )
 
 
 # ---- extract_playlist unit tests ----
@@ -242,6 +245,136 @@ async def test_resolve_playlist_zhihu_collection_error_returns_400(monkeypatch, 
     assert "反爬" in response.json()["detail"]
 
 
+# ---- /api/playlist/resolve xiaohongshu profile tests ----
+
+
+def _xhs_profile_state(notes: list[dict]) -> dict:
+    return {
+        "user": {
+            "userPageData": {
+                "basicInfo": {"nickname": "测试用户"},
+                "notes": notes,
+            }
+        }
+    }
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_xiaohongshu_profile_returns_note_list(monkeypatch, client):
+    from platforms.extractors import xiaohongshu
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/68935df100000000280349f4"),
+    )
+    monkeypatch.setattr(
+        xiaohongshu, "extract_initial_state",
+        lambda html: _xhs_profile_state([
+            {"noteId": "abc123", "title": "第一篇笔记"},
+            {"noteId": "def456", "title": "第二篇视频", "type": "video"},
+        ]),
+    )
+
+    response = await client.post(
+        "/api/playlist/resolve",
+        json={"url": "https://www.xiaohongshu.com/user/profile/68935df100000000280349f4"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["platform"] == "xiaohongshu"
+    assert len(body["items"]) == 2
+    assert body["items"][0] == {
+        "title": "第一篇笔记",
+        "url": "https://www.xiaohongshu.com/explore/abc123",
+        "duration": None,
+        "thumbnail": None,
+        "platform": "xiaohongshu",
+        "external_id": "abc123",
+        "in_library": False,
+    }
+    assert body["items"][1]["external_id"] == "def456"
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_xiaohongshu_profile_empty_returns_404(monkeypatch, client):
+    from platforms.extractors import xiaohongshu
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/empty"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: {"user": {}})
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.xiaohongshu.com/user/profile/empty"}
+    )
+    assert response.status_code == 404
+    assert "无法获取该主页的笔记列表" in response.json()["detail"]
+    assert "复制链接" in response.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_xiaohongshu_profile_flags_library_items(monkeypatch, client, test_db):
+    _insert_saved_record(test_db, "xiaohongshu:abc123")
+
+    from platforms.extractors import xiaohongshu
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/u1"),
+    )
+    monkeypatch.setattr(
+        xiaohongshu, "extract_initial_state",
+        lambda html: _xhs_profile_state([
+            {"noteId": "abc123", "title": "已在库中"},
+            {"noteId": "def456", "title": "新笔记"},
+        ]),
+    )
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.xiaohongshu.com/user/profile/u1"}
+    )
+    assert response.status_code == 200
+    items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
+    assert items == {"abc123": True, "def456": False}
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_profile_style_note_url_not_treated_as_profile(monkeypatch, client):
+    """A note link copied from a profile page (/user/profile/{uid}/{nid}) is a
+    single note — the playlist endpoint must NOT run the profile branch for it."""
+    from platforms.extractors import xiaohongshu
+
+    def boom(url):
+        raise AssertionError("profile branch must not run for a note-style URL")
+    monkeypatch.setattr(xiaohongshu, "fetch_page", boom)
+
+    # 抖音 match_collection 会把 /user/profile/... 误认为抖音主页，这里跳过收藏夹分支
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", lambda url, raw_cookies=None: None)
+
+    def fake_run(command, **kwargs):
+        raise subprocess.CalledProcessError(1, ["yt-dlp"], stderr="fail")
+    monkeypatch.setattr(ytdlp.subprocess, "run", fake_run)
+
+    def fake_resolve(url):
+        return ContentItem(
+            platform="xiaohongshu",
+            info=ContentInfo(title="单条笔记", content_type="note"),
+            source_url="https://www.xiaohongshu.com/user/profile/u1/n1?xsec_token=abc",
+        )
+
+    import platforms.resolver as resolver_mod
+    monkeypatch.setattr(resolver_mod, "resolve_content", fake_resolve)
+
+    response = await client.post(
+        "/api/playlist/resolve",
+        json={"url": "https://www.xiaohongshu.com/user/profile/u1/6a7b08d400000000280091d8?xsec_token=abc"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["platform"] == "xiaohongshu"
+    assert len(body["items"]) == 1
+    assert body["items"][0]["title"] == "单条笔记"
+
+
 @pytest.mark.anyio
 async def test_resolve_playlist_flags_items_already_in_library(monkeypatch, client, test_db):
     _insert_saved_record(test_db, "zhihu:222")
@@ -263,4 +396,52 @@ async def test_resolve_playlist_flags_items_already_in_library(monkeypatch, clie
     assert response.status_code == 200
     items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
     assert items == {"222": True, "333": False}
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_flags_legacy_bare_id_records(monkeypatch, client, test_db):
+    """Records saved before the platform-namespaced entry_id change keep
+    their bare external_id primary key. Those are still "already imported" —
+    flagging them False would invite re-summarizing (re-spending tokens)."""
+    _insert_saved_record(test_db, "222")  # legacy bare id, no "zhihu:" prefix
+
+    def fake_resolve_collection(url, raw_cookies=None):
+        return [
+            {"title": "旧格式已导入的回答", "url": "https://www.zhihu.com/question/1/answer/222",
+             "duration": None, "thumbnail": None, "platform": "zhihu", "external_id": "222"},
+        ]
+
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", fake_resolve_collection)
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.zhihu.com/collection/123"}
+    )
+    assert response.status_code == 200
+    items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
+    assert items == {"222": True}
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_bare_id_no_cross_platform_false_positive(monkeypatch, client, test_db):
+    """A legacy bare id belongs to ONE platform. Another platform's item
+    that happens to share the external_id must NOT be flagged in_library —
+    that pre-unchecks an item that isn't actually imported."""
+    _insert_saved_record(test_db, "222")  # legacy zhihu record
+
+    def fake_resolve_collection(url, raw_cookies=None):
+        return [
+            {"title": "B站同编号视频", "url": "https://www.bilibili.com/video/av222",
+             "duration": None, "thumbnail": None, "platform": "bilibili", "external_id": "222"},
+        ]
+
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", fake_resolve_collection)
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.zhihu.com/collection/123"}
+    )
+    assert response.status_code == 200
+    items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
+    assert items == {"222": False}
 

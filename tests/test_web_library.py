@@ -544,6 +544,17 @@ class TestExistingAnalysisIds:
         assert library.existing_analysis_ids(["zhihu:999"], db) == set()
 
 
+class TestExistingAnalysisRecords:
+    def test_returns_id_to_platform_map(self, db):
+        _insert(db, id="zhihu:222", platform="zhihu")
+        _insert(db, id="222", platform="zhihu")
+        result = library.existing_analysis_records(["zhihu:222", "222", "gone"], db)
+        assert result == {"zhihu:222": "zhihu", "222": "zhihu"}
+
+    def test_empty_input(self, db):
+        assert library.existing_analysis_records([], db) == {}
+
+
 # ---------------------------------------------------------------------------
 # update_analysis_summary
 # ---------------------------------------------------------------------------
@@ -906,6 +917,24 @@ class TestDeleteAnalysis:
         library.delete_analysis("entry-1", db)
         with pytest.raises(library.AnalysisNotFound):
             library.load_analysis_record("entry-1", db)
+
+    def test_deletes_archive_dir_too(self, db, tmp_path):
+        """Batch delete clears each record's archive dir; single delete must
+        stay consistent or every one-off delete leaks the archived video/
+        images on disk indefinitely."""
+        _insert(db, id="entry-1", title="t", summary=json.dumps({}))
+        archive_dir = tmp_path / "archives"
+        (archive_dir / "entry-1").mkdir(parents=True)
+        (archive_dir / "entry-1" / "video.mp4").write_bytes(b"x")
+        other = archive_dir / "entry-other"
+        other.mkdir()
+        (other / "video.mp4").write_bytes(b"x")
+
+        library.delete_analysis("entry-1", db, archive_dir=archive_dir)
+
+        assert not (archive_dir / "entry-1").exists()
+        # Other records' archives untouched.
+        assert other.is_dir()
 
 
 # ---------------------------------------------------------------------------

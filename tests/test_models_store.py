@@ -322,24 +322,77 @@ class TestLocking:
         t.join(timeout=2)
         assert entered.is_set()
 
-    def test_remove_blocks_while_install_lock_held(self, tmp_path, monkeypatch):
+    def test_remove_fails_fast_when_install_lock_held(self, tmp_path, monkeypatch):
+        """A hung download holds the install flock indefinitely; remove()
+        used to block on it forever (occupying an executor thread). The new
+        contract: fail fast with an actionable error instead of blocking."""
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         dest = tmp_path / "whisper-tiny"
         dest.mkdir()
         (dest / "model.bin").write_bytes(b"x" * 1024)
-        removed = threading.Event()
-
-        def worker():
-            models_store.remove("whisper-tiny")
-            removed.set()
 
         with models_store._model_file_lock("whisper-tiny"):
-            t = threading.Thread(target=worker)
-            t.start()
-            assert removed.wait(1.0) is False  # blocked while the install lock is held
-        t.join(timeout=2)
-        assert removed.is_set()
+            with pytest.raises(VideoSummaryError, match="正在"):
+                models_store.remove("whisper-tiny")
+
+        # After the install lock is released, remove works normally.
+        models_store.remove("whisper-tiny")
         assert not dest.exists()
+
+    def test_remove_fails_fast_when_in_process_install_running(self, tmp_path, monkeypatch):
+        """The in-process per-model lock must also fail fast, not block."""
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * 1024)
+
+        with models_store._model_lock("whisper-tiny"):
+            with pytest.raises(VideoSummaryError, match="正在"):
+                models_store.remove("whisper-tiny")
+
+    def test_install_dedups_while_already_installing(self, tmp_path, monkeypatch):
+        """A repeated install while one is already in flight must not pretend
+        success (the model isn't downloaded yet — CLI would print 完成 and a
+        following ASR run would re-queue). It must fail fast with an
+        actionable message instead of queueing another (flock-blocking)
+        background thread behind the running download."""
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        with models_store._INSTALLS_LOCK:
+            models_store._INSTALLS["whisper-tiny"] = {
+                "state": models_store.STATUS_INSTALLING, "progress": 0.4, "error": None,
+            }
+        try:
+            with patch("huggingface_hub.snapshot_download") as mock_dl:
+                with pytest.raises(VideoSummaryError, match="正在安装"):
+                    models_store.install("whisper-tiny")
+            mock_dl.assert_not_called()
+        finally:
+            with models_store._INSTALLS_LOCK:
+                models_store._INSTALLS.pop("whisper-tiny", None)
+
+
+class TestStoreOverview:
+    def test_returns_rows_and_total_in_one_call(self, tmp_path, monkeypatch):
+        """The /api/models route used to walk every model dir twice (once
+        via list_installed, once via disk_usage). store_overview() computes
+        both from a single set of per-model scans."""
+        monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
+        dest = tmp_path / "whisper-tiny"
+        dest.mkdir()
+        (dest / "model.bin").write_bytes(b"x" * 2048)
+        marker = dest / models_store._MARKER_FILENAME
+        spec = models_store.get_spec("whisper-tiny")
+        marker.write_text(f'{{"revision": "{spec.revision}"}}', encoding="utf-8")
+
+        with patch.object(models_store, "_dir_size", wraps=models_store._dir_size) as spy:
+            overview = models_store.store_overview()
+
+        row = next(r for r in overview["models"] if r["id"] == "whisper-tiny")
+        assert row["installed_bytes"] == 2048
+        assert overview["total_bytes"] >= 2048
+        # One scan per existing model dir + one for the funasr cache — not
+        # a second full-tree walk of models_dir.
+        assert spy.call_count <= len(overview["models"]) + 1
 
     def test_install_of_one_model_not_blocked_by_anothers_lock(self, tmp_path, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))

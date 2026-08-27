@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,74 @@ logger = logging.getLogger(__name__)
 class ClientDisconnected(VideoSummaryError):
     """Raised when the SSE client disconnects mid-analysis so we stop spending
     CPU/LLM on a result nobody will read."""
+
+
+# --- Orphaned ASR temp-dir tracking -----------------------------------------
+# future.cancel() cannot stop an executor thread that is already downloading
+# or transcribing, so when the client disconnects mid-ASR the worker keeps
+# writing into its mkdtemp() dir and the generator's finally sees
+# cached_video_path=None — the old cleanup was a no-op and the whole
+# downloaded video stayed in /tmp forever. Registering the dir at creation
+# lets the disconnect path schedule a delayed rmtree (the thread gets the
+# delay to finish and be gone) and lets startup sweep dirs leaked by past
+# crashes.
+
+_ASR_TEMP_DIRS: dict[str, Path] = {}
+_ASR_TEMP_DIRS_LOCK = threading.Lock()
+# Generous ceiling: agent jobs time out at 30 minutes; SSE paths have no
+# timeout, so give the abandoned worker plenty of time to finish before its
+# files disappear underneath it.
+_DELAYED_TEMP_CLEANUP_SECONDS = 45 * 60
+_STALE_TEMP_MAX_AGE_HOURS = 24
+
+
+def register_asr_temp_dir(entry_id: str, path: Path) -> None:
+    with _ASR_TEMP_DIRS_LOCK:
+        # Keep the first registration: the same content parsed concurrently
+        # twice creates two dirs; if the second overwrote, a disconnect of
+        # the first request would later delete the second run's dir.
+        _ASR_TEMP_DIRS.setdefault(entry_id, path)
+
+
+def unregister_asr_temp_dir(entry_id: str) -> None:
+    with _ASR_TEMP_DIRS_LOCK:
+        _ASR_TEMP_DIRS.pop(entry_id, None)
+
+
+def schedule_asr_temp_cleanup(entry_id: str, delay: float = _DELAYED_TEMP_CLEANUP_SECONDS) -> bool:
+    """Pop the entry's registered temp dir and rmtree it after ``delay``.
+
+    Returns True when a dir was registered (a cleanup got scheduled), False
+    when the entry had none (e.g. the worker never got as far as creating
+    one, or it used a user-specified work_dir which we must never touch).
+    """
+    with _ASR_TEMP_DIRS_LOCK:
+        path = _ASR_TEMP_DIRS.pop(entry_id, None)
+    if path is None:
+        return False
+    timer = threading.Timer(delay, shutil.rmtree, [path], {"ignore_errors": True})
+    timer.daemon = True
+    timer.start()
+    return True
+
+
+def sweep_stale_asr_temp_dirs(max_age_hours: float = _STALE_TEMP_MAX_AGE_HOURS) -> None:
+    """Remove vidsight-asr-* dirs left in the system temp dir by past
+    runs (crashes, kills, or the disconnect leak). Only dirs older than
+    ``max_age_hours`` are touched so a concurrently running second instance
+    (web + CLI) isn't sabotaged."""
+    cutoff = time.time() - max_age_hours * 3600
+    temp_root = Path(tempfile.gettempdir())
+    try:
+        candidates = list(temp_root.glob("vidsight-asr-*"))
+    except OSError:
+        return
+    for path in candidates:
+        try:
+            if path.is_dir() and path.stat().st_mtime < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
 
 
 class _ASRProgress:
@@ -124,6 +193,7 @@ class AnalysisService:
     ) -> AsyncIterator[dict[str, Any]]:
         cached_video_path: str | None = None
         archive_scheduled = False
+        entry_id: str | None = None
 
         async def _ensure_connected() -> None:
             if request is not None and await request.is_disconnected():
@@ -218,7 +288,10 @@ class AnalysisService:
                 },
                 transcript_extra={"blocks": content.blocks or []},
             )
-            yield {"step": 4, "msg": "摘要生成完成"}
+            # Signal the record id the moment it is persisted: the job layer
+            # uses it to keep a cancel that lands during post-save work
+            # (archive/sync) from marking an already-saved record cancelled.
+            yield {"saved": payload["video"]["id"], "step": 4, "msg": "摘要生成完成"}
 
             if config.allow_archive:
                 background_tasks.add_task(
@@ -254,6 +327,15 @@ class AnalysisService:
         finally:
             if not archive_scheduled:
                 self.cleanup_asr_temp_parent(cached_video_path)
+                if cached_video_path:
+                    # Cleanup handled above; the registry entry is done.
+                    if entry_id is not None:
+                        unregister_asr_temp_dir(entry_id)
+                elif entry_id is not None:
+                    # Disconnect/error before the worker reported a video
+                    # path: the executor thread may still be running, so
+                    # hand the registered dir to delayed cleanup.
+                    schedule_asr_temp_cleanup(entry_id)
 
     def _run_local_asr(
         self,
@@ -354,7 +436,7 @@ class AnalysisService:
                 },
                 transcript_extra={},
             )
-            yield {"step": 4, "msg": "摘要生成完成"}
+            yield {"saved": payload["video"]["id"], "step": 4, "msg": "摘要生成完成"}
 
             if config.sync_on_complete:
                 from web.sync import sync_analysis
@@ -426,10 +508,12 @@ class AnalysisService:
             return do_download_and_transcribe(actual_work_dir), cached_video_path
 
         temp_dir_str = tempfile.mkdtemp(prefix="vidsight-asr-")
+        register_asr_temp_dir(entry_id, Path(temp_dir_str))
         try:
             return do_download_and_transcribe(Path(temp_dir_str)), cached_video_path
         except Exception:
             shutil.rmtree(temp_dir_str, ignore_errors=True)
+            unregister_asr_temp_dir(entry_id)
             raise
 
     async def _transcribe_remote_content(
@@ -528,6 +612,7 @@ class AnalysisService:
             logger.exception("Background archiving failed")
         finally:
             self.cleanup_asr_temp_parent(existing_video_path)
+            unregister_asr_temp_dir(entry_id)
 
     def cover_task(self, cover_url: str, referer: str, external_id: str, entry_id: str) -> None:
         try:
@@ -551,6 +636,7 @@ class AnalysisService:
         request: Request | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         cached_video_path: str | None = None
+        entry_id: str | None = None
 
         async def _ensure_connected() -> None:
             if request is not None and await request.is_disconnected():
@@ -655,6 +741,10 @@ class AnalysisService:
         finally:
             if cached_video_path:
                 self.cleanup_asr_temp_parent(cached_video_path)
+                if entry_id is not None:
+                    unregister_asr_temp_dir(entry_id)
+            elif entry_id is not None:
+                schedule_asr_temp_cleanup(entry_id)
 
 
 def sse_message(event: dict[str, Any]) -> str:

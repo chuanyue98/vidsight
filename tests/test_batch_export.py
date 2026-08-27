@@ -113,6 +113,33 @@ async def test_batch_export_skips_missing_records(client):
 
 
 @pytest.mark.anyio
+async def test_batch_export_duplicate_titles_get_suffixed_names(client):
+    """Multi-part content (e.g. bilibili ?p=1/?p=2) keeps one title across
+    records; identical zip entry names silently overwrite, keeping only
+    the last record. Duplicates must be suffixed so every record lands in
+    the archive."""
+    d1 = _make_detail("同标题视频", "BVp1")
+    d2 = _make_detail("同标题视频", "BVp2")
+    d1["archive"] = {"files": [{"type": "video", "path": "/x/archives/BVp1/video.mp4"}]}
+    d2["archive"] = {"files": [{"type": "video", "path": "/x/archives/BVp2/video.mp4"}]}
+    with patch("web.app.load_analysis_detail", side_effect=lambda rid: {"BVp1": d1, "BVp2": d2}[rid]):
+        resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVp1", "BVp2"], "format": "markdown"})
+
+    assert resp.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = sorted(zf.namelist())
+    # Both records present, one suffixed; each record's archive dir pairs
+    # with its own deduped base name (no cross-record mixing).
+    md_names = sorted(n for n in names if n.endswith(".md"))
+    assert len(md_names) == 2
+    assert "同标题视频.md" in md_names
+    other_md = next(n for n in md_names if n != "同标题视频.md")
+    other_base = other_md[: -len(".md")]
+    assert f"{other_base}_archive/video.mp4" in names
+    assert "同标题视频_archive/video.mp4" in names
+
+
+@pytest.mark.anyio
 async def test_batch_export_all_missing_returns_empty_zip(client):
     with patch("web.app.load_analysis_detail", side_effect=AnalysisNotFound("BVmissing")):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVmissing"], "format": "markdown"})

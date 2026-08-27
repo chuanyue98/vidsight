@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -15,7 +16,11 @@ from web.analysis import (
     AnalysisService,
     _sync_request_from_config,
     build_entry_id,
+    register_asr_temp_dir,
+    schedule_asr_temp_cleanup,
     sse_message,
+    sweep_stale_asr_temp_dirs,
+    unregister_asr_temp_dir,
 )
 
 
@@ -140,6 +145,65 @@ class TestCleanupAsrTempParent:
         mock_rm.assert_called_once()
 
 
+class TestAsrTempDirRegistry:
+    def test_register_then_schedule_cleanup_removes_dir(self, tmp_path):
+        d = tmp_path / "vidsight-asr-abc"
+        d.mkdir()
+        (d / "video.mp4").touch()
+        register_asr_temp_dir("entry-cleanup", d)
+        assert schedule_asr_temp_cleanup("entry-cleanup", delay=0.0) is True
+        deadline = time.monotonic() + 5
+        while d.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not d.exists()
+
+    def test_schedule_without_registration_returns_false(self):
+        assert schedule_asr_temp_cleanup("never-registered") is False
+
+    def test_unregister_prevents_scheduled_cleanup(self, tmp_path):
+        d = tmp_path / "vidsight-asr-x"
+        d.mkdir()
+        register_asr_temp_dir("entry-unreg", d)
+        unregister_asr_temp_dir("entry-unreg")
+        assert schedule_asr_temp_cleanup("entry-unreg", delay=0.0) is False
+        assert d.exists()
+
+    def test_register_keeps_first_dir_on_duplicate_entry(self, tmp_path):
+        """The same content parsed concurrently twice registers two temp
+        dirs under one entry_id. The registry must keep the first: if the
+        second overwrote it, a disconnect of the first request would delay-
+        delete the dir the still-running second request is writing into."""
+        d1 = tmp_path / "vidsight-asr-first"
+        d2 = tmp_path / "vidsight-asr-second"
+        d1.mkdir()
+        d2.mkdir()
+        register_asr_temp_dir("dup-entry", d1)
+        register_asr_temp_dir("dup-entry", d2)
+        assert schedule_asr_temp_cleanup("dup-entry", delay=0.0) is True
+        deadline = time.monotonic() + 5
+        while d1.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not d1.exists()
+        assert d2.exists()  # second run's dir survives
+
+    def test_sweep_removes_only_stale_vidsight_dirs(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("web.analysis.tempfile.gettempdir", lambda: str(tmp_path))
+        stale = tmp_path / "vidsight-asr-old"
+        stale.mkdir()
+        old_ts = time.time() - 48 * 3600
+        os.utime(stale, (old_ts, old_ts))
+        fresh = tmp_path / "vidsight-asr-new"
+        fresh.mkdir()
+        unrelated = tmp_path / "unrelated-dir"
+        unrelated.mkdir()
+
+        sweep_stale_asr_temp_dirs(max_age_hours=24)
+
+        assert not stale.exists()
+        assert fresh.exists()
+        assert unrelated.exists()
+
+
 class TestAnalyzeUrl:
     @staticmethod
     def _make_content(info=None, lines=None, **kw) -> ContentItem:
@@ -217,6 +281,22 @@ class TestAnalyzeUrl:
 
         assert "error" in events[-1]
         deps.summarize_with_llm.assert_not_called()
+
+    async def test_disconnect_schedules_delayed_temp_cleanup(self, service, deps, config):
+        """future.cancel() can't stop the executor thread, and the generator's
+        finally sees cached_video_path=None so the old cleanup was a no-op —
+        the downloaded GB-scale video dir leaked. The finally must hand the
+        registered temp dir to delayed cleanup instead."""
+        deps.resolve_content.return_value = self._make_content(requires_asr=True)
+        service._run_remote_asr = MagicMock(
+            return_value=([SubtitleLine(text="x", start=0, end=1)], None)
+        )
+        request = FakeRequest(connected=False)
+        with patch("web.analysis.schedule_asr_temp_cleanup") as mock_schedule:
+            events = [e async for e in service.analyze_url(config, MagicMock(), request)]
+
+        assert "error" in events[-1]
+        mock_schedule.assert_called_once()
 
     async def test_archive_background_scheduled(self, service, deps, config):
         config.allow_archive = True
