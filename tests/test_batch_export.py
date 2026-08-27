@@ -113,6 +113,29 @@ async def test_batch_export_skips_missing_records(client):
 
 
 @pytest.mark.anyio
+async def test_batch_export_duplicate_titles_get_suffixed_names(client):
+    """Multi-part content (e.g. bilibili ?p=1/?p=2) keeps one title across
+    records; identical zip entry names silently overwrite, keeping only
+    the last record. Duplicates must be suffixed so every record lands in
+    the archive."""
+    d1 = _make_detail("同标题视频", "BVp1")
+    d2 = _make_detail("同标题视频", "BVp2")
+    with patch("web.app.load_analysis_detail", side_effect=lambda rid: {"BVp1": d1, "BVp2": d2}[rid]):
+        resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVp1", "BVp2"], "format": "markdown"})
+
+    assert resp.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = sorted(zf.namelist())
+    # Both entries present, one suffixed with a sequence number.
+    assert len(names) == 2
+    assert names[0] != names[1]
+    base = "同标题视频.md"
+    assert base in names
+    other = names[0] if names[1] == base else names[1]
+    assert other.startswith("同标题视频") and other.endswith(".md")
+
+
+@pytest.mark.anyio
 async def test_batch_export_all_missing_returns_empty_zip(client):
     with patch("web.app.load_analysis_detail", side_effect=AnalysisNotFound("BVmissing")):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVmissing"], "format": "markdown"})

@@ -907,6 +907,24 @@ class TestDeleteAnalysis:
         with pytest.raises(library.AnalysisNotFound):
             library.load_analysis_record("entry-1", db)
 
+    def test_deletes_archive_dir_too(self, db, tmp_path):
+        """Batch delete clears each record's archive dir; single delete must
+        stay consistent or every one-off delete leaks the archived video/
+        images on disk indefinitely."""
+        _insert(db, id="entry-1", title="t", summary=json.dumps({}))
+        archive_dir = tmp_path / "archives"
+        (archive_dir / "entry-1").mkdir(parents=True)
+        (archive_dir / "entry-1" / "video.mp4").write_bytes(b"x")
+        other = archive_dir / "entry-other"
+        other.mkdir()
+        (other / "video.mp4").write_bytes(b"x")
+
+        library.delete_analysis("entry-1", db, archive_dir=archive_dir)
+
+        assert not (archive_dir / "entry-1").exists()
+        # Other records' archives untouched.
+        assert other.is_dir()
+
 
 # ---------------------------------------------------------------------------
 # load_analysis_detail

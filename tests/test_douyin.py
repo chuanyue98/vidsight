@@ -701,6 +701,91 @@ def test_fetch_user_posts_caches_result(monkeypatch):
     assert r1[0]["external_id"] == "1"
 
 
+def test_fetch_user_posts_never_runs_two_browsers_concurrently(monkeypatch):
+    """Each homepage resolve launches a full headless Chromium (hundreds of
+    MB). Two concurrent requests must not run two browser sessions at once
+    — the second waits for the first instead of multiplying memory use."""
+    import sys
+    import threading
+    import types
+
+    monkeypatch.setattr(douyin, "_playwright_available", lambda: True)
+    monkeypatch.setattr(douyin, "_browser_cookies", lambda raw: [])
+    monkeypatch.setattr(douyin, "_USER_POSTS_CACHE", {})
+
+    both_arrived = threading.Barrier(2)
+    overlap_seen: list[bool] = []
+
+    class _Page:
+        def goto(self, url, **kw):
+            pass
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def evaluate(self, js, arg):
+            try:
+                # Only satisfiable if a second browser session is running
+                # concurrently; a serialized implementation times out here.
+                both_arrived.wait(timeout=1.0)
+                overlap_seen.append(True)
+            except threading.BrokenBarrierError:
+                overlap_seen.append(False)
+            return [{"aweme_id": arg["sec"], "desc": "t", "video": {"duration": 1000}}]
+
+    class _Context:
+        def new_page(self):
+            return _Page()
+
+        def add_cookies(self, cookies):
+            pass
+
+    class _Browser:
+        def new_context(self, **kw):
+            return _Context()
+
+        def close(self):
+            pass
+
+    class _Chromium:
+        def launch(self, **kw):
+            return _Browser()
+
+    class _Playwright:
+        chromium = _Chromium()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    sync_mod = types.ModuleType("playwright.sync_api")
+    sync_mod.sync_playwright = lambda: _Playwright()
+    root_mod = types.ModuleType("playwright")
+    root_mod.sync_api = sync_mod
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", sync_mod)
+    monkeypatch.setitem(sys.modules, "playwright", root_mod)
+
+    errors: list[Exception] = []
+
+    def run(sec):
+        try:
+            douyin.fetch_user_posts(sec)
+        except Exception as exc:  # pragma: no cover - regression only
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run, args=("SEC_A",))
+    t2 = threading.Thread(target=run, args=("SEC_B",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=15)
+    t2.join(timeout=15)
+
+    assert not errors
+    assert not any(overlap_seen), "two browser sessions ran concurrently"
+
+
 def test_resolve_aweme_user_page_gives_playlist_hint():
     with pytest.raises(VideoSummaryError, match="播放列表/收藏夹"):
         douyin.resolve_aweme("https://www.douyin.com/user/MS4wLjABAAAAtest")

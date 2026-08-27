@@ -283,6 +283,21 @@ def disk_usage() -> int:
     return _dir_size(models_dir())
 
 
+def store_overview() -> dict:
+    """list_installed + total disk usage, computed from one set of per-model
+    scans. The /api/models polling route used to walk the whole tree twice
+    (list_installed, then disk_usage), doubling the IO on every poll while
+    large models were installed."""
+    rows = list_installed()
+    total = sum(r["installed_bytes"] for r in rows)
+    total += _dir_size(funasr_cache_dir())
+    return {
+        "models": rows,
+        "total_bytes": total,
+        "models_dir": str(models_dir()),
+    }
+
+
 _MODEL_LOCK_GUARD = threading.Lock()
 _MODEL_LOCKS: dict[str, threading.Lock] = {}
 
@@ -306,6 +321,13 @@ def ensure(model_id: str, progress_cb=None) -> Path:
 
 def install(model_id: str, progress_cb=None) -> Path:
     """Like ensure(), but also records installing/error state for list_installed()."""
+    # Dedup: a repeat request while this model is already installing returns
+    # immediately instead of queueing another thread behind the running
+    # (possibly hung) download's lock.
+    with _INSTALLS_LOCK:
+        info = _INSTALLS.get(model_id)
+        if info is not None and info["state"] == STATUS_INSTALLING:
+            return model_dir(model_id)
 
     def _cb(current: int, total: int) -> None:
         ratio = (current / total) if total else 0.0
@@ -396,7 +418,9 @@ def _download(spec: ModelSpec, dest: Path, progress_cb) -> None:
                     progress_cb(_dir_size(dest), spec.size_bytes)
                 except Exception:
                     pass
-            time.sleep(0.5)
+            # 1.5s: the UI polls /api/models every 2s, so a faster rescan
+            # only multiplies disk IO during large downloads.
+            time.sleep(1.5)
 
     thread = threading.Thread(target=_watcher, name=f"model-dl-{spec.model_id}", daemon=True)
     thread.start()
@@ -446,14 +470,24 @@ def _adopt_from_hf_cache(spec: ModelSpec, dest: Path) -> bool:
 
 
 @contextlib.contextmanager
-def _model_file_lock(model_id: str):
+def _model_file_lock(model_id: str, blocking: bool = True):
     """Cross-process lock for a single model (a per-model flock file). Keeps the
     old `models/.lock` name scheme so existing directories stay compatible, but
-    scoped to one model so a hung download can't block unrelated models."""
+    scoped to one model so a hung download can't block unrelated models.
+
+    With blocking=False a contended lock raises VideoSummaryError instead of
+    waiting: a hung download holds the lock indefinitely, so callers that can
+    retry later (e.g. remove) must not queue behind it."""
     lock_path = models_dir() / ".locks" / f"{model_id}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("w") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.flock(handle.fileno(), flags)
+        except OSError:
+            raise VideoSummaryError(
+                f"模型 {model_id} 正在被安装或更新，请稍后再试。"
+            ) from None
         try:
             yield
         finally:
@@ -462,7 +496,17 @@ def _model_file_lock(model_id: str):
 
 def remove(model_id: str) -> None:
     get_spec(model_id)  # validate the id before doing anything
-    with _model_lock(model_id), _model_file_lock(model_id):
-        with _INSTALLS_LOCK:
-            _INSTALLS.pop(model_id, None)
-        shutil.rmtree(model_dir(model_id), ignore_errors=True)
+    lock = _model_lock(model_id)
+    if not lock.acquire(blocking=False):
+        raise VideoSummaryError(
+            f"模型 {model_id} 正在被安装或更新，请稍后再试。"
+        )
+    try:
+        # Non-blocking: never queue an executor thread behind a possibly
+        # hung install download — fail fast with an actionable error.
+        with _model_file_lock(model_id, blocking=False):
+            with _INSTALLS_LOCK:
+                _INSTALLS.pop(model_id, None)
+            shutil.rmtree(model_dir(model_id), ignore_errors=True)
+    finally:
+        lock.release()

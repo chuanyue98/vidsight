@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -15,6 +17,14 @@ from core.textproc import normalize_url
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 PROJECT_DIR = Path(__file__).resolve().parent
+
+# Media downloads run in executor threads; before these limits a hung
+# yt-dlp (dead CDN, stalled socket) occupied its thread forever. The
+# total-time ceiling matches the agent job timeout; the streaming runner
+# instead watches output, so a slow-but-progressing download is never
+# killed for taking long.
+DEFAULT_COMMAND_TIMEOUT_SECONDS = 1800.0
+DEFAULT_STALL_TIMEOUT_SECONDS = 900.0
 
 
 def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
@@ -121,9 +131,15 @@ def fetch_text(url: str, referer: str | None = None, headers: dict[str, str] | N
         raise VideoSummaryError(f"请求失败: {exc.reason} {url}") from exc
 
 
-def run_command(command: list[str], error_prefix: str) -> None:
+def run_command(
+    command: list[str],
+    error_prefix: str,
+    timeout: float = DEFAULT_COMMAND_TIMEOUT_SECONDS,
+) -> None:
     try:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise VideoSummaryError(f"{error_prefix}，超时（{int(timeout)} 秒）已终止进程。") from None
     except subprocess.CalledProcessError as exc:
         raise VideoSummaryError(f"{error_prefix}，退出码 {exc.returncode}。") from exc
 
@@ -170,8 +186,14 @@ def run_command_with_progress(
     command: list[str],
     error_prefix: str,
     progress_callback: Callable[[float, float], None],
+    stall_timeout: float = DEFAULT_STALL_TIMEOUT_SECONDS,
 ) -> None:
-    """Run *command*, feeding parsed download progress to *progress_callback*."""
+    """Run *command*, feeding parsed download progress to *progress_callback*.
+
+    The child is killed when it has produced no output for *stall_timeout*
+    seconds (hung transfer); total runtime is unbounded while lines keep
+    coming, so slow-but-active downloads are never interrupted.
+    """
     try:
         process = subprocess.Popen(
             command,
@@ -183,11 +205,42 @@ def run_command_with_progress(
     except OSError as exc:
         raise VideoSummaryError(f"{error_prefix}: {exc}") from exc
 
+    line_q: queue.Queue = queue.Queue()
+
+    def _feed() -> None:
+        try:
+            for line in process.stdout or ():
+                line_q.put(line)
+        except Exception:
+            pass
+        finally:
+            line_q.put(None)
+
+    feeder = threading.Thread(target=_feed, name="run-command-progress", daemon=True)
+    feeder.start()
+
+    stalled = False
     with process:
-        for line in process.stdout or ():
+        while True:
+            try:
+                line = line_q.get(timeout=stall_timeout)
+            except queue.Empty:
+                stalled = True
+                break
+            if line is None:
+                break
             parsed = parse_download_progress(line.strip())
             if parsed:
                 progress_callback(*parsed)
+        if stalled:
+            try:
+                process.kill()
+            except OSError:
+                pass
+    if stalled:
+        raise VideoSummaryError(
+            f"{error_prefix}，进程超过 {int(stall_timeout)} 秒无输出，已终止。"
+        )
     if process.returncode != 0:
         raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
 

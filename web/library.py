@@ -807,11 +807,17 @@ def clear_all_analyses(db_path: Path, archive_dir: Path) -> dict[str, Any]:
     return {"status": "ok", "deleted": deleted}
 
 
-def delete_analysis(id: str, db_path: Path) -> None:
+def delete_analysis(id: str, db_path: Path, archive_dir: Path | None = None) -> None:
     with _connect(db_path) as conn:
         cursor = conn.execute("DELETE FROM analyses WHERE id = ?", (id,))
         if cursor.rowcount == 0:
             raise AnalysisNotFound(id)
+
+    # Stay consistent with delete_analyses (batch): drop the archived
+    # media after the DB transaction has committed, or every one-off
+    # delete leaks the archive dir on disk.
+    if archive_dir is not None:
+        delete_archive(id, archive_dir)
 
 
 def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None) -> dict[str, Any]:

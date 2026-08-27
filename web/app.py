@@ -536,13 +536,8 @@ async def list_models(request: ModelListRequest):
 
 @app.get("/api/models")
 async def get_store_models():
-    models = await run_in_threadpool(models_store.list_installed)
-    total = await run_in_threadpool(models_store.disk_usage)
-    return {
-        "models": models,
-        "total_bytes": total,
-        "models_dir": str(models_store.models_dir()),
-    }
+    overview = await run_in_threadpool(models_store.store_overview)
+    return overview
 
 
 @app.post("/api/models/install")
@@ -708,7 +703,7 @@ async def get_analysis_detail(id: str) -> dict[str, Any]:
 @app.delete("/api/analyses/{id}")
 async def delete_analysis(id: str) -> dict[str, str]:
     try:
-        await run_in_threadpool(repo_delete_analysis, id, DB_PATH)
+        await run_in_threadpool(repo_delete_analysis, id, DB_PATH, ARCHIVE_DIR)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
     return {"status": "ok"}
@@ -781,6 +776,19 @@ async def export_batch(request: Request):
         raise HTTPException(status_code=400, detail=f"不支持的格式: {fmt}")
 
     buffer = io.BytesIO()
+    used_names: set[str] = set()
+
+    def _unique_zip_name(base: str, ext: str) -> str:
+        """Multi-part content shares one title across records; identical zip
+        entry names silently overwrite, so suffix duplicates (title_2.md)."""
+        name = f"{base}.{ext}"
+        n = 2
+        while name in used_names:
+            name = f"{base}_{n}.{ext}"
+            n += 1
+        used_names.add(name)
+        return name
+
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for record_id in ids:
             try:
@@ -806,7 +814,7 @@ async def export_batch(request: Request):
             video = data.get("video") or {}
             title = video.get("title") or f"record_{record_id}"
             safe_title = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]", "_", title)[:30]
-            filename = f"{safe_title}.{ext}"
+            filename = _unique_zip_name(safe_title, ext)
             zf.writestr(filename, content)
 
             archive = data.get("archive") or {}
