@@ -819,10 +819,13 @@ async def export_batch(request: Request):
 
             archive = data.get("archive") or {}
             files = archive.get("files") or []
+            # Pair archive entries with this record's deduped base name so
+            # same-title records don't mix their archives into one dir.
+            base_name = filename[: -len(f".{ext}")]
             for f in files:
                 if f.get("type") == "video":
                     zf.writestr(
-                        f"{safe_title}_archive/{f['path'].split('/')[-1]}",
+                        f"{base_name}_archive/{f['path'].split('/')[-1]}",
                         "(archived)",
                     )
 
@@ -840,24 +843,31 @@ async def _annotate_in_library(items: list[dict[str, Any]]) -> list[dict[str, An
     tokens on) content that's already in the library.
 
     Records saved before the platform-namespaced entry_id change keep their
-    bare external_id primary key, so probe both id forms."""
-    from web.library import existing_analysis_ids
-
-    def _candidate_ids(external_id: str, platform: str) -> set[str]:
-        return {f"{platform}:{external_id}", external_id}
+    bare external_id primary key, so probe both id forms; a bare-id hit only
+    counts when the stored platform matches (bare ids across platforms are
+    exactly the collision namespacing was introduced to fix)."""
+    from web.library import existing_analysis_records
 
     lookup: set[str] = set()
     for item in items:
         if item.get("external_id") and item.get("platform"):
-            lookup.update(_candidate_ids(item["external_id"], item["platform"]))
-    existing = await run_in_threadpool(existing_analysis_ids, list(lookup), DB_PATH) if lookup else set()
+            lookup.add(f"{item['platform']}:{item['external_id']}")
+            lookup.add(item["external_id"])
+    existing = (
+        await run_in_threadpool(existing_analysis_records, list(lookup), DB_PATH)
+        if lookup
+        else {}
+    )
     for item in items:
-        if item.get("external_id") and item.get("platform"):
-            item["in_library"] = bool(
-                _candidate_ids(item["external_id"], item["platform"]) & existing
-            )
-        else:
+        if not (item.get("external_id") and item.get("platform")):
             item["in_library"] = False
+            continue
+        platform = item["platform"]
+        external_id = item["external_id"]
+        item["in_library"] = (
+            f"{platform}:{external_id}" in existing
+            or existing.get(external_id) == platform
+        )
     return items
 
 

@@ -39,10 +39,13 @@ async def client(test_db):
         yield client
 
 
-def _insert_saved_record(test_db, entry_id: str) -> None:
+def _insert_saved_record(test_db, entry_id: str, platform: str = "zhihu") -> None:
     import sqlite3
     with sqlite3.connect(test_db) as conn:
-        conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", (entry_id, "已导入"))
+        conn.execute(
+            "INSERT INTO analyses (id, title, platform) VALUES (?, ?, ?)",
+            (entry_id, "已导入", platform),
+        )
 
 
 # ---- extract_playlist unit tests ----
@@ -417,4 +420,28 @@ async def test_resolve_playlist_flags_legacy_bare_id_records(monkeypatch, client
     assert response.status_code == 200
     items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
     assert items == {"222": True}
+
+
+@pytest.mark.anyio
+async def test_resolve_playlist_bare_id_no_cross_platform_false_positive(monkeypatch, client, test_db):
+    """A legacy bare id belongs to ONE platform. Another platform's item
+    that happens to share the external_id must NOT be flagged in_library —
+    that pre-unchecks an item that isn't actually imported."""
+    _insert_saved_record(test_db, "222")  # legacy zhihu record
+
+    def fake_resolve_collection(url, raw_cookies=None):
+        return [
+            {"title": "B站同编号视频", "url": "https://www.bilibili.com/video/av222",
+             "duration": None, "thumbnail": None, "platform": "bilibili", "external_id": "222"},
+        ]
+
+    import platforms.collections as collections_mod
+    monkeypatch.setattr(collections_mod, "resolve_collection", fake_resolve_collection)
+
+    response = await client.post(
+        "/api/playlist/resolve", json={"url": "https://www.zhihu.com/collection/123"}
+    )
+    assert response.status_code == 200
+    items = {item["external_id"]: item["in_library"] for item in response.json()["items"]}
+    assert items == {"222": False}
 

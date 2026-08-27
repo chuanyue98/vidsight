@@ -321,13 +321,15 @@ def ensure(model_id: str, progress_cb=None) -> Path:
 
 def install(model_id: str, progress_cb=None) -> Path:
     """Like ensure(), but also records installing/error state for list_installed()."""
-    # Dedup: a repeat request while this model is already installing returns
-    # immediately instead of queueing another thread behind the running
-    # (possibly hung) download's lock.
+    # Dedup: a repeat request while this model is already installing must not
+    # pretend success (the model isn't on disk yet) nor queue another thread
+    # behind the running (possibly hung) download's lock.
     with _INSTALLS_LOCK:
         info = _INSTALLS.get(model_id)
         if info is not None and info["state"] == STATUS_INSTALLING:
-            return model_dir(model_id)
+            raise VideoSummaryError(
+                f"模型 {model_id} 正在安装中，请稍后重试（可用 `vidsight models list` 查看进度）。"
+            )
 
     def _cb(current: int, total: int) -> None:
         ratio = (current / total) if total else 0.0

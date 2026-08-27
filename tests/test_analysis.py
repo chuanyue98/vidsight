@@ -168,6 +168,24 @@ class TestAsrTempDirRegistry:
         assert schedule_asr_temp_cleanup("entry-unreg", delay=0.0) is False
         assert d.exists()
 
+    def test_register_keeps_first_dir_on_duplicate_entry(self, tmp_path):
+        """The same content parsed concurrently twice registers two temp
+        dirs under one entry_id. The registry must keep the first: if the
+        second overwrote it, a disconnect of the first request would delay-
+        delete the dir the still-running second request is writing into."""
+        d1 = tmp_path / "vidsight-asr-first"
+        d2 = tmp_path / "vidsight-asr-second"
+        d1.mkdir()
+        d2.mkdir()
+        register_asr_temp_dir("dup-entry", d1)
+        register_asr_temp_dir("dup-entry", d2)
+        assert schedule_asr_temp_cleanup("dup-entry", delay=0.0) is True
+        deadline = time.monotonic() + 5
+        while d1.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not d1.exists()
+        assert d2.exists()  # second run's dir survives
+
     def test_sweep_removes_only_stale_vidsight_dirs(self, tmp_path, monkeypatch):
         monkeypatch.setattr("web.analysis.tempfile.gettempdir", lambda: str(tmp_path))
         stale = tmp_path / "vidsight-asr-old"

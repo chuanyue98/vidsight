@@ -329,6 +329,8 @@ def test_run_command_with_progress_reports_and_succeeds():
             return self
         def __exit__(self, *args):
             return False
+        def wait(self, timeout=None):
+            return self.returncode
 
     with patch("core.net.subprocess.Popen", return_value=FakeProcess()):
         run_command_with_progress(["yt-dlp"], "下载视频失败", lambda a, b: seen.append((a, b)))
@@ -344,6 +346,8 @@ def test_run_command_with_progress_raises_on_nonzero_exit():
             return self
         def __exit__(self, *args):
             return False
+        def wait(self, timeout=None):
+            return self.returncode
 
     with patch("core.net.subprocess.Popen", return_value=FakeProcess()):
         with pytest.raises(VideoSummaryError, match="退出码 1"):
@@ -400,6 +404,30 @@ def test_run_command_with_progress_survives_slow_but_active_process():
         slow_cmd, "下载视频失败", lambda a, b: seen.append((a, b)), stall_timeout=1.0
     )
     assert seen == [(0.0, 3.0), (1.0, 3.0), (2.0, 3.0)]
+
+
+def test_run_command_with_progress_kills_process_when_callback_raises():
+    """A raising progress_callback must not leave the child running: the
+    `with process:` exit would otherwise block waiting for the child's full
+    30s sleep. Assert the error surfaces fast (child was killed)."""
+    import time as _time
+
+    cmd = [
+        sys.executable,
+        "-c",
+        "import time\n"
+        "print('VSDLPROGRESS 1 100 NA', flush=True)\n"
+        "time.sleep(30)\n",
+    ]
+
+    def bad_callback(a, b):
+        raise RuntimeError("ui gone")
+
+    started = _time.monotonic()
+    with pytest.raises(RuntimeError):
+        run_command_with_progress(cmd, "下载视频失败", bad_callback, stall_timeout=20)
+    elapsed = _time.monotonic() - started
+    assert elapsed < 10, f"child was not killed on callback failure ({elapsed:.1f}s)"
 
 
 def test_download_video_and_audio_stays_silent_without_callback(tmp_path):

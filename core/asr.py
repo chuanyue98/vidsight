@@ -49,7 +49,9 @@ _FUNASR_MODEL_ALIASES = {
 _FUNASR_FALLBACK_MODEL = "paraformer-zh"
 _FUNASR_IDLE_TIMEOUT = 300
 _FUNASR_STARTUP_TIMEOUT = 10
-_FUNASR_READ_TIMEOUT = 3600
+# Aligned with the agent job timeout (30 min): a hung worker is dropped (and
+# killed) at the same ceiling at which the job layer gives up anyway.
+_FUNASR_READ_TIMEOUT = 1800
 _FUNASR_STDERR_MAX_LINES = 200
 
 # The whisper-family tokenizer only has Traditional Chinese glyphs, so any
@@ -303,7 +305,20 @@ for line in sys.stdin:
                 raise VideoSummaryError(f"FunASR 输出解析失败: {exc}") from exc
 
     def close(self) -> None:
-        with self._lock:
+        # transcribe() holds the lock for the whole round trip (up to the
+        # read timeout), and atexit calls this — queueing behind an in-flight
+        # transcription could hang process exit for the transcription's
+        # duration. Wait briefly for a graceful quit, else force-kill.
+        if not self._lock.acquire(timeout=5):
+            proc = self._proc
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+            return
+        try:
             if self._proc and self._proc.poll() is None:
                 try:
                     self._proc.stdin.write(json.dumps({"quit": True}) + "\n")
@@ -315,6 +330,8 @@ for line in sys.stdin:
                     except Exception:
                         pass
             self._proc = None
+        finally:
+            self._lock.release()
 
 
 _FUNASR_WORKER = _FunASRWorker()

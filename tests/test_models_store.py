@@ -351,9 +351,11 @@ class TestLocking:
                 models_store.remove("whisper-tiny")
 
     def test_install_dedups_while_already_installing(self, tmp_path, monkeypatch):
-        """A repeated install while one is already in flight must return
-        immediately instead of queueing another (flock-blocking) background
-        thread behind the running download."""
+        """A repeated install while one is already in flight must not pretend
+        success (the model isn't downloaded yet — CLI would print 完成 and a
+        following ASR run would re-queue). It must fail fast with an
+        actionable message instead of queueing another (flock-blocking)
+        background thread behind the running download."""
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
         with models_store._INSTALLS_LOCK:
             models_store._INSTALLS["whisper-tiny"] = {
@@ -361,9 +363,9 @@ class TestLocking:
             }
         try:
             with patch("huggingface_hub.snapshot_download") as mock_dl:
-                result = models_store.install("whisper-tiny")
+                with pytest.raises(VideoSummaryError, match="正在安装"):
+                    models_store.install("whisper-tiny")
             mock_dl.assert_not_called()
-            assert result == models_store.model_dir("whisper-tiny")
         finally:
             with models_store._INSTALLS_LOCK:
                 models_store._INSTALLS.pop("whisper-tiny", None)

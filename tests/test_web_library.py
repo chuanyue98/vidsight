@@ -544,6 +544,17 @@ class TestExistingAnalysisIds:
         assert library.existing_analysis_ids(["zhihu:999"], db) == set()
 
 
+class TestExistingAnalysisRecords:
+    def test_returns_id_to_platform_map(self, db):
+        _insert(db, id="zhihu:222", platform="zhihu")
+        _insert(db, id="222", platform="zhihu")
+        result = library.existing_analysis_records(["zhihu:222", "222", "gone"], db)
+        assert result == {"zhihu:222": "zhihu", "222": "zhihu"}
+
+    def test_empty_input(self, db):
+        assert library.existing_analysis_records([], db) == {}
+
+
 # ---------------------------------------------------------------------------
 # update_analysis_summary
 # ---------------------------------------------------------------------------

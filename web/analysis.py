@@ -62,7 +62,10 @@ _STALE_TEMP_MAX_AGE_HOURS = 24
 
 def register_asr_temp_dir(entry_id: str, path: Path) -> None:
     with _ASR_TEMP_DIRS_LOCK:
-        _ASR_TEMP_DIRS[entry_id] = path
+        # Keep the first registration: the same content parsed concurrently
+        # twice creates two dirs; if the second overwrote, a disconnect of
+        # the first request would later delete the second run's dir.
+        _ASR_TEMP_DIRS.setdefault(entry_id, path)
 
 
 def unregister_asr_temp_dir(entry_id: str) -> None:

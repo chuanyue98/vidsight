@@ -573,6 +573,38 @@ class TestFunASRWorkerTimeoutCleanup:
         assert worker._proc is None
 
 
+class TestFunASRWorkerClose:
+    def test_close_does_not_hang_when_transcribe_lock_is_held(self):
+        """transcribe() holds the lock for the whole round trip (up to the
+        read timeout). atexit's close() must not queue behind that — force
+        kill the subprocess and move on, or process exit can hang for the
+        length of a transcription."""
+        import threading
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.kill = MagicMock()
+        worker = _FunASRWorker(python="python3")
+        worker._proc = proc
+
+        worker._lock.acquire()  # simulate an in-flight transcribe
+
+        done = threading.Event()
+
+        def run_close():
+            worker.close()
+            done.set()
+
+        t = threading.Thread(target=run_close)
+        t.start()
+        # close() waits up to 5s for the lock before force-killing, so give
+        # it a comfortable margin past that before declaring it hung.
+        assert done.wait(timeout=12), "close() queued behind the transcribe lock"
+        proc.kill.assert_called()
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+
 class TestFunASRStderrBuffer:
     def test_stderr_lines_are_bounded(self):
         worker = _FunASRWorker(python="python3")

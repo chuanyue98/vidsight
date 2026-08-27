@@ -219,8 +219,12 @@ def run_command_with_progress(
     feeder = threading.Thread(target=_feed, name="run-command-progress", daemon=True)
     feeder.start()
 
+    # No `with process:` here on purpose: Popen.__exit__ waits for the child,
+    # so an exception escaping the loop (raising callback) would block on a
+    # still-downloading child before reaching our handler. We kill explicitly
+    # on every non-happy path instead.
     stalled = False
-    with process:
+    try:
         while True:
             try:
                 line = line_q.get(timeout=stall_timeout)
@@ -232,15 +236,23 @@ def run_command_with_progress(
             parsed = parse_download_progress(line.strip())
             if parsed:
                 progress_callback(*parsed)
-        if stalled:
-            try:
-                process.kill()
-            except OSError:
-                pass
+    except BaseException:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        raise
     if stalled:
+        try:
+            process.kill()
+        except OSError:
+            pass
         raise VideoSummaryError(
             f"{error_prefix}，进程超过 {int(stall_timeout)} 秒无输出，已终止。"
         )
+    # Normal completion: reap the child for its exit status (no `with`
+    # statement anymore, see above).
+    process.wait()
     if process.returncode != 0:
         raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
 
