@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import json
 import threading
 from contextlib import ExitStack
 from pathlib import Path
@@ -451,6 +452,135 @@ class TestTranscribeWithFunasrStorePath:
             worker._ensure_alive()
         env = MockPopen.call_args.kwargs["env"]
         assert env["MODELSCOPE_CACHE"] == str(cache)
+
+
+class TestFunASRWorkerSerialization:
+    def test_concurrent_transcribes_do_not_interleave_write_and_read(self):
+        """The worker speaks one-request/one-response over a single pipe.
+        Two concurrent transcribe() calls must be serialized: the second
+        request's write must not happen before the first response's read,
+        or callers read each other's responses (results get swapped)."""
+        first_write = threading.Event()
+        second_write = threading.Event()
+        writes_seen_at_first_read: list[int] = []
+
+        class FakeStdin:
+            def __init__(self):
+                self.count = 0
+
+            def write(self, payload):
+                self.count += 1
+                if self.count == 1:
+                    first_write.set()
+                else:
+                    second_write.set()
+
+            def flush(self):
+                pass
+
+        class FakeStdout:
+            def readline(self):
+                # Hold the read open long enough for an unsynchronized second
+                # caller to sneak its write in (0.5s). A serialized
+                # implementation keeps the lock, so the second write can't
+                # arrive and this just costs the timeout.
+                second_write.wait(timeout=0.5)
+                writes_seen_at_first_read.append(_current_write_count())
+                return json.dumps([{"start": 0.0, "end": 1.0, "text": "ok"}])
+
+        stdin_holder = FakeStdin()
+
+        def _current_write_count() -> int:
+            return stdin_holder.count
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.stdin = stdin_holder
+        proc.stdout = FakeStdout()
+        proc.kill = MagicMock()
+        worker = _FunASRWorker(python="python3")
+        worker._proc = proc
+
+        errors: list[Exception] = []
+
+        def run(path: str) -> None:
+            try:
+                worker.transcribe(Path(path), "paraformer-zh")
+            except Exception as exc:  # pragma: no cover - only on regression
+                errors.append(exc)
+
+        t1 = threading.Thread(target=run, args=("a.mp3",))
+        t1.start()
+        # Wait until t1 has written its request, then start t2 while t1 is
+        # still waiting between write and read.
+        assert first_write.wait(timeout=5)
+        t2 = threading.Thread(target=run, args=("b.mp3",))
+        t2.start()
+        t2.join(timeout=10)
+        t1.join(timeout=10)
+
+        assert not errors
+        assert len(writes_seen_at_first_read) == 2
+        # The first read must have observed exactly one write. If it saw
+        # two, t2's request interleaved into t1's request/response round
+        # trip — the results-swapping bug. (The second read legitimately
+        # sees two writes: both requests have been written by then.)
+        assert writes_seen_at_first_read[0] == 1
+
+
+class TestFunASRWorkerTimeoutCleanup:
+    def test_read_timeout_kills_subprocess(self, monkeypatch):
+        monkeypatch.setattr("core.asr._FUNASR_READ_TIMEOUT", 0.1)
+
+        class BlockingStdout:
+            def readline(self):
+                # Never produces a line: simulates a hung funasr process.
+                threading.Event().wait(timeout=5)
+                return ""
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.stdout = BlockingStdout()
+        proc.kill = MagicMock()
+        worker = _FunASRWorker(python="python3")
+        worker._proc = proc
+
+        with pytest.raises(VideoSummaryError, match="输出为空"):
+            worker.transcribe(Path("a.mp3"), "paraformer-zh")
+
+        proc.kill.assert_called_once()
+        assert worker._proc is None
+
+    def test_broken_pipe_kills_subprocess(self):
+        class BrokenStdin:
+            def write(self, payload):
+                raise BrokenPipeError()
+
+            def flush(self):
+                pass
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.stdin = BrokenStdin()
+        proc.kill = MagicMock()
+        worker = _FunASRWorker(python="python3")
+        worker._proc = proc
+
+        with pytest.raises(VideoSummaryError, match="已终止"):
+            worker.transcribe(Path("a.mp3"), "paraformer-zh")
+
+        proc.kill.assert_called_once()
+        assert worker._proc is None
+
+
+class TestFunASRStderrBuffer:
+    def test_stderr_lines_are_bounded(self):
+        worker = _FunASRWorker(python="python3")
+        drain = worker._stderr_lines
+        assert hasattr(drain, "maxlen"), "stderr drain buffer must be bounded"
+        for i in range(500):
+            drain.append(f"line {i}\n")
+        assert len(drain) == drain.maxlen
 
 
 def test_transcribe_audio_forwards_progress_to_get_whisper_model(tmp_path):

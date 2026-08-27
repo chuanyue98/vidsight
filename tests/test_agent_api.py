@@ -237,6 +237,46 @@ async def test_job_manager_cancel_marks_running_job_cancelled(clean_env):
         with pytest.raises(asyncio.CancelledError):
             await jm._active_tasks[job_id]
 
+
+@pytest.mark.anyio
+async def test_cancel_after_record_saved_final_state_is_done(clean_env, tmp_path):
+    """Cancel landing after the analysis record was already saved (but
+    before the done event was yielded — e.g. during post-save archive or
+    sync work) must leave the terminal state "done", not "cancelled".
+    Otherwise the user sees "已取消", assumes nothing was imported, and
+    re-parses (re-spends LLM tokens) a record that already exists."""
+    req = AnalyzeRequest(url="https://example.com/video")
+
+    async def saved_then_trailing_work(config, bg_tasks):
+        yield {"saved": "test_vid_id"}
+        await asyncio.sleep(60)  # post-save work gets cancelled here
+
+    mock_service = MagicMock()
+    mock_service.analyze_url = saved_then_trailing_work
+
+    test_db = tmp_path / "library.db"
+    with patch("web.agent.build_analysis_service", return_value=mock_service), \
+         patch("web.app.DB_PATH", test_db):
+        from web.app import init_db
+        init_db()
+
+        jm = JobManager()
+        jm.configure_persistence(test_db)
+        job_id = jm.submit_job(req)
+        task = jm._active_tasks[job_id]
+        await asyncio.sleep(0.1)  # let the "saved" event land
+        job = await jm.cancel_job(job_id)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        from web.library import load_job
+        persisted = load_job(job_id, test_db)
+
+    assert job["status"] == "done"
+    assert persisted is not None
+    assert persisted["status"] == "done"
+    assert persisted["record_id"] == "test_vid_id"
+
 def test_api_endpoints_no_auth(clean_env, sync_client):
     # Mock submit_job and get_job
     with patch("web.agent.job_manager.submit_job", return_value="test-job-id") as mock_submit, \

@@ -54,7 +54,12 @@ from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
 from web.agent import UploadTooLargeError, job_manager, max_upload_bytes, stream_upload_to_tempfile
 from web.agent import router as agent_router
-from web.analysis import AnalysisDependencies, AnalysisService, sse_message
+from web.analysis import (
+    AnalysisDependencies,
+    AnalysisService,
+    sse_message,
+    sweep_stale_asr_temp_dirs,
+)
 from web.library import (
     AnalysisNotFound,
 )
@@ -145,6 +150,9 @@ _HTTPX_CLIENT: httpx.AsyncClient | None = None
 async def lifespan(_: FastAPI):
     await run_in_threadpool(init_db)
     await run_in_threadpool(prepare_archive_dir)
+    # Remove ASR temp dirs leaked by past crashes/kills (disconnect-path
+    # leaks are handled by schedule_asr_temp_cleanup at runtime).
+    await run_in_threadpool(sweep_stale_asr_temp_dirs)
     job_manager.configure_persistence(DB_PATH)
     await run_in_threadpool(job_manager.recover_after_restart)
     global _HTTPX_CLIENT
@@ -821,18 +829,27 @@ async def export_batch(request: Request):
 async def _annotate_in_library(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flag each item that already has a saved record, so the picker UI can
     default it to unchecked instead of re-summarizing (and re-spending LLM
-    tokens on) content that's already in the library."""
+    tokens on) content that's already in the library.
+
+    Records saved before the platform-namespaced entry_id change keep their
+    bare external_id primary key, so probe both id forms."""
     from web.library import existing_analysis_ids
 
-    candidate_ids = {
-        f"{item['platform']}:{item['external_id']}"
-        for item in items
-        if item.get("external_id") and item.get("platform")
-    }
-    existing = await run_in_threadpool(existing_analysis_ids, list(candidate_ids), DB_PATH) if candidate_ids else set()
+    def _candidate_ids(external_id: str, platform: str) -> set[str]:
+        return {f"{platform}:{external_id}", external_id}
+
+    lookup: set[str] = set()
     for item in items:
-        entry_id = f"{item['platform']}:{item['external_id']}" if item.get("external_id") and item.get("platform") else None
-        item["in_library"] = entry_id in existing if entry_id else False
+        if item.get("external_id") and item.get("platform"):
+            lookup.update(_candidate_ids(item["external_id"], item["platform"]))
+    existing = await run_in_threadpool(existing_analysis_ids, list(lookup), DB_PATH) if lookup else set()
+    for item in items:
+        if item.get("external_id") and item.get("platform"):
+            item["in_library"] = bool(
+                _candidate_ids(item["external_id"], item["platform"]) & existing
+            )
+        else:
+            item["in_library"] = False
     return items
 
 
@@ -844,9 +861,46 @@ async def resolve_playlist(request: Request):
         raise HTTPException(status_code=400, detail="请提供播放列表链接")
     zhihu_cookies = (body or {}).get("zhihu_cookies", "").strip() or None
 
+    import re as _re
+    from urllib.parse import urlparse as _urlparse
+
     from platforms.collections import resolve_collection
+    from platforms.extractors.xiaohongshu import extract_profile_note_list
     from platforms.extractors.ytdlp import extract_playlist
     from platforms.resolver import resolve_content
+
+    # --- Xiaohongshu user-profile pages ---
+    # 仅纯主页（/user/profile/{userId} 或带尾斜杠）；/user/profile/{userId}/{noteId}
+    # 是从主页复制的单条笔记链接，不属于列表页。
+    _xhs_profile = _re.search(r"/user/profile/[^/]+/?$", _urlparse(url).path)
+    if _xhs_profile:
+        try:
+            _final_url, notes = await run_in_threadpool(extract_profile_note_list, url)
+        except VideoSummaryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        items = []
+        for n in notes:
+            note_id = n.get("noteId", "")
+            note_url = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else ""
+            items.append({
+                "title": n.get("title") or "无标题",
+                "url": note_url,
+                "duration": None,
+                "thumbnail": None,
+                "platform": "xiaohongshu",
+                "external_id": note_id,
+            })
+        if not items:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "无法获取该主页的笔记列表：小红书不再向未登录访问返回笔记列表"
+                    "（主页笔记需登录后才能获取链接）。"
+                    "请在该主页打开任意笔记、复制链接后直接粘贴解析。"
+                ),
+            )
+        items = await _annotate_in_library(items)
+        return {"items": items, "platform": "xiaohongshu"}
 
     try:
         collection_items = await run_in_threadpool(resolve_collection, url, zhihu_cookies)

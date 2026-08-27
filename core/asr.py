@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ _FUNASR_FALLBACK_MODEL = "paraformer-zh"
 _FUNASR_IDLE_TIMEOUT = 300
 _FUNASR_STARTUP_TIMEOUT = 10
 _FUNASR_READ_TIMEOUT = 3600
+_FUNASR_STDERR_MAX_LINES = 200
 
 # The whisper-family tokenizer only has Traditional Chinese glyphs, so any
 # whisper backend outputs 繁体 regardless of the spoken script. Normalise to
@@ -125,11 +127,15 @@ def _check_funasr_available(python: str) -> bool:
 class _FunASRWorker:
     def __init__(self, python: str | None = None) -> None:
         self._python = python
-        self._lock = threading.Lock()
+        # RLock: transcribe() holds it for the whole request/response round
+        # trip and internally calls _ensure_alive(), which re-acquires it.
+        # Plain Lock would self-deadlock on that re-entry.
+        self._lock = threading.RLock()
         self._proc: subprocess.Popen[str] | None = None
         self._last_used = 0.0
-        # stderr drain: avoid pipe-buffer-full deadlock
-        self._stderr_lines: list[str] = []
+        # stderr drain: avoid pipe-buffer-full deadlock. Bounded so a chatty
+        # subprocess can't grow the parent's memory forever.
+        self._stderr_lines: deque[str] = deque(maxlen=_FUNASR_STDERR_MAX_LINES)
         self._stderr_thread: threading.Thread | None = None
 
     def _ensure_alive(self) -> None:
@@ -213,7 +219,7 @@ for line in sys.stdin:
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
-        self._stderr_lines = []
+        self._stderr_lines = deque(maxlen=_FUNASR_STDERR_MAX_LINES)
         stderr = proc.stderr
 
         def _drain() -> None:
@@ -250,32 +256,51 @@ for line in sys.stdin:
             return ""
         return result
 
+    def _drop_proc(self) -> None:
+        """Discard the subprocess reference, killing it first so a worker
+        abandoned mid-request (timeout, broken pipe) doesn't linger as an
+        orphan holding the multi-GB funasr model in memory."""
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.kill()
+                proc.wait(timeout=3)
+            except Exception:
+                pass
+
     def transcribe(self, audio_path: Path, model_id: str) -> list[dict[str, Any]]:
-        self._ensure_alive()
-        assert self._proc is not None
-        assert self._proc.stdin is not None
-        assert self._proc.stdout is not None
-        payload = json.dumps({"audio": str(audio_path), "model": model_id}) + "\n"
-        try:
-            self._proc.stdin.write(payload)
-            self._proc.stdin.flush()
-        except (OSError, BrokenPipeError):
-            self._proc = None
-            raise VideoSummaryError("FunASR 子进程已终止，请重试。") from None
-        self._last_used = time.time()
-        # timeout-protected readline: avoid caller blocking forever
-        line = self._read_stdout_line(timeout=_FUNASR_READ_TIMEOUT)
-        if not line:
-            stderr = "".join(self._stderr_lines)
-            self._proc = None
-            raise VideoSummaryError(f"FunASR 输出为空。{stderr[:200]}")
-        try:
-            data = json.loads(line)
-            if not isinstance(data, list):
-                raise ValueError("expected list")
-            return data
-        except json.JSONDecodeError as exc:
-            raise VideoSummaryError(f"FunASR 输出解析失败: {exc}") from exc
+        # Hold the lock for the whole write-request/read-response round trip:
+        # the protocol is single-line-in/single-line-out with no request ids,
+        # so two interleaved callers would read each other's responses (and
+        # silently swap transcription results between videos).
+        with self._lock:
+            self._ensure_alive()
+            proc = self._proc
+            assert proc is not None
+            assert proc.stdin is not None
+            assert proc.stdout is not None
+            payload = json.dumps({"audio": str(audio_path), "model": model_id}) + "\n"
+            try:
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except (OSError, BrokenPipeError):
+                self._drop_proc()
+                raise VideoSummaryError("FunASR 子进程已终止，请重试。") from None
+            self._last_used = time.time()
+            # timeout-protected readline: avoid caller blocking forever
+            line = self._read_stdout_line(timeout=_FUNASR_READ_TIMEOUT)
+            if not line:
+                stderr = "".join(self._stderr_lines)
+                self._drop_proc()
+                raise VideoSummaryError(f"FunASR 输出为空。{stderr[:200]}")
+            try:
+                data = json.loads(line)
+                if not isinstance(data, list):
+                    raise ValueError("expected list")
+                return data
+            except json.JSONDecodeError as exc:
+                raise VideoSummaryError(f"FunASR 输出解析失败: {exc}") from exc
 
     def close(self) -> None:
         with self._lock:
