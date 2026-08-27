@@ -20,6 +20,47 @@ def test_match_rejects_spoofed_hosts():
     assert not xiaohongshu.match("https://xiaohongshu.com.attacker.com/x")
 
 
+def test_extract_user_profile_returns_note_list(monkeypatch):
+    """User-profile URLs should return a ContentItem listing the user's notes."""
+    state = {
+        "user": {
+            "userPageData": {
+                "basicInfo": {
+                    "nickname": "测试用户",
+                    "avatar": "https://example.com/avatar.jpg",
+                    "desc": "这是简介",
+                },
+                "notes": [
+                    {"noteId": "abc123", "title": "第一篇笔记", "type": "note"},
+                    {"noteId": "def456", "title": "第二篇视频", "type": "video"},
+                ],
+            }
+        }
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/68935df100000000280349f4"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: state)
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/user/profile/68935df100000000280349f4")
+
+    assert item.platform == "xiaohongshu"
+    assert item.info.content_type == "profile"
+    assert item.info.author == "测试用户"
+    assert item.info.owner_pic == "https://example.com/avatar.jpg"
+    assert item.info.description == "这是简介"
+    # Transcript should list both notes
+    transcript = item.transcript[0].text
+    assert "测试用户" in transcript
+    assert "第一篇笔记" in transcript
+    assert "第二篇视频" in transcript
+    assert "2 条笔记" in transcript
+    # Blocks should exist
+    assert item.blocks is not None
+    assert len(item.blocks) > 0
+
+
 def test_parse_note_id_from_path():
     assert (
         xiaohongshu.parse_note_id("https://www.xiaohongshu.com/explore/6512abcdef0123")
@@ -455,3 +496,198 @@ def test_extract_image_note_logs_and_swallows_ocr_failure(monkeypatch, caplog):
     assert any("ocrfail" in record.message for record in caplog.records)
     # OCR failure degrades gracefully to desc-only text instead of crashing.
     assert "正文内容" in item.transcript[0].text
+
+
+# --- Profile extraction tests ---
+
+
+def test_find_note_list_from_user_page_data():
+    state = {
+        "user": {
+            "userPageData": {
+                "notes": [
+                    {"noteId": "a1", "title": "笔记A"},
+                    {"noteId": "b2", "title": "笔记B"},
+                ]
+            }
+        }
+    }
+    result = xiaohongshu._find_note_list(state)
+    assert len(result) == 2
+    assert result[0]["noteId"] == "a1"
+    assert result[1]["noteId"] == "b2"
+
+
+def test_find_note_list_from_user_notes():
+    state = {
+        "user": {
+            "notes": [{"noteId": "x1", "title": "X"}]
+        }
+    }
+    result = xiaohongshu._find_note_list(state)
+    assert len(result) == 1
+    assert result[0]["noteId"] == "x1"
+
+
+def test_find_note_list_from_note_detail_map():
+    state = {
+        "note": {
+            "noteDetailMap": {
+                "id1": {"note": {"noteId": "id1", "title": "MapNote"}},
+            }
+        }
+    }
+    result = xiaohongshu._find_note_list(state)
+    assert len(result) == 1
+    assert result[0]["noteId"] == "id1"
+
+
+def test_find_note_list_empty():
+    assert xiaohongshu._find_note_list({}) == []
+    assert xiaohongshu._find_note_list({"user": {}}) == []
+
+
+def test_clean_note_list_skips_invalid():
+    notes = [
+        {"noteId": "ok1", "title": "OK"},
+        {},  # no noteId
+        "string",  # not a dict
+        {"id": "ok2", "title": "OK2"},
+    ]
+    result = xiaohongshu._clean_note_list(notes)
+    assert len(result) == 2
+    assert result[0]["noteId"] == "ok1"
+    assert result[1]["noteId"] == "ok2"
+
+
+def test_clean_note_list_infers_video_type():
+    # When "type" is absent, it should infer from the presence of "video" key.
+    notes = [
+        {"noteId": "v1", "video": {}},
+        {"noteId": "n1"},
+        {"noteId": "v2", "type": "video"},
+        {"noteId": "n2", "type": "note"},
+    ]
+    result = xiaohongshu._clean_note_list(notes)
+    assert result[0]["type"] == "video"  # inferred from video key
+    assert result[1]["type"] == "note"   # no video key
+    assert result[2]["type"] == "video"  # explicit type
+    assert result[3]["type"] == "note"   # explicit type
+
+
+def test_extract_profile_empty_notes(monkeypatch):
+    """Profile with zero notes should still return a valid ContentItem."""
+    state = {
+        "user": {
+            "userPageData": {
+                "basicInfo": {"nickname": "空主页"},
+                "notes": [],
+            }
+        }
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/empty"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: state)
+
+    item = xiaohongshu.extract("https://www.xiaohongshu.com/user/profile/empty")
+    assert item.info.content_type == "profile"
+    assert "0 条笔记" in item.transcript[0].text
+
+
+def test_extract_short_link_redirecting_to_profile(monkeypatch):
+    """A share short link (xhslink.com) that redirects to a user profile should
+    be treated as a note list, not a single note."""
+    state = {
+        "user": {
+            "userPageData": {
+                "basicInfo": {"nickname": "测试用户"},
+                "notes": [{"noteId": "n1", "title": "笔记1"}],
+            }
+        }
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/abc123"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: state)
+
+    item = xiaohongshu.extract("http://xhslink.com/a/xyz")
+    assert item.info.content_type == "profile"
+    assert item.info.title == "测试用户的主页"
+    assert "笔记1" in item.transcript[0].text
+
+
+def test_extract_expired_token_redirect_raises_clear_error(monkeypatch):
+    """An expired xsec_token redirects the profile page to a login/error shell;
+    the extractor should raise the clear expired-link hint instead of a
+    confusing "no INITIAL_STATE" error."""
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: (
+            "<html></html>",
+            "https://www.xiaohongshu.com/website-login/error?redirectPath=https%3A%2F%2Fwww.xiaohongshu.com%2Fuser%2Fprofile%2Fx",
+        ),
+    )
+    with pytest.raises(VideoSummaryError, match="已失效或需要登录"):
+        xiaohongshu.extract("https://www.xiaohongshu.com/user/profile/deadbeef0000000000000001")
+
+
+def test_extract_profile_style_note_url_uses_note_path(monkeypatch):
+    """/user/profile/{userId}/{noteId} is a single-note link copied from the
+    profile page, NOT a profile page — extract() must parse the note."""
+    state = {
+        "note": {
+            "noteDetailMap": {
+                "6a7b08d400000000280091d8": {
+                    "note": {
+                        "noteId": "6a7b08d400000000280091d8",
+                        "title": "单条笔记标题",
+                        "desc": "正文内容",
+                        "user": {"nickname": "婆婆不内耗"},
+                        "imageList": [],
+                    }
+                }
+            }
+        }
+    }
+    monkeypatch.setattr(xiaohongshu, "fetch_page", lambda url: ("<html></html>", url))
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: state)
+
+    item = xiaohongshu.extract(
+        "https://www.xiaohongshu.com/user/profile/6959e9a3000000000300d3d9/"
+        "6a7b08d400000000280091d8?xsec_token=abc"
+    )
+    assert item.info.content_type == "note"
+    assert item.info.title == "单条笔记标题"
+    assert item.info.author == "婆婆不内耗"
+    assert item.info.external_id == "6a7b08d400000000280091d8"
+
+
+def test_extract_profile_note_list_helper(monkeypatch):
+    """extract_profile_note_list returns (final_url, cleaned notes) for the
+    playlist resolver without building a full ContentItem."""
+    state = {
+        "user": {
+            "userPageData": {
+                "basicInfo": {"nickname": "用户"},
+                "notes": [
+                    {"noteId": "a1", "title": "笔记A"},
+                    {"noteId": "b2", "title": "笔记B", "type": "video"},
+                ],
+            }
+        }
+    }
+    monkeypatch.setattr(
+        xiaohongshu, "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/user/profile/xyz"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: state)
+
+    final_url, notes = xiaohongshu.extract_profile_note_list(
+        "https://www.xiaohongshu.com/user/profile/xyz"
+    )
+    assert final_url == "https://www.xiaohongshu.com/user/profile/xyz"
+    assert [n["noteId"] for n in notes] == ["a1", "b2"]
+    assert notes[1]["type"] == "video"

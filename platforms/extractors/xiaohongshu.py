@@ -26,8 +26,40 @@ def match(url: str) -> bool:
     return parsed.netloc.endswith("xiaohongshu.com") or parsed.netloc.endswith("xhslink.com")
 
 
+# 精确匹配纯主页（/user/profile/{userId} 或带尾斜杠）。从主页复制的单条
+# 笔记链接形如 /user/profile/{userId}/{noteId}，必须走单条笔记解析。
+_USER_PROFILE_RE = re.compile(r"/user/profile/[^/]+/?$")
+
+# 链接中的 xsec_token 会过期：过期后小红书把页面重定向到登录/错误壳页。
+_LOGIN_ERROR_HINT = (
+    "小红书链接已失效或需要登录。请在浏览器中打开原页面，重新复制链接后再试"
+    "（链接中的临时 token 会过期）。"
+)
+
+
+def _check_page_ok(final_url: str) -> None:
+    """Raise a clear error when the request redirected to a login/error shell
+    (expired xsec_token) instead of the real content page."""
+    path = urllib.parse.urlparse(final_url).path
+    if "website-login" in path or path.startswith("/login"):
+        raise VideoSummaryError(_LOGIN_ERROR_HINT)
+
+
 def extract(url: str) -> ContentItem:
+    # User-profile pages list a user's notes but don't embed a single note's
+    # content.  Handle them by returning a structured note list.
+    if _USER_PROFILE_RE.search(urllib.parse.urlparse(url).path):
+        return _extract_profile(url)
+
     page_html, final_url = fetch_page(url)
+    _check_page_ok(final_url)
+
+    # Share short links (xhslink.com) redirect to the real page; when the
+    # redirect target is a user profile, route to the note-list extractor
+    # instead of trying (and failing) to read a single note from it.
+    if _USER_PROFILE_RE.search(urllib.parse.urlparse(final_url).path):
+        return _extract_profile(final_url, page_html=page_html)
+
     state = extract_initial_state(page_html)
     note = extract_note(state)
 
@@ -115,6 +147,201 @@ def extract(url: str) -> ContentItem:
         transcript_source=transcript_source,
         requires_asr=False,
     )
+
+
+def _extract_profile(url: str, page_html: str | None = None) -> ContentItem:
+    """Extract a user profile page: user info + note list.
+
+    The profile INITIAL_STATE embeds note cards under various keys.  We try
+    several common paths and build a "profile" ContentItem whose *transcript*
+    lists every visible note with a clickable link.
+
+    ``page_html`` may be passed in when the caller already fetched the page
+    (e.g. extract() followed a share short-link redirect to a profile) so the
+    page isn't downloaded twice.
+    """
+    if page_html is None:
+        page_html, final_url = fetch_page(url)
+    else:
+        final_url = url
+    _check_page_ok(final_url)
+    state = extract_initial_state(page_html)
+
+    # ── user info ──────────────────────────────────────────────────────
+    user_info = (
+        (state.get("user") or {}).get("userPageData") or
+        (state.get("user") or {}).get("userInfo") or
+        state.get("userProfile") or
+        {}
+    )
+    if not isinstance(user_info, dict):
+        user_info = {}
+    # The note list may be nested under different keys depending on the
+    # page variant (web / mobile-web / SSR).
+    user_data = user_info.get("basicInfo") if isinstance(user_info.get("basicInfo"), dict) else {}
+    nickname = (
+        user_data.get("nickname")
+        or user_info.get("nickname")
+        or "小红书用户"
+    )
+    avatar = upgrade_scheme(
+        user_data.get("avatar")
+        or user_info.get("avatar")
+    )
+    desc = clean_text(user_data.get("desc") or user_info.get("desc") or "")
+
+    # ── note list ──────────────────────────────────────────────────────
+    note_list = _find_note_list(state)
+
+    # ── build transcript (plain text list of notes) ─────────────────────
+    lines: list[str] = []
+    if desc:
+        lines.append(f"{nickname}：{desc}")
+    else:
+        lines.append(f"{nickname}的主页")
+    lines.append("")  # blank separator
+    lines.append(f"共 {len(note_list)} 条笔记：")
+    lines.append("")
+    for i, n in enumerate(note_list, 1):
+        title = clean_text(n.get("title") or "无标题")
+        note_id = n.get("noteId") or n.get("id") or ""
+        link = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else ""
+        tag = "📹" if n.get("type") == "video" else "📝"
+        lines.append(f"{i}. {tag} {title}")
+        if link:
+            lines.append(f"   {link}")
+
+    transcript_text = "\n".join(lines)
+
+    # ── build blocks for the reading panel ──────────────────────────────
+    blocks: list[dict] = []
+    blocks.append({"type": "text", "text": f"👤 {nickname}"})
+    if desc:
+        blocks.append({"type": "text", "text": desc})
+    blocks.append({"type": "text", "text": ""})
+    blocks.append({"type": "text", "text": f"📋 共 {len(note_list)} 条笔记"})
+    blocks.append({"type": "text", "text": ""})
+    for i, n in enumerate(note_list, 1):
+        title = clean_text(n.get("title") or "无标题")
+        note_id = n.get("noteId") or n.get("id") or ""
+        link = f"https://www.xiaohongshu.com/explore/{note_id}" if note_id else ""
+        tag = "📹" if n.get("type") == "video" else "📝"
+        # Add cover image block if available
+        cover = n.get("cover") or n.get("imageList")
+        if isinstance(cover, list) and cover:
+            first_img = cover[0]
+            if isinstance(first_img, dict):
+                img_url = pick_image_url(first_img)
+                if img_url:
+                    blocks.append({"type": "image", "src": img_url})
+        blocks.append({"type": "text", "text": f"{i}. {tag} {title}"})
+        if link:
+            blocks.append({"type": "text", "text": f"   链接：{link}"})
+
+    info = ContentInfo(
+        title=f"{nickname}的主页",
+        content_type="profile",
+        author=nickname,
+        owner=nickname,
+        owner_pic=avatar,
+        description=desc or None,
+        embed_url=final_url,
+        metadata={"note_count": len(note_list)},
+        pic=avatar,
+    )
+
+    return ContentItem(
+        platform="xiaohongshu",
+        info=info,
+        source_url=final_url,
+        media_url=final_url,
+        embed_url=final_url,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=transcript_text)],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def extract_profile_note_list(url: str) -> tuple[str, list[dict]]:
+    """Fetch a profile URL (following redirects) and return the cleaned note list.
+
+    Used by the playlist resolver to power the note-list picker without
+    building a full ContentItem.  Raises VideoSummaryError when the page has
+    no embedded note list (e.g. an anti-bot wall).
+    """
+    page_html, final_url = fetch_page(url)
+    _check_page_ok(final_url)
+    state = extract_initial_state(page_html)
+    return final_url, _clean_note_list(_find_note_list(state))
+
+
+def _find_note_list(state: dict) -> list[dict]:
+    """Walk common INITIAL_STATE paths to locate the user's note list."""
+    # Path 1: state.user.userPageData.notes
+    user_page = state.get("user") or {}
+    if isinstance(user_page, dict):
+        page_data = user_page.get("userPageData")
+        if isinstance(page_data, dict):
+            notes = page_data.get("notes") or page_data.get("noteList")
+            if isinstance(notes, list):
+                return _clean_note_list(notes)
+
+    # Path 2: state.user.notes (flat)
+    if isinstance(user_page, dict):
+        notes = user_page.get("notes") or user_page.get("noteList")
+        if isinstance(notes, list):
+            return _clean_note_list(notes)
+
+    # Path 3: state.note.noteList / state.note.noteDetailMap (profile-adjacent)
+    note_section = state.get("note") or {}
+    if isinstance(note_section, dict):
+        note_list = note_section.get("noteList")
+        if isinstance(note_list, list):
+            return _clean_note_list(note_list)
+        detail_map = note_section.get("noteDetailMap")
+        if isinstance(detail_map, dict):
+            notes = [v.get("note") for v in detail_map.values() if isinstance(v, dict)]
+            notes = [n for n in notes if isinstance(n, dict)]
+            if notes:
+                return _clean_note_list(notes)
+
+    # Path 4: state.userProfile
+    profile = state.get("userProfile") or {}
+    if isinstance(profile, dict):
+        notes = profile.get("notes") or profile.get("noteList")
+        if isinstance(notes, list):
+            return _clean_note_list(notes)
+
+    return []
+
+
+def _clean_note_list(notes: list) -> list[dict]:
+    """Normalise note dicts to a uniform shape (noteId, title, type, cover)."""
+    cleaned: list[dict] = []
+    for n in notes:
+        if not isinstance(n, dict):
+            continue
+        note_id = n.get("noteId") or n.get("id") or n.get("note_id")
+        if not note_id:
+            continue
+        # Normalise cover: may be a list of image dicts or a plain URL string.
+        cover_raw = n.get("cover") or n.get("imageList")
+        cover = cover_raw
+        if isinstance(cover_raw, list) and cover_raw:
+            cover = cover_raw  # keep as-is; _extract_profile handles it
+        elif isinstance(cover_raw, str):
+            cover = [{"urlDefault": cover_raw}]  # wrap for pick_image_url
+        note_type = n.get("type")
+        if not note_type:
+            note_type = "video" if "video" in n else "note"
+        cleaned.append({
+            "noteId": str(note_id),
+            "title": n.get("title") or n.get("displayTitle") or "",
+            "type": note_type,
+            "cover": cover,
+        })
+    return cleaned
 
 
 def build_blocks(desc: str, images: list[str]) -> list[dict]:
