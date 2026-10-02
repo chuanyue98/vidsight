@@ -248,7 +248,7 @@ def test_get_subtitle_url_api_error(monkeypatch):
     monkeypatch.setattr(
         bilibili, "fetch_text", lambda url, **kw: json.dumps({"code": -1, "message": "error"}),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(VideoSummaryError, match="字幕接口返回错误"):
         bilibili.get_subtitle_url(info)
 
@@ -260,7 +260,7 @@ def test_get_subtitle_url_no_subtitles(monkeypatch):
             "data": {"subtitle": {"subtitles": []}},
         }),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(MissingSubtitleError, match="该视频没有公开字幕"):
         bilibili.get_subtitle_url(info)
 
@@ -272,7 +272,7 @@ def test_get_subtitle_url_no_subtitles_key(monkeypatch):
             "data": {},
         }),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(MissingSubtitleError, match="该视频没有公开字幕"):
         bilibili.get_subtitle_url(info)
 
@@ -284,7 +284,7 @@ def test_get_subtitle_url_missing_subtitle_url(monkeypatch):
             "data": {"subtitle": {"subtitles": [{"lan": "en"}]}},
         }),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(VideoSummaryError, match="没有可下载的字幕地址"):
         bilibili.get_subtitle_url(info)
 
@@ -296,7 +296,7 @@ def test_get_subtitle_url_protocol_relative(monkeypatch):
             "data": {"subtitle": {"subtitles": [{"lan": "en", "subtitle_url": "//example.com/sub.json"}]}},
         }),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     result = bilibili.get_subtitle_url(info)
     assert result == "https://example.com/sub.json"
 
@@ -316,7 +316,7 @@ def test_get_subtitle_url_prefers_chinese(monkeypatch):
             },
         }),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     result = bilibili.get_subtitle_url(info)
     assert result == "https://example.com/zh.json"
 
@@ -335,7 +335,7 @@ def test_get_subtitle_url_falls_back_to_first(monkeypatch):
             },
         }),
     )
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     result = bilibili.get_subtitle_url(info)
     assert result == "https://example.com/en.json"
 
@@ -350,7 +350,7 @@ def test_load_subtitles_success(monkeypatch):
 
     monkeypatch.setattr(bilibili, "fetch_text", fake_fetch)
 
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
 
     sub_url = "https://example.com/sub.json"
     responses[sub_url] = json.dumps({
@@ -377,7 +377,7 @@ def test_load_subtitles_filters_empty_content(monkeypatch):
 
     monkeypatch.setattr(bilibili, "fetch_text", fake_fetch)
 
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
 
     sub_url = "https://example.com/sub.json"
     responses[sub_url] = json.dumps({
@@ -398,7 +398,7 @@ def test_load_subtitles_filters_empty_content(monkeypatch):
 def test_load_subtitles_empty_body_raises(monkeypatch):
     monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: json.dumps({"body": []}))
     monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i: "https://example.com/sub.json")
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(VideoSummaryError, match="字幕文件为空"):
         bilibili.load_bilibili_subtitles(info)
 
@@ -406,7 +406,7 @@ def test_load_subtitles_empty_body_raises(monkeypatch):
 def test_load_subtitles_no_body_key_raises(monkeypatch):
     monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: json.dumps({}))
     monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i: "https://example.com/sub.json")
-    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(VideoSummaryError, match="字幕文件为空"):
         bilibili.load_bilibili_subtitles(info)
 
@@ -457,6 +457,7 @@ def test_extract_full_success(monkeypatch):
                 "code": 0,
                 "data": {
                     "bvid": "BV1xx",
+                    "aid": 1,
                     "title": "Test",
                     "desc": "Description",
                     "pic": "https://example.com/pic.jpg",
@@ -465,7 +466,7 @@ def test_extract_full_success(monkeypatch):
                     "pages": [{"page": 1, "part": "P1", "duration": 120, "cid": 100}],
                 },
             })
-        if "api.bilibili.com/x/player/v2" in url:
+        if "api.bilibili.com/x/v2/dm/view" in url:
             return json.dumps({
                 "code": 0,
                 "data": {
@@ -500,6 +501,7 @@ def test_extract_missing_subtitle_falls_to_asr(monkeypatch):
                 "code": 0,
                 "data": {
                     "bvid": "BV1xx",
+                    "aid": 1,
                     "title": "Test",
                     "desc": "",
                     "pic": "https://example.com/pic.jpg",
@@ -508,7 +510,7 @@ def test_extract_missing_subtitle_falls_to_asr(monkeypatch):
                     "pages": [{"page": 1, "part": "P1", "duration": 120, "cid": 100}],
                 },
             })
-        if "api.bilibili.com/x/player/v2" in url:
+        if "api.bilibili.com/x/v2/dm/view" in url:
             return json.dumps({
                 "code": 0,
                 "data": {"subtitle": {"subtitles": []}},
@@ -539,3 +541,30 @@ class _MockOpener:
             def __exit__(self_, *a):
                 pass
         return _MockResponse()
+
+
+def test_get_subtitle_url_uses_anonymous_dm_view(monkeypatch):
+    seen = {}
+
+    def fake_fetch(url, **kw):
+        seen["url"], seen["kw"] = url, kw
+        return json.dumps({
+            "code": 0,
+            "data": {"subtitle": {"subtitles": [
+                {"lan": "ai-zh", "subtitle_url": "http://aisubtitle.hdslb.com/ai.json"},
+                {"lan": "zh", "subtitle_url": "http://aisubtitle.hdslb.com/cc.json"},
+            ]}},
+        })
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_fetch)
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 7, "cid": 100})
+    # Uploader CC beats the AI track, and http:// is upgraded.
+    assert bilibili.get_subtitle_url(info) == "https://aisubtitle.hdslb.com/cc.json"
+    assert seen["url"] == "https://api.bilibili.com/x/v2/dm/view?type=1&oid=100&pid=7"
+    assert "headers" not in seen["kw"]
+
+
+def test_get_subtitle_url_missing_aid():
+    info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "cid": 100})
+    with pytest.raises(VideoSummaryError, match="缺少 Bilibili 视频标识符"):
+        bilibili.get_subtitle_url(info)

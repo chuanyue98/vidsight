@@ -152,11 +152,14 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
 
 def get_subtitle_url(info: ContentInfo) -> str:
     meta = info.metadata or {}
-    bvid, cid = meta.get("bvid"), meta.get("cid")
-    if not bvid or not cid:
-        raise VideoSummaryError("缺少 Bilibili 视频标识符 (bvid/cid)。")
-    api = "https://api.bilibili.com/x/player/v2?" + urllib.parse.urlencode(
-        {"bvid": bvid, "cid": cid}
+    bvid, aid, cid = meta.get("bvid"), meta.get("aid"), meta.get("cid")
+    if not bvid or not aid or not cid:
+        raise VideoSummaryError("缺少 Bilibili 视频标识符 (bvid/aid/cid)。")
+    # x/player/v2 (and its wbi/v2 successor) only list subtitles for logged-in
+    # callers now; the danmaku view endpoint still returns the same
+    # data.subtitle block anonymously.
+    api = "https://api.bilibili.com/x/v2/dm/view?" + urllib.parse.urlencode(
+        {"type": 1, "oid": cid, "pid": aid}
     )
     payload = _fetch_json(api, referer=f"https://www.bilibili.com/video/{bvid}")
     if payload.get("code") != 0:
@@ -166,18 +169,19 @@ def get_subtitle_url(info: ContentInfo) -> str:
     if not subtitles:
         raise MissingSubtitleError("该视频没有公开字幕。")
 
-    preferred = None
-    for subtitle in subtitles:
-        lan = str(subtitle.get("lan") or "").lower()
-        if lan in {"zh-cn", "zh-hans", "ai-zh"}:
-            preferred = subtitle
-            break
-    preferred = preferred or subtitles[0]
+    # Uploader-made Chinese CC first, then the AI-generated Chinese track.
+    by_lan = {str(sub.get("lan") or "").lower(): sub for sub in subtitles}
+    preferred = next(
+        (by_lan[lan] for lan in ("zh-cn", "zh-hans", "zh", "ai-zh") if lan in by_lan),
+        subtitles[0],
+    )
     subtitle_url = preferred.get("subtitle_url")
     if not subtitle_url:
         raise VideoSummaryError("字幕列表存在，但没有可下载的字幕地址。")
     if subtitle_url.startswith("//"):
         subtitle_url = "https:" + subtitle_url
+    elif subtitle_url.startswith("http://"):
+        subtitle_url = "https://" + subtitle_url[len("http://"):]
     return subtitle_url
 
 

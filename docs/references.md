@@ -60,9 +60,15 @@ URL。具体可参考/复用哪些开源项目见下节。
 - **bilibili-rag** — https://github.com/via007/bilibili-rag — B站收藏夹 → ASR → ChromaDB →
   RAG 对话问答（FastAPI + Next.js，1.2k★，记录于 2026-07-17）。整体是云端 DashScope ASR + 向量
   RAG，和本项目本地优先的定位不符，不整体照搬；但有两处可复用的技术点：
-  - `app/services/wbi.py` —— WBI 签名（mixin-key + `w_rid`/`wts`）。目前
-    `platforms/extractors/bilibili.py` 调用的 `x/web-interface/view`、`x/player/v2` 还是未签名的，
-    能正常工作；一旦 B 站收紧到需要签名，这是现成的移植参考。
+  - `app/services/wbi.py` —— WBI 签名（mixin-key + `w_rid`/`wts`）。目前用不上，留作备用。
+    **字幕现状（验证于 2026-10-02）**：`x/player/v2` 和它的新版 `x/player/wbi/v2` 都只对登录用户
+    返回字幕（匿名时 `need_login_subtitle: true` + 空列表，见
+    [bilibili-API-collect #778](https://github.com/SocialSisterYi/bilibili-API-collect/issues/778)、
+    yt-dlp PR #11708）。现在改走弹幕元数据接口
+    `x/v2/dm/view?type=1&oid={cid}&pid={aid}`：匿名、无签名、无 Cookie，返回同样的
+    `data.subtitle.subtitles` 结构（含 `ai-zh` AI 字幕），字幕 JSON 也能匿名下载。实测热门榜 8 个视频
+    7 个拿到字幕（另 1 个本身无字幕）。这个接口没有官方文档；哪天它也要求登录，备选是 `wbi/v2` +
+    `SESSDATA` Cookie（但产品上倾向不让用户配 Cookie）。`x/web-interface/view` 目前仍未签名可用。
   - `app/services/asr.py` 里的音频 403 兜底：cookie 下载 → ffmpeg 转码 → 上传转写，思路和下面
     抖音的无签名兜底一致，用于 B 站音频直链不可达的情况。
 
