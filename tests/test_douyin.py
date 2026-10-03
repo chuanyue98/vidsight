@@ -210,14 +210,58 @@ def test_fetch_detail_combines_errors_when_both_fail(monkeypatch):
     def api_fails(aweme_id):
         raise douyin.VideoSummaryError("详情接口失败")
 
+    def browser_fails(aweme_id):
+        raise douyin.VideoSummaryError("浏览器失败")
+
     monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
     monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "<html>风控页面</html>")
+    monkeypatch.setattr(douyin, "_playwright_available", lambda: True)
+    monkeypatch.setattr(douyin, "fetch_detail_from_browser", browser_fails)
     try:
         douyin.fetch_detail("123")
         assert False, "should raise"
     except douyin.VideoSummaryError as exc:
         assert "详情接口失败" in str(exc)
         assert "分享页" in str(exc)
+        assert "浏览器失败" in str(exc)
+
+
+def test_fetch_detail_falls_back_to_browser(monkeypatch):
+    def api_fails(aweme_id):
+        raise douyin.VideoSummaryError("Blocked by ArgusSecurityPlugin")
+
+    monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "<html>风控页面</html>")
+    monkeypatch.setattr(douyin, "_playwright_available", lambda: True)
+    monkeypatch.setattr(douyin, "fetch_detail_from_browser", lambda aweme_id: {"desc": f"浏览器{aweme_id}"})
+    assert douyin.fetch_detail("42") == {"desc": "浏览器42"}
+
+
+def test_fetch_detail_without_playwright_gives_install_hint(monkeypatch):
+    def api_fails(aweme_id):
+        raise douyin.VideoSummaryError("详情接口失败")
+
+    monkeypatch.setattr(douyin, "fetch_detail_from_api", api_fails)
+    monkeypatch.setattr(douyin, "fetch_text", lambda url, **kw: "<html>风控页面</html>")
+    monkeypatch.setattr(douyin, "_playwright_available", lambda: False)
+    with pytest.raises(douyin.VideoSummaryError, match="playwright install chromium"):
+        douyin.fetch_detail("123")
+
+
+def test_is_detail_response_matches_only_this_aweme():
+    base = "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp"
+    assert douyin._is_detail_response(f"{base}&aweme_id=111&a_bogus=x", "111")
+    assert not douyin._is_detail_response(f"{base}&aweme_id=222", "111")
+    assert not douyin._is_detail_response("https://www.douyin.com/aweme/v1/web/social/count?aweme_id=111", "111")
+
+
+def test_detail_from_body():
+    assert douyin._detail_from_body(b"") is None
+    assert douyin._detail_from_body(b"not json") is None
+    assert douyin._detail_from_body(b"[]") is None
+    assert douyin._detail_from_body(b'{"status_code": 0}') is None
+    body = json.dumps({"aweme_detail": {"desc": "标题"}}, ensure_ascii=False).encode()
+    assert douyin._detail_from_body(body) == {"desc": "标题"}
 
 
 def test_share_page_with_semicolon(monkeypatch):

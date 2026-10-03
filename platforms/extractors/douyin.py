@@ -248,13 +248,32 @@ def follow_short_link(url: str) -> str:
 
 
 def fetch_detail(aweme_id: str) -> dict:
+    """Try the cheap plain-HTTP paths first, then the headless browser.
+
+    Since 2026-09 the detail API sits behind Douyin's ArgusSecurityPlugin and
+    403s every client that can't produce a browser-grade fingerprint
+    (uifid/verifyFp/a_bogus/x-tt-argus), and the share page has been an empty
+    shell since 2026-08 — so in practice the browser path carries extraction.
+    The HTTP paths stay first because they cost one request each and come
+    back to life whenever Douyin loosens either gate.
+    """
     try:
         return fetch_detail_from_api(aweme_id)
     except VideoSummaryError as api_error:
         try:
             return fetch_detail_from_share_page(aweme_id)
         except VideoSummaryError as share_error:
-            raise VideoSummaryError(f"{api_error}（分享页回退也失败: {share_error}）") from share_error
+            if not _playwright_available():
+                raise VideoSummaryError(
+                    f"{api_error}（分享页回退也失败: {share_error}）\n"
+                    f"抖音现在需要无头浏览器才能提取，请先安装：{_PLAYWRIGHT_INSTALL_HINT}"
+                ) from share_error
+            try:
+                return fetch_detail_from_browser(aweme_id)
+            except VideoSummaryError as browser_error:
+                raise VideoSummaryError(
+                    f"{api_error}（分享页回退也失败: {share_error}；无头浏览器也失败: {browser_error}）"
+                ) from browser_error
 
 
 def fetch_detail_from_api(aweme_id: str) -> dict:
@@ -370,6 +389,103 @@ def fetch_detail_from_share_page(aweme_id: str) -> dict:
     raise VideoSummaryError("抖音分享页未返回作品信息（可能已被删除）。")
 
 
+# The video page's own JS signs and sends the detail request (a_bogus, uifid,
+# verifyFp, x-tt-argus — everything Argus checks), so we only have to load the
+# page and read that response. Douyin fires it twice; either copy will do.
+_BROWSER_DETAIL_TIMEOUT_MS = 20_000
+
+
+def fetch_detail_from_browser(aweme_id: str) -> dict:
+    """Load ``douyin.com/video/{id}`` in headless Chromium and capture the
+    ``aweme_detail`` the page fetches for itself (verified 2026-10-03)."""
+    from playwright.sync_api import sync_playwright
+
+    page_url = f"https://www.douyin.com/video/{aweme_id}"
+    cookies = _browser_cookies()
+    responses: list[Any] = []
+    try:
+        with _BROWSER_SEMAPHORE, sync_playwright() as p:
+            browser = p.chromium.launch(
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            try:
+                context = browser.new_context(
+                    user_agent=_browser_user_agent(browser),
+                    viewport={"width": 1280, "height": 900},
+                    locale="zh-CN",
+                )
+                if cookies:
+                    context.add_cookies(cookies)
+                page = context.new_page()
+                page.on(
+                    "response",
+                    lambda r: responses.append(r) if _is_detail_response(r.url, aweme_id) else None,
+                )
+                page.goto(page_url, wait_until="domcontentloaded", timeout=60_000)
+                waited = 0
+                while waited < _BROWSER_DETAIL_TIMEOUT_MS:
+                    for response in responses:
+                        detail = _detail_from_body(_safe_body(response))
+                        if detail is not None:
+                            return detail
+                    page.wait_for_timeout(250)
+                    waited += 250
+            finally:
+                browser.close()
+    except VideoSummaryError:
+        raise
+    except Exception as exc:
+        message = str(exc)
+        hint = ""
+        if "Executable doesn't exist" in message or "playwright install" in message:
+            hint = f"\n请先安装浏览器内核：{_PLAYWRIGHT_INSTALL_HINT}"
+        raise VideoSummaryError(f"无头浏览器加载抖音页面失败：{message}{hint}") from exc
+
+    if responses:
+        raise VideoSummaryError("抖音页面的详情请求返回为空（可能被风控拦截或作品已删除）。")
+    raise VideoSummaryError("抖音页面没有发出详情请求（可能作品已删除或页面结构变了）。")
+
+
+def _browser_user_agent(browser: Any) -> str:
+    """The browser's real UA minus the ``Headless`` marker.
+
+    Argus cross-checks the UA against the JS-visible platform: spoofing a
+    Windows UA from Linux Chromium gets an empty detail body, while the
+    native UA passes (verified 2026-10-03). So keep the native OS/version and
+    only drop the token that names headless mode.
+    """
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        native = page.evaluate("navigator.userAgent")
+    finally:
+        context.close()
+    return str(native).replace("HeadlessChrome", "Chrome")
+
+
+def _is_detail_response(url: str, aweme_id: str) -> bool:
+    return "/aweme/v1/web/aweme/detail/" in url and f"aweme_id={aweme_id}" in url
+
+
+def _safe_body(response: Any) -> bytes:
+    try:
+        return response.body()
+    except Exception:
+        return b""
+
+
+def _detail_from_body(body: bytes) -> dict | None:
+    if not body:
+        return None
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    detail = payload.get("aweme_detail") if isinstance(payload, dict) else None
+    return detail if isinstance(detail, dict) else None
+
+
 def article_markdown(detail: dict) -> str | None:
     article_info = detail.get("article_info")
     if not isinstance(article_info, dict):
@@ -473,11 +589,11 @@ _MAX_USER_POSTS = 500
 _USER_POSTS_TTL = 1800  # seconds; repeat resolves of the same homepage hit the cache
 _USER_POSTS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _USER_POSTS_LOCK = threading.Lock()
-# Serialise headless browser sessions: each one is a full Chromium (hundreds
-# of MB), so concurrent homepage resolves must queue instead of multiplying
-# memory use. A plain Semaphore(1) rather than a Lock so a future raise of
-# the ceiling is a one-character change.
-_USER_POSTS_BROWSER_SEMAPHORE = threading.Semaphore(1)
+# Serialise headless browser sessions (homepage lists and single-video
+# details alike): each one is a full Chromium (hundreds of MB), so concurrent
+# resolves must queue instead of multiplying memory use. A plain Semaphore(1)
+# rather than a Lock so a future raise of the ceiling is a one-character change.
+_BROWSER_SEMAPHORE = threading.Semaphore(1)
 
 # Paginates the post API from inside the loaded page. The browser session
 # (cookies set by the homepage visit + Douyin's own JS) is what makes the
@@ -583,7 +699,7 @@ def fetch_user_posts(
     user_url = f"https://www.douyin.com/user/{sec_user_id}"
     cookies = _browser_cookies(raw_cookies)
     try:
-        with _USER_POSTS_BROWSER_SEMAPHORE:
+        with _BROWSER_SEMAPHORE:
             # Double-checked cache: an earlier resolve of this homepage may
             # have finished while we waited for the semaphore.
             with _USER_POSTS_LOCK:

@@ -96,6 +96,20 @@ URL。具体可参考/复用哪些开源项目见下节。
 `platforms/extractors/douyin.py` 的兜底逻辑（PR #31）。如果分享页也收紧了，就得在
 `platforms/signing.py` 那个 seam 里接一个真正的 a_bogus 签名器（MediaCrawler 有参考实现）。
 
+**抖音单视频现状（验证于 2026-10-03）：** 上面两条无签名路径都已失效。分享页从 2026-08 起只回
+空壳（没有 `videoInfoRes`）；匿名 ttwid 调详情接口从 2026-09 起被边缘网关 **ArgusSecurityPlugin**
+直接 403：缺 uifid 时响应体是 `Blocked by ArgusSecurityPlugin Uifid Not Found`，补了 uifid 后变成
+`... Signature Not Found`。后者容易误判成 a_bogus 问题，其实是缺 `x-tt-argus` 头。
+MediaCrawler 的修法（`cf513e7` 补 `uifid`/`verifyFp`/`fp` 参数、`380b426` 补 `x-tt-argus: 1`
+头，参考 f2 issue #443）是叠加在它**已有的 a_bogus 签名 + 真浏览器 Cookie** 之上的。我们这边匿名
+ttwid 加上这些参数和头、甚至用旧的完整登录 Cookie，实测仍然 `Signature Not Found`，而且据反馈 UIFID
+很快就过期，所以没走这条路。
+现在的方案：`fetch_detail` 先走两条 HTTP 路径，都失败后用 Playwright 无头浏览器打开
+`douyin.com/video/{id}`，直接截获页面自己发出的 detail 响应（`fetch_detail_from_browser`），
+签名、uifid、Argus 头都由抖音自己的 JS 补齐，匿名即可，每次约 3–7 秒。**坑**：UA 必须和浏览器真实平台
+一致。在 Linux Chromium 上伪装 Windows UA，detail 会返回 200 空体；所以用浏览器原生 UA，只把
+`HeadlessChrome` 换成 `Chrome`。
+
 **抖音用户主页视频列表（验证于 2026-08-09）：** 用户主页/用户分享页会返回 `_$jsvmprt` JS-VM
 反爬壳，`/aweme/v1/web/aweme/post/` 无签名返回空体（需要 `a_bogus`），yt-dlp 也不支持
 `/user/` 链接。已实现的方案：可选依赖 **Playwright 无头浏览器** —— 让 Chromium 运行抖音自己的
