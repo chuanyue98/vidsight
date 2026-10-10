@@ -66,7 +66,7 @@ class TestBuildCommands:
         assert "bestvideo+bestaudio/best" in cmd
         assert "-o" in cmd
         assert "/tmp/out.%(ext)s" in cmd
-        assert "https://example.com/video" in cmd
+        assert cmd[-2:] == ["--", "https://example.com/video"]
 
     def test_download_command_with_danmaku(self):
         cmd = build_ytdlp_download_command(
@@ -84,6 +84,7 @@ class TestBuildCommands:
         assert "--dump-single-json" in cmd
         assert "--skip-download" in cmd
         assert "--no-playlist" in cmd
+        assert cmd[-2:] == ["--", "https://example.com/video"]
 
 
 class TestRequireCommand:
@@ -447,5 +448,6 @@ def test_download_video_and_audio_adds_progress_flags(tmp_path):
     command = stream_mock.call_args[0][0]
     assert "--newline" in command
     assert DOWNLOAD_PROGRESS_TEMPLATE in command
-    # The URL must stay the trailing argument.
-    assert command[-1] == "https://example.com/v"
+    # Options must stay before the "--" that precedes the trailing URL.
+    assert command[-2:] == ["--", "https://example.com/v"]
+    assert command.index("--newline") < command.index("--")

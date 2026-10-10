@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+missing=()
+
+# ffmpeg isn't installed by this script (needs sudo / a system package
+# manager). Warn and keep going so the Python and frontend deps still land;
+# yt-dlp needs it to merge separate video/audio streams.
 if ! command -v ffmpeg >/dev/null 2>&1; then
+  missing+=(ffmpeg)
+  echo "WARNING: ffmpeg is missing (needed to merge downloaded video/audio). Install it with:"
   if command -v apt >/dev/null 2>&1; then
-    echo "ffmpeg is missing. Install it with:"
     echo "  sudo apt install ffmpeg"
   elif command -v brew >/dev/null 2>&1; then
-    echo "ffmpeg is missing. Install it with:"
     echo "  brew install ffmpeg"
   else
-    echo "ffmpeg is missing. Install it with your system package manager."
+    echo "  your system package manager"
   fi
-  exit 1
+  echo
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -22,8 +27,23 @@ fi
 
 UV_CACHE_DIR=.uv-cache uv sync
 
+if command -v npm >/dev/null 2>&1; then
+  npm ci
+else
+  missing+=(npm)
+  echo
+  echo "WARNING: npm is missing; frontend dependencies were not installed."
+  echo "  Install Node.js (which ships npm), then run: npm ci"
+fi
+
 echo
 echo "Installed local dependencies with uv."
 echo "Run with:"
 echo "  ./vidsight summarize 'https://www.bilibili.com/video/BV...'"
 echo "  ./serve"
+
+if [ ${#missing[@]} -gt 0 ]; then
+  echo
+  echo "Still missing: ${missing[*]} (see warnings above)."
+  exit 1
+fi

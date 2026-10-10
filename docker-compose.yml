@@ -20,8 +20,8 @@ services:
     # 可取消下面的注释，让服务端 .env 里的 DEEPSEEK_API_KEY 兜底。
     # env_file: .env
     volumes:
-      # Persists the SQLite library (library.db) and local archives across
-      # restarts and rebuilds.
+      # Persists the SQLite library (library.db), local archives and
+      # downloaded ASR models (VIDSIGHT_MODELS_DIR) across restarts and rebuilds.
       - vidsight-data:/app/data
     restart: unless-stopped
 

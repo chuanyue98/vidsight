@@ -66,6 +66,8 @@ def extract(url: str) -> ContentItem:
 
 def extract_playlist(url: str) -> list[dict[str, Any]]:
     """Return a flat list of playlist entries via yt-dlp --flat-playlist."""
+    if not match(url):
+        raise VideoSummaryError("播放列表链接必须是 http(s) 地址。")
     user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     command = [
         "yt-dlp",
@@ -73,6 +75,7 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
         "--dump-json",
         "--no-warnings",
         "--user-agent", user_agent,
+        "--",
         url,
     ]
     try:

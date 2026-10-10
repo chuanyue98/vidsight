@@ -5,16 +5,20 @@
 # Node / frontend build deps (the frontend build stage installs its own deps
 # and produces web/static/ fresh; no need to ship node_modules or a stale
 # local build into the build context)
-node_modules
+**/node_modules
 web/static/assets
 web/static/index.html
 
 # Python virtualenv and caches
 .venv
 .uv-cache
-__pycache__
+**/__pycache__
 *.pyc
 .pytest_cache
+.ruff_cache
+.coverage
+coverage
+frontend/coverage
 
 # Local runtime data (provided via volumes at runtime)
 library.db
@@ -23,9 +27,33 @@ data/archives
 web/static/archives
 .cache
 
-# Local secrets / cookies
+# Local secrets / cookies / debugging dumps
 .env
 *cookies.txt
+*cookies*.json
+user_posted_bodies.json
+
+# ASR model weights (multi-GB; downloaded at runtime into the data volume).
+# The manifest is source and must ship.
+models/*
+!models/manifest.json
+
+# Local downloads, logs and scratch output
+downloads
+downloads_360p
+download
+logs
+*.log
+vidsight-work
+video-summarizer-work
+
+# Not part of the app: promo video project, audit reports, agent/tool state
+video
+vidsight-code-audit
+.trae-html-share-packages
+.superpowers
+.claude
+.worktrees
 
 # Editor / tooling artifacts
 .reasonix

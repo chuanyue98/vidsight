@@ -44,6 +44,7 @@ COPY --from=frontend /app/web/static ./web/static
 # Persisted at runtime via volumes (see docker-compose.yml).
 ENV VIDSIGHT_DB_PATH=/app/data/library.db \
     VIDSIGHT_ARCHIVE_DIR=/app/data/archives \
+    VIDSIGHT_MODELS_DIR=/app/data/models \
     VIDSIGHT_LOG_LEVEL=INFO \
     VIDSIGHT_ASR_DEVICE=cpu \
     VIDSIGHT_ASR_COMPUTE_TYPE=int8

@@ -34,6 +34,7 @@ def download_content(url: str, output_dir: str = "."):
         "-f", "bestvideo+bestaudio/best",
         "--merge-output-format", "mp4",
         "-o", output_template,
+        "--",
         target_url,
     ]
     

@@ -107,3 +107,27 @@ def test_extract_invalid_json_raises(monkeypatch):
 
     with pytest.raises(VideoSummaryError, match="JSON"):
         ytdlp.extract("https://example.com/x")
+
+
+def test_extract_playlist_rejects_non_http_url(monkeypatch):
+    def fail_run(command, **kwargs):
+        raise AssertionError("yt-dlp must not run for a non-http URL")
+
+    monkeypatch.setattr(ytdlp.subprocess, "run", fail_run)
+
+    with pytest.raises(VideoSummaryError, match="http"):
+        ytdlp.extract_playlist("--exec=touch /tmp/pwned")
+
+
+def test_extract_playlist_ends_options_before_url(monkeypatch):
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        return _FakeCompleted("")
+
+    monkeypatch.setattr(ytdlp.subprocess, "run", fake_run)
+
+    ytdlp.extract_playlist("https://example.com/list")
+
+    assert seen["command"][-2:] == ["--", "https://example.com/list"]

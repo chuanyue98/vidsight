@@ -20,7 +20,7 @@ Vidsight 是一个本地运行的多平台内容获取、转写和总结工具�
 
 ```bash
 # 1. 安装依赖（首次）
-./install_local_deps.sh        # 自动安装 ffmpeg / uv / npm 依赖
+./install_local_deps.sh        # 安装 uv（缺失时）、Python 与 npm 依赖；ffmpeg 需自行安装，脚本会检测并提示
 
 # 2. 启动后端（端口 8527）
 uv run uvicorn web.app:app --host 127.0.0.1 --port 8527
@@ -249,11 +249,11 @@ docker compose up --build -d
 docker image prune -f   # 可选：清理旧镜像层
 ```
 
-数据不受更新影响：SQLite 内容库和归档都在命名卷 `vidsight-data` 中（容器内 `/app/data`），重建容器不会丢失。依赖层有缓存，只有 `uv.lock` 变化时才会重装依赖。回滚就是 `git checkout <旧提交>` 再重建。
+数据不受更新影响：SQLite 内容库、归档和下载的 ASR 模型（`VIDSIGHT_MODELS_DIR=/app/data/models`）都在命名卷 `vidsight-data` 中（容器内 `/app/data`），重建容器不会丢失，模型也不必重新下载。依赖层有缓存，只有 `uv.lock` 变化时才会重装依赖。回滚就是 `git checkout <旧提交>` 再重建。
 
 ### API Key 策略
 
-默认**不向容器传入任何 LLM API Key**：每个使用者在设置页填写自己的 Key，Key 保存在各自浏览器的 localStorage 中、随请求携带，服务端不落盘。`.dockerignore` 已排除 `.env` 和 `*cookies.txt`，秘密不会被打进镜像。
+默认**不向容器传入任何 LLM API Key**：每个使用者在设置页填写自己的 Key，Key 保存在各自浏览器的 localStorage 中、随请求携带，服务端不落盘。`.dockerignore` 已排除 `.env`、`*cookies.txt` 和 `*cookies*.json`，秘密不会被打进镜像。
 
 如果部署为仅自己可访问（VPN/内网/前置认证），可以在 `docker-compose.yml` 中取消 `env_file: .env` 的注释，让服务端 Key 兜底，免去每个浏览器手动填写。
 

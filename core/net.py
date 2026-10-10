@@ -63,7 +63,8 @@ def build_ytdlp_download_command(
     ]
     if write_danmaku:
         command.extend(["--write-subs", "--sub-langs", "danmaku"])
-    command.append(url)
+    # "--" ends option parsing so a URL starting with "-" can't be read as a flag.
+    command.extend(["--", url])
     return command
 
 
@@ -74,6 +75,7 @@ def build_ytdlp_metadata_command(url: str, user_agent: str = USER_AGENT) -> list
         "--skip-download",
         "--no-playlist",
         *ytdlp_request_args(url, user_agent=user_agent),
+        "--",
         url,
     ]
 
@@ -301,13 +303,13 @@ def download_video_and_audio(
     if progress_callback is None:
         run_command(command, "下载视频失败")
     else:
-        # The URL is the trailing argument; keep it there.
+        # The command ends with ["--", url]; options must go before the "--".
         command = [
-            *command[:-1],
+            *command[:-2],
             "--newline",
             "--progress-template",
             DOWNLOAD_PROGRESS_TEMPLATE,
-            command[-1],
+            *command[-2:],
         ]
         run_command_with_progress(command, "下载视频失败", progress_callback)
 
