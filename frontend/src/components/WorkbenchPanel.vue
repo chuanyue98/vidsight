@@ -63,7 +63,10 @@ function switchTab(tabId) {
 const showSummaryCol = computed(() => ["summary", "chapter", "thinking"].includes(activeTab.value));
 const showReadingCol = computed(() => ["reading", "subs"].includes(activeTab.value));
 
-watch(() => props.data, () => { activeTab.value = "summary"; }, { immediate: true });
+// 只在切换到另一条记录时回到「总结」；同一条记录的数据刷新（校对、改写等后
+// App 会重新拉取 data）保持用户当前所在的标签页。所有标签页都始终渲染（仅通过
+// v-show 切换），没有依赖数据字段的显示条件，因此无需因数据变化回退标签。
+watch(() => props.videoId, () => { activeTab.value = "summary"; }, { immediate: true });
 watch(() => transcript.value, (t) => { store.transcript = t; }, { immediate: true });
 watch(() => props.videoId, (id) => { store.readingVideoId = id; }, { immediate: true });
 

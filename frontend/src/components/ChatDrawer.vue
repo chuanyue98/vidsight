@@ -122,11 +122,36 @@ async function clearConversation() {
   notify("已清空当前会话", "success");
 }
 
+// 展示用消息（HTML）和发给模型的纯文本历史分开持久化：展示消息是渲染后的 HTML，
+// 无法可靠还原出原始问答文本，所以历史单独存一个 key，同样按记录 id 隔离。
+function historyKey(id) {
+  return `chat_history_${id}`;
+}
+
 function saveMessages() {
   if (!props.videoId) return;
   try {
     localStorage.setItem(`chat_${props.videoId}`, JSON.stringify(messages.value));
   } catch { /* quota exceeded — silent */ }
+  try {
+    localStorage.setItem(historyKey(props.videoId), JSON.stringify(chatHistory));
+  } catch { /* quota exceeded — silent */ }
+}
+
+function restoreHistory(id) {
+  try {
+    const raw = localStorage.getItem(historyKey(id));
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (h) =>
+        h &&
+        (h.role === "user" || h.role === "assistant") &&
+        typeof h.content === "string"
+    ).map((h) => ({ role: h.role, content: h.content }));
+  } catch {
+    return [];
+  }
 }
 
 function loadMessages() {
@@ -138,7 +163,7 @@ function loadMessages() {
     chatAbortController.value.abort();
     chatAbortController.value = null;
   }
-  chatHistory = [];
+  chatHistory = restoreHistory(props.videoId);
   chatBusy.value = false;
   try {
     const saved = localStorage.getItem(`chat_${props.videoId}`);
@@ -235,6 +260,7 @@ async function sendChatMessage() {
     pending.html = renderInlineMarkdown(text) + truncatedNote;
     chatHistory.push({ role: "user", content: q });
     chatHistory.push({ role: "assistant", content: text });
+    saveMessages();
   } catch (err) {
     if (err.name === "AbortError") {
       if (props.videoId === activeId && chatGen === myGen) {

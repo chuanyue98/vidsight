@@ -229,6 +229,78 @@ describe("ChatDrawer", () => {
     expect(html).not.toContain("behavior");
   });
 
+  it("restores the model history from localStorage so a follow-up after reload sees prior turns", async () => {
+    localStorage.setItem("chat_v1", JSON.stringify([
+      { role: "user", who: "你", html: "上次的问题" },
+      { role: "assistant", who: "VIDSIGHT", html: "<p>上次的答案</p>" },
+    ]));
+    localStorage.setItem("chat_history_v1", JSON.stringify([
+      { role: "user", content: "上次的问题" },
+      { role: "assistant", content: "上次的答案" },
+    ]));
+    askQuestion.mockResolvedValueOnce({ answer: "追问的答案" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await nextTick();
+
+    await wrapper.get("#chat-input").setValue("追问");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    expect(askQuestion).toHaveBeenCalledWith("v1", "追问", [
+      { role: "user", content: "上次的问题" },
+      { role: "assistant", content: "上次的答案" },
+    ]);
+  });
+
+  it("does not leak a restored history into a different record", async () => {
+    localStorage.setItem("chat_history_v1", JSON.stringify([
+      { role: "user", content: "v1 的问题" },
+      { role: "assistant", content: "v1 的答案" },
+    ]));
+    localStorage.setItem("chat_v1", JSON.stringify([
+      { role: "user", who: "你", html: "v1 的问题" },
+      { role: "assistant", who: "VIDSIGHT", html: "<p>v1 的答案</p>" },
+    ]));
+    askQuestion.mockResolvedValueOnce({ answer: "v2 的答案" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await nextTick();
+
+    await wrapper.setProps({ videoId: "v2" });
+    await wrapper.get("#chat-input").setValue("v2 的问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 的问题", []);
+  });
+
+  it("persists a successful answer immediately so it survives a reload", async () => {
+    askQuestion.mockResolvedValueOnce({ answer: "持久化的答案" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+
+    expect(JSON.parse(localStorage.getItem("chat_history_v1"))).toEqual([
+      { role: "user", content: "问题" },
+      { role: "assistant", content: "持久化的答案" },
+    ]);
+
+    const remounted = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await nextTick();
+    expect(remounted.text()).toContain("持久化的答案");
+  });
+
+  it("does not persist a failed question into the model history", async () => {
+    askQuestion.mockRejectedValueOnce(new Error("问答失败了"));
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("问题");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+
+    expect(JSON.parse(localStorage.getItem("chat_history_v1"))).toEqual([]);
+  });
+
   it("does not clear when the confirm dialog is cancelled", async () => {
     confirmDialog.mockResolvedValueOnce(false);
     askQuestion.mockResolvedValueOnce({ answer: "答案" });

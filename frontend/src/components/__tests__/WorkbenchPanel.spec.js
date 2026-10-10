@@ -326,4 +326,32 @@ describe("WorkbenchPanel", () => {
     const wrapper = mountPanel({ videoId: "v1", data });
     expect(wrapper.findAll("#wb-tags-list .vs-tag-inline")).toHaveLength(0);
   });
+
+  it("keeps the current tab when the same record's data is refreshed", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.get('[data-tab="reading"]').trigger("click");
+    expect(wrapper.get('[data-tab="reading"]').classes()).toContain("active");
+
+    // App re-fetches the same record after proofread / rewrite: new object, same id.
+    await wrapper.setProps({ data: makeData({ procTime: "9.9" }) });
+    await flushPromises();
+
+    expect(wrapper.get('[data-tab="reading"]').classes()).toContain("active");
+    expect(wrapper.get('[data-tab="summary"]').classes()).not.toContain("active");
+  });
+
+  it("resets to the summary tab when switching to a different record", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    await wrapper.get('[data-tab="subs"]').trigger("click");
+    expect(wrapper.get('[data-tab="subs"]').classes()).toContain("active");
+
+    await wrapper.setProps({
+      videoId: "v2",
+      data: makeData({ video: { id: "v2", title: "另一条" } }),
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-tab="summary"]').classes()).toContain("active");
+    expect(wrapper.get('[data-tab="subs"]').classes()).not.toContain("active");
+  });
 });
