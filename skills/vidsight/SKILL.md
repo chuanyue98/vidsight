@@ -13,10 +13,10 @@ This skill lets an AI agent drive a local [Vidsight](https://github.com/chuanyue
 
 The following environment variables are expected in the terminal environment:
 
-- `VIDSIGHT_BASE_URL`: Base URL of the running Vidsight instance. Defaults to `http://127.0.0.1:8000` when the server is started with `./serve`; a LAN deployment looks like `http://192.168.1.100:8000`.
+- `VIDSIGHT_BASE_URL`: Base URL of the running Vidsight instance. Defaults to `http://127.0.0.1:8527` when the server is started with `./serve`; a LAN deployment looks like `http://192.168.1.100:8527`.
 - `VIDSIGHT_AGENT_TOKEN`: (Optional) Bearer token matching the server's `VIDSIGHT_AGENT_TOKEN` environment variable. If the server does not set one, no authentication is required and the header can be omitted.
 
-If `VIDSIGHT_BASE_URL` is unset, try `http://127.0.0.1:8000`. If the server is unreachable, tell the user to start it with `./serve` from the Vidsight repository.
+If `VIDSIGHT_BASE_URL` is unset, try `http://127.0.0.1:8527`. If the server is unreachable, tell the user to start it with `./serve` from the Vidsight repository.
 
 ---
 
@@ -41,9 +41,12 @@ curl -X POST "$VIDSIGHT_BASE_URL/api/agent/analyze" \
 **Response (202 Accepted):**
 ```json
 {
-  "job_id": "4020a4be-a6b6-419b-ab09-323e098d5786"
+  "job_id": "4020a4be-a6b6-419b-ab09-323e098d5786",
+  "reused": false
 }
 ```
+
+If the library already has a record for this exact URL, no analysis runs: the response is `"reused": true` with a `record_id`, and the job is already `done`. You can skip polling and fetch the record directly. Add `"force": true` to the request body to analyze it again anyway.
 
 Useful optional fields on the request body:
 
@@ -56,6 +59,7 @@ Useful optional fields on the request body:
 | `key_point_count` | `0` | Fixed number of key points; `0` lets the model pick 5–10 |
 | `allow_archive` | `false` | Also archive the original media/images locally |
 | `sync_on_complete` | `false` | Push the finished note to Notion/Obsidian/Feishu (requires the matching credential fields) |
+| `force` | `false` | `true` re-analyzes a URL even if the library already has a record for it |
 
 ### 2. Poll for Completion
 
@@ -71,25 +75,32 @@ curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
 {
   "status": "done",
   "message": "摘要生成完成",
-  "record_id": "BV1xx411c7Xz"
+  "step": 4,
+  "video": { "title": "...", "owner": "...", "duration": 615 },
+  "created_at": 1767225600.123,
+  "elapsed_seconds": 97.8,
+  "reused": false,
+  "record_id": "bilibili:BV1xx411c7Xz"
 }
 ```
 
+`step` runs from 0 (fetching info) to 4 (record saved). `reused` is `true` when the job reused an existing record. `record_id` appears only when `status` is `done`, and `error` only when it is `error`.
+
 ### 3. Retrieve Results
 
-Fetch the finalized summary or transcript using the returned `record_id`:
+Fetch the finalized summary or transcript using the returned `record_id`. It is namespaced as `{platform}:{external_id}` (e.g. `bilibili:BV1xx411c7Xz`, or `bilibili:BV1xx411c7Xz:p2` for a multi-part page) — use it verbatim, don't strip the prefix:
 
 - **Option A: Export Markdown (recommended for knowledge-base ingestion)**
   ```bash
-  curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/markdown"
+  curl -s "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz/export/markdown"
   ```
 - **Option B: Raw transcript text**
   ```bash
-  curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/text"
+  curl -s "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz/export/text"
   ```
 - **Option C: Structured JSON (metadata, summary, highlights, chapters, transcript)**
   ```bash
-  curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz"
+  curl -s "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz"
   ```
 
 ### Summarization Modes
@@ -116,12 +127,12 @@ Query parameters: `q` (full-text search, FTS5 relevance-ranked), `source` (platf
 When asked a question about a specific analyzed video/article, answer it from the record's transcript via built-in QA:
 
 ```bash
-curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/ask" \
+curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz/ask" \
   -H "Content-Type: application/json" \
   -d '{"question": "作者对开源模型的核心观点是什么？"}'
 ```
 
-Returns `{"answer": "..."}`. Requires an LLM key on the server (or `api_key` in the body). Optional `history` field carries prior Q&A turns as `[{"role": "user", "content": "..."}, ...]`.
+Returns `{"answer": "...", "truncated": false}`. `truncated` is `true` when the transcript was too long for the model's input limit and its tail was dropped, so the answer may be based on incomplete content. Requires an LLM key on the server (or `api_key` in the body). Optional `history` field carries prior Q&A turns as `[{"role": "user", "content": "..."}, ...]`; only the last 6 are used.
 
 Alternatively, fetch the transcript with `export/text` and answer in your own context — preferable when the question spans multiple records.
 
@@ -132,8 +143,8 @@ Alternatively, fetch the transcript with `export/text` and answer in your own co
 For subtitle files of a transcribed video:
 
 ```bash
-curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/srt"   # SRT
-curl -s "$VIDSIGHT_BASE_URL/api/analyses/BV1xx411c7Xz/export/vtt"   # WebVTT
+curl -s "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz/export/srt"   # SRT
+curl -s "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz/export/vtt"   # WebVTT
 ```
 
 ---

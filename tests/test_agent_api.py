@@ -285,7 +285,7 @@ def test_api_endpoints_no_auth(clean_env, sync_client):
         # POST analyze
         response = sync_client.post("/api/agent/analyze", json={"url": "https://example.com/video"})
         assert response.status_code == 202
-        assert response.json() == {"job_id": "test-job-id"}
+        assert response.json() == {"job_id": "test-job-id", "reused": False}
         mock_submit.assert_called_once()
         
         # GET job status
@@ -377,7 +377,7 @@ def test_api_endpoints_with_auth(clean_env, sync_client, monkeypatch):
             headers={"Authorization": "bearer my-secret-token"}
         )
         assert response.status_code == 202
-        assert response.json() == {"job_id": "test-job-id"}
+        assert response.json() == {"job_id": "test-job-id", "reused": False}
         mock_submit.assert_called_once()
 
 @pytest.mark.anyio
@@ -703,6 +703,104 @@ async def test_agent_analyze_error(client):
         else:
             pytest.fail("Job did not error out in time")
 
+def _insert_record(db_file, record_id, source_url):
+    import sqlite3
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "INSERT INTO analyses (id, title, owner, platform, source, source_url)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (record_id, "Existing", "Owner", "bilibili", "bilibili", source_url),
+        )
+
+
+async def _poll_done(client, job_id):
+    for _ in range(100):
+        data = (await client.get(f"/api/agent/jobs/{job_id}")).json()
+        if data["status"] in ("done", "error"):
+            return data
+        await asyncio.sleep(0.02)
+    pytest.fail("Job did not finish in time")
+
+
+@pytest.mark.anyio
+async def test_agent_analyze_reuses_existing_record(client, test_db):
+    url = "https://www.bilibili.com/video/BVreuse"
+    _insert_record(test_db, "bilibili:BVreuse", url)
+    analyze = MagicMock()
+
+    async def should_not_run(*args, **kwargs):
+        analyze()
+        yield {"done": True, "payload": {"video": {"id": "x"}}}
+
+    with patch("web.agent.AnalysisService.analyze_url", side_effect=should_not_run):
+        resp = await client.post("/api/agent/analyze", json={"url": url})
+        assert resp.status_code == 202
+        body = resp.json()
+        assert body["reused"] is True
+        assert body["record_id"] == "bilibili:BVreuse"
+
+        data = await _poll_done(client, body["job_id"])
+
+    assert data["status"] == "done"
+    assert data["record_id"] == "bilibili:BVreuse"
+    assert data["reused"] is True
+    assert data["video"]["title"] == "Existing"
+    analyze.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_agent_analyze_force_runs_even_if_record_exists(client, test_db):
+    url = "https://www.bilibili.com/video/BVforce"
+    _insert_record(test_db, "bilibili:BVforce", url)
+
+    async def mock_analyze(*args, **kwargs):
+        yield {"step": 0, "msg": "正在拉取视频信息..."}
+        yield {"done": True, "payload": {"video": {"id": "bilibili:BVforce"}}}
+
+    with patch("web.agent.AnalysisService.analyze_url", side_effect=mock_analyze) as mock_run:
+        resp = await client.post("/api/agent/analyze", json={"url": url, "force": True})
+        assert resp.status_code == 202
+        assert resp.json()["reused"] is False
+        data = await _poll_done(client, resp.json()["job_id"])
+
+    assert data["status"] == "done"
+    assert data["reused"] is False
+    mock_run.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_agent_analyze_runs_when_no_existing_record(client, test_db):
+    async def mock_analyze(*args, **kwargs):
+        yield {"step": 0, "msg": "正在拉取视频信息..."}
+        yield {"done": True, "payload": {"video": {"id": "bilibili:BVnew"}}}
+
+    with patch("web.agent.AnalysisService.analyze_url", side_effect=mock_analyze) as mock_run:
+        resp = await client.post("/api/agent/analyze", json={"url": "https://www.bilibili.com/video/BVnew"})
+        assert resp.status_code == 202
+        assert resp.json()["reused"] is False
+        data = await _poll_done(client, resp.json()["job_id"])
+
+    assert data["record_id"] == "bilibili:BVnew"
+    assert data["reused"] is False
+    mock_run.assert_called_once()
+
+
+def test_find_reusable_analysis_matches_only_exact_http_url(tmp_path):
+    from web.app import init_db
+    from web.library import find_reusable_analysis
+
+    db_file = tmp_path / "lib.db"
+    with patch("web.app.DB_PATH", db_file):
+        init_db()
+    _insert_record(db_file, "bilibili:BV1", "https://www.bilibili.com/video/BV1")
+    _insert_record(db_file, "local-file", "clip.mp4")
+
+    assert find_reusable_analysis("https://www.bilibili.com/video/BV1", db_file)["id"] == "bilibili:BV1"
+    assert find_reusable_analysis("https://www.bilibili.com/video/BV1?p=2", db_file) is None
+    assert find_reusable_analysis("https://www.bilibili.com/video/BV2", db_file) is None
+    assert find_reusable_analysis("clip.mp4", db_file) is None
+
+
 @pytest.mark.anyio
 async def test_agent_auth(client):
     with patch.dict(os.environ, {"VIDSIGHT_AGENT_TOKEN": "my-secret-token"}):
@@ -726,7 +824,7 @@ async def test_agent_auth(client):
                 headers={"Authorization": "Bearer my-secret-token"}
             )
             assert resp.status_code == 202
-            assert resp.json() == {"job_id": "test-job-id"}
+            assert resp.json() == {"job_id": "test-job-id", "reused": False}
             mock_submit.assert_called_once()
 
 @pytest.mark.anyio

@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import secrets
+import sqlite3
 import tempfile
 import time
 import urllib.parse
@@ -245,6 +246,29 @@ class JobManager:
         task.add_done_callback(lambda t: _handle_active_task_done(t, self._active_tasks, job_id))
         return job_id
 
+    async def submit_reused(self, record_id: str, video: Dict[str, Any]) -> str:
+        """Create an already-finished job that points at an existing record.
+        No analysis runs: the job is born ``done`` so polling returns the
+        record_id straight away."""
+        self.clean_old_jobs()
+        job_id = str(uuid.uuid4())
+        now = time.time()
+        self._jobs[job_id] = {
+            "id": job_id,
+            "status": "done",
+            "message": "已有同链接的解析记录，已直接复用，未重新解析",
+            "step": 4,
+            "asr_progress": None,
+            "video": video,
+            "record_id": record_id,
+            "error": None,
+            "reused": True,
+            "created_at": now,
+            "completed_at": now,
+        }
+        await self._persist_now(job_id)
+        return job_id
+
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         self.clean_old_jobs()
         job = self._jobs.get(job_id)
@@ -478,8 +502,23 @@ async def analyze_url_endpoint(
     request: AnalyzeRequest,
     _ = Depends(verify_agent_token)
 ):
+    if not request.force:
+        from web.app import DB_PATH
+        from web.library import find_reusable_analysis
+
+        try:
+            existing = await run_in_threadpool(find_reusable_analysis, request.url, DB_PATH)
+        except sqlite3.Error:
+            # Reuse is only a cost optimization; if the lookup itself fails,
+            # fall through to a normal analysis instead of failing the submit.
+            logger.warning("Reuse lookup failed; analyzing anyway", exc_info=True)
+            existing = None
+        if existing is not None:
+            video = {k: existing[k] for k in ("id", "title", "owner", "platform", "source", "duration")}
+            job_id = await job_manager.submit_reused(existing["id"], video)
+            return {"job_id": job_id, "reused": True, "record_id": existing["id"]}
     job_id = job_manager.submit_job(request)
-    return {"job_id": job_id}
+    return {"job_id": job_id, "reused": False}
 
 
 @router.post(
@@ -587,6 +626,7 @@ async def get_job_status_endpoint(
         "created_at": created_at,
         "elapsed_seconds": round(elapsed, 1),
     }
+    res["reused"] = bool(job.get("reused", False))
     if job["status"] == "done":
         res["record_id"] = job["record_id"]
     elif job["status"] == "error":

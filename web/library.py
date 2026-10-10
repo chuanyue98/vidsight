@@ -498,6 +498,25 @@ def existing_analysis_records(ids: list[str], db_path: Path) -> dict[str, str]:
     return existing
 
 
+def find_reusable_analysis(url: str, db_path: Path) -> dict[str, Any] | None:
+    """Return the saved record whose stored source_url is exactly ``url``, or
+    None. Deliberately offline and exact: resolving a URL to its platform id
+    needs the network, and a missed reuse only costs tokens while a wrong
+    match would hand back the wrong content. Only http(s) URLs are considered,
+    so local-file records (source_url = filename) can never match."""
+    url = url.strip()
+    if not url.startswith(("http://", "https://")):
+        return None
+    with _connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT id, title, owner, platform, source, duration FROM analyses"
+            " WHERE source_url = ? ORDER BY rowid DESC LIMIT 1",
+            (url,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row

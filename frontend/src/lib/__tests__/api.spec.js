@@ -442,7 +442,7 @@ describe("API endpoint functions", () => {
     expect(result).toEqual(["gpt-4"]);
   });
 
-  it("submitAgentAnalysis sends POST with payload", async () => {
+  it("submitAgentAnalysis sends POST with payload and forces a fresh run", async () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue({ job_id: "job1" }) };
     fetch.mockResolvedValue(resp);
     const result = await submitAgentAnalysis({ url: "https://x.com" });
@@ -451,7 +451,7 @@ describe("API endpoint functions", () => {
       expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: "https://x.com" }),
+        body: JSON.stringify({ force: true, url: "https://x.com" }),
       }),
     );
     expect(result).toEqual({ job_id: "job1" });

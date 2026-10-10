@@ -96,6 +96,11 @@ class AnalyzeRequest(BaseModel):
     custom_prompt: str = ""
     zhihu_cookies: str = ""
     force_asr: bool = False
+    # Agent submit only: when False (default) and the library already holds a
+    # record whose source_url is exactly this URL, reuse that record instead of
+    # re-transcribing and re-summarizing (which spends LLM tokens). True forces
+    # a fresh analysis.
+    force: bool = False
 
     # Summary knobs: 0 lets the model pick (5-10 key points).
     key_point_count: int = 0

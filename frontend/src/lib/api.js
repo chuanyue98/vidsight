@@ -358,13 +358,16 @@ export const listAvailableModels = (apiBase, apiKey) =>
     "获取模型列表失败",
   );
 
+// The web UI always forces a fresh run: the user may have changed model / AI
+// settings since the link was last analyzed. Reuse-by-URL is for external
+// agents (see docs/agent-api.md).
 export const submitAgentAnalysis = (payload) =>
   fetchJson(
     "/api/agent/analyze",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ force: true, ...payload }),
     },
     "提交解析任务失败",
   );

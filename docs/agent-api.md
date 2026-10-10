@@ -69,7 +69,7 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `use_llm` | boolean | `true` | Set to `true` to use Vidsight's LLM summarizing. Set to `false` for raw transcription/extraction. |
 | `api_base` | string | `"https://api.deepseek.com/v1"` | Custom LLM provider base URL. |
 | `api_key` | string | `""` | Custom LLM API key. If empty **and `api_base` is left at its default**, falls back to the server's environment variable `DEEPSEEK_API_KEY`. A custom `api_base` must bring its own `api_key` — the server never forwards its env key to a caller-specified endpoint. |
-| `model` | string | `"deepseek-chat"` | The LLM model to use. |
+| `model` | string | `"deepseek-v4-flash"` | The LLM model to use. |
 | `temperature` | float | `0.2` | Temperature setting for LLM generation. |
 | `max_tokens` | integer | `4096` | Max output tokens for LLM generation. |
 | `allow_asr` | boolean | `true` | If true, enables ASR (speech-to-text) when no subtitles are found. |
@@ -83,6 +83,21 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `key_point_count`| integer | `0` | Expected number of key points to extract (`0` lets the model decide, typically 5–10). |
 | `show_emoji` | boolean | `false` | Instructs the LLM whether to include emojis in key points. |
 | `sync_on_complete`| boolean| `false` | Automatically trigger note synchronization (Notion/Obsidian/Feishu) on completion. |
+| `force` | boolean | `false` | When `false` and the library already has a record whose `source_url` is exactly this URL, reuse that record instead of analyzing again (see [Duplicate Submissions](#duplicate-submissions)). Set `true` to always run a fresh analysis. |
+
+Other accepted parameters (all optional, same meaning as the server-side `AnalyzeRequest` schema):
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `force_asr` | boolean | `false` | Ignore any subtitles the source provides and transcribe locally with ASR. |
+| `max_input_chars` | integer | `20000` | Maximum transcript characters sent to the LLM (range 100–200000). Longer input is truncated. |
+| `chunk_chars` | integer | `7000` | Chunk size used when the transcript is summarized in pieces (range 500–50000). |
+| `request_timeout` | float | `60` | Timeout in seconds for each LLM HTTP request (range 1–600). |
+| `keep_files` | boolean | `false` | Copy intermediate ASR files into `video-summarizer-work/` in the server's working directory before the temporary download directory is removed. |
+| `zhihu_cookies` | string | `""` | Cookie string for fetching Zhihu content that requires a login. |
+| `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token` | string | `""` | Credentials/targets used by `sync_on_complete`. Same semantics as `/analyze/local`. |
+
+`work_dir` is also accepted by the schema but is an internal option and is not documented for agent use.
 
 *Example JSON payload:*
 ```json
@@ -96,12 +111,30 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 
 #### Response
 - **Status Code**: `202 Accepted`
-- **Body**:
+- **Body** (new analysis queued):
   ```json
   {
-    "job_id": "4020a4be-a6b6-419b-ab09-323e098d5786"
+    "job_id": "4020a4be-a6b6-419b-ab09-323e098d5786",
+    "reused": false
   }
   ```
+- **Body** (existing record reused, see below): the job is already `done`:
+  ```json
+  {
+    "job_id": "9b1d0c57-2f0e-4c53-8a7e-3c1f5b1e7d20",
+    "reused": true,
+    "record_id": "bilibili:BV1xx411c7Xz"
+  }
+  ```
+
+#### Duplicate Submissions
+Before queuing work, the server looks for an existing record whose stored `source_url` is exactly equal to the submitted `url` (after trimming whitespace; only `http://` / `https://` URLs are considered). The lookup is offline: it does not resolve the URL to a platform ID over the network, so it only catches exact repeats. A URL with different tracking parameters, a short link, or a different bilibili `?p=` page is treated as new content and analyzed normally.
+
+- If a match is found and `force` is not `true`, no transcription or LLM call happens. A job is created already in `status: "done"` with the existing `record_id`, and `reused: true` is returned. Polling it works the same as any finished job.
+- Otherwise (no match, or `force: true`), a normal analysis job is queued and `reused: false` is returned.
+- Local-file uploads (`/analyze/local`) are never deduplicated.
+
+To re-run an analysis of a URL that is already in the library, send `"force": true`. The web UI always submits with `"force": true` (the user may have changed model or AI settings since the last run), so reuse only applies to agent/script callers; its "重新解析" action uses a separate endpoint (`POST /api/analyses/{id}/reanalyze`).
 
 ---
 
@@ -125,7 +158,7 @@ Sent as multipart form fields (not JSON), since this endpoint accepts a file upl
 | `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token`, `sync_on_complete` | — | (same as `/analyze`) | Note-sync config, identical semantics to the URL endpoint above. |
 
 #### Response
-Same shape as `/analyze`: `202 Accepted` with `{"job_id": "..."}`.
+`202 Accepted` with `{"job_id": "..."}`. Unlike `/analyze`, the response never reuses an existing record: every upload is analyzed.
 
 **Note**: the uploaded file is deleted once the job finishes (success or failure) and is not archived server-side. A local-upload record's `source_url` is just the original filename, not a fetchable URL — the "重新解析"/"重新 ASR" (reanalyze/retranscribe) actions are unavailable for these records; re-run the analysis by uploading the file again.
 
@@ -134,7 +167,7 @@ Same shape as `/analyze`: `202 Accepted` with `{"job_id": "..."}`.
 ### 3. Poll Job Status
 `GET /api/agent/jobs/{job_id}`
 
-Retrieves the current state and progress messages of a queued or running job.
+Retrieves the current state and progress messages of a job, whether it is queued, running, or finished.
 
 #### Request Headers
 - `Authorization: Bearer <token>` (conditional)
@@ -146,17 +179,31 @@ Retrieves the current state and progress messages of a queued or running job.
   {
     "status": "queued" | "running" | "done" | "cancelled" | "error",
     "message": "Current progress description string",
+    "step": 0,
+    "video": { "title": "...", "owner": "...", "duration": 123 },
+    "created_at": 1767225600.123,
+    "elapsed_seconds": 42.5,
+    "reused": false,
     "record_id": "Optional string (only present when status is done)",
     "error": "Optional string (only present when status is error)"
   }
   ```
 
+- **Fields**:
+  - `step`: Integer `0`–`4` for the current stage, or `null` before the first stage starts. `0` fetching video info, `1` parsing / running ASR, `2` transcript obtained, `3` generating the summary, `4` record saved. Once `done`, it stays at the last stage reached.
+  - `video`: Metadata of the content (`title`, `owner`, `duration`, `platform`, and so on), or `null` until it has been resolved. For a reused job it holds the stored record's `id`, `title`, `owner`, `platform`, `source`, and `duration`.
+  - `created_at`: Unix timestamp (seconds) when the job was created.
+  - `elapsed_seconds`: Seconds from creation to completion, or to now while the job is still active.
+  - `reused`: `true` when the job returned an existing record without analyzing. It is reported while the job is held in memory; after the one-hour retention window the job is read back from SQLite without this flag, so rely on `record_id` instead.
+  - `record_id`: Present only when `status` is `done`.
+  - `error`: Present only when `status` is `error`.
+
 - **States**:
   - `queued`: The job has been submitted and is waiting for an execution slot.
   - `running`: The job is active (downloading, transcribing, or summarizing).
-  - `done`: The job completed successfully. Use the `record_id` to fetch the result.
+  - `done`: The job completed successfully. Use the `record_id` to fetch the result. This includes a job that was cancelled after its record was already saved (its message then reads "记录已保存；取消请求只中止了收尾任务").
   - `cancelled`: The job was cancelled before a result was saved.
-  - `error`: The job failed. Look at the `error` field for details.
+  - `error`: The job failed. Look at the `error` field for details. A job that runs longer than **30 minutes** is stopped and ends in `error` with the message `任务执行超时 (最大限制 30 分钟)`.
 
 *Example - Job Running:*
 ```json
@@ -171,6 +218,11 @@ Retrieves the current state and progress messages of a queued or running job.
 {
   "status": "done",
   "message": "摘要生成完成",
+  "step": 4,
+  "video": { "title": "...", "owner": "...", "duration": 615 },
+  "created_at": 1767225600.123,
+  "elapsed_seconds": 97.8,
+  "reused": false,
   "record_id": "bilibili:BV1xx411c7Xz"
 }
 ```
@@ -197,6 +249,21 @@ Note: `record_id` is namespaced as `{platform}:{external_id}` (bilibili multi-pa
 
 Requests cancellation of a queued or running job. Cancellation prevents later LLM, save, and archive stages from running; a currently executing ASR worker may take a short time to release because local model threads cannot be force-killed safely.
 
+#### Response
+- **Status Code**: `202 Accepted`, returned whether or not the cancellation changed anything.
+- **Body**: the job's state after the request:
+  ```json
+  {
+    "status": "cancelled",
+    "message": "任务已取消"
+  }
+  ```
+- **Outcomes**:
+  - A queued or running job with no saved record becomes `cancelled`.
+  - If the record was already saved when the cancel arrived, the job becomes `done` with the message `记录已保存；取消请求只中止了收尾任务`. The result is kept, so poll for `record_id` as usual instead of resubmitting. Re-parsing would spend LLM tokens again on a record that exists.
+  - A job that has already finished (`done`, `error`, or `cancelled`) is returned unchanged, and its status is not overwritten.
+- **Errors**: `404 Not Found` if the job ID is unknown or has expired.
+
 ---
 
 ### 5. Retrieve Results (Existing Endpoints)
@@ -214,6 +281,22 @@ Once a job's status is `done`, use the returned `record_id` (an opaque `{platfor
 #### C. Export Plain Transcript Text
 `GET /api/analyses/{record_id}/export/text`
 - **Response**: A plain-text dump of the transcribed audio lines without HTML/Markdown formatting or metadata.
+
+#### D. Ask a Question About a Record
+`POST /api/analyses/{record_id}/ask`
+
+Answers a question using only the record's transcript. Requires an LLM key, either in the body (`api_key`) or configured on the server for the default `api_base`.
+
+- **Body** (JSON, key fields): `question` (required, non-empty), `history` (optional list of `{"role": "user" | "assistant", "content": "..."}` turns; only the last 6 are used), `api_base`, `api_key`, `model`, `temperature`, `max_tokens`, `max_input_chars`, `request_timeout`.
+- **Response**: `200 OK` with
+  ```json
+  {
+    "answer": "作者的核心观点是……",
+    "truncated": false
+  }
+  ```
+  `truncated` is `true` when the transcript was longer than `max_input_chars` (default 20000) and its tail was dropped before the question was sent. The answer may then be based on incomplete content.
+- **Errors**: `400` for an empty question, a missing API key, or a record with no text; `404` if the record does not exist; `502` if the LLM call fails.
 
 ---
 
@@ -263,5 +346,6 @@ Autonomous agents often need to process lists of URLs concurrently. The Agent AP
 2. **Handle Job Expiration and Restarts**:
    - A restart marks queued/running jobs as interrupted because request credentials are never persisted.
    - Re-submit an interrupted job to retry it; if polling returns `404`, the retained status has expired.
+   - Submitting a URL that is already in the library returns `reused: true` straight away with the existing `record_id`. Send `"force": true` only when a fresh analysis is really wanted (for example, with a different `custom_prompt`).
 3. **Respect Throttling**:
    - Polling a job status should be done with a delay of at least **5 seconds** between requests. Faster polling offers no benefit and adds unnecessary load to the server.
