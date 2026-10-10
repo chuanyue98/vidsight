@@ -179,7 +179,7 @@ function submit() {
     <span class="vs-spin" />
     <span>正在解析列表… 已等待 {{ elapsed }} 秒</span>
     <span style="font-size: 11px; max-width: 420px; text-align: center; line-height: 1.6;">
-      抖音用户主页需要在无头浏览器中解析，首次可能需要十几秒到一分钟，请耐心等待。
+      抖音用户主页需要在无头浏览器中解析，首次可能需要十几秒到一分钟；小红书主页直接读取页面数据，通常很快。请耐心等待。
     </span>
   </div>
   <div

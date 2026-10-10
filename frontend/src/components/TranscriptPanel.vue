@@ -308,7 +308,7 @@ function downloadBatchResult(res) {
     <div class="vs-screen-head">
       <h1>提取视频文案</h1>
       <p class="vs-sub">
-        粘贴链接，直接抓取字幕/正文/转写文本；不保存到内容库、不做智能总结。抖音用户主页 / 知乎收藏夹链接会自动识别为列表，可勾选后批量提取。
+        粘贴链接，直接抓取字幕/正文/转写文本；不保存到内容库、不做智能总结。抖音用户主页 / 知乎收藏夹 / 小红书主页链接会自动识别为列表，可勾选后批量提取。
       </p>
     </div>
 
@@ -320,7 +320,7 @@ function downloadBatchResult(res) {
           class="vs-url"
           type="text"
           :disabled="batchRunning"
-          placeholder="粘贴视频 / 图文链接，或抖音用户主页 / 知乎收藏夹链接（自动识别）"
+          placeholder="粘贴视频 / 图文链接，或抖音用户主页 / 知乎收藏夹 / 小红书主页链接（自动识别）"
           @input="urlError = ''"
           @keydown.enter="onSubmit"
         >

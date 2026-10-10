@@ -228,11 +228,27 @@ describe("isCollectionUrl", () => {
     expect(isCollectionUrl("https://zhuanlan.zhihu.com/collection/42")).toBe(true);
   });
 
+  it("detects xiaohongshu user profile pages", () => {
+    expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/68935df100000000280349f4")).toBe(true);
+    expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/68935df100000000280349f4/")).toBe(true);
+    expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/abc?xsec_token=xyz")).toBe(true);
+  });
+
+  it("treats profile-style note links as single notes, not collections", () => {
+    // 从主页复制的单条笔记链接：/user/profile/{userId}/{noteId}
+    expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/6959e9a3000000000300d3d9/6a7b08d400000000280091d8?xsec_token=abc")).toBe(false);
+    expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/abc/def/extra")).toBe(false);
+  });
+
   it("rejects single-video and other URLs", () => {
     expect(isCollectionUrl("https://www.douyin.com/video/123456")).toBe(false);
     expect(isCollectionUrl("https://v.douyin.com/4Xu6wTOnia4/")).toBe(false);
     expect(isCollectionUrl("https://www.bilibili.com/video/BV1xx411c7mD")).toBe(false);
     expect(isCollectionUrl("https://www.zhihu.com/question/1")).toBe(false);
+    // 笔记 / 分享短链不是列表页，前端无法预知短链跳转目标
+    expect(isCollectionUrl("https://www.xiaohongshu.com/explore/6512abcdef0123")).toBe(false);
+    expect(isCollectionUrl("https://www.xiaohongshu.com/item/6512abcdef0123")).toBe(false);
+    expect(isCollectionUrl("http://xhslink.com/a/xyz")).toBe(false);
     expect(isCollectionUrl("not a url")).toBe(false);
     expect(isCollectionUrl("")).toBe(false);
     expect(isCollectionUrl(null)).toBe(false);

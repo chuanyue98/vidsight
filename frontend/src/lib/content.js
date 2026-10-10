@@ -1,4 +1,4 @@
-export const DOCUMENT_TYPES = ["article", "answer", "note", "post"];
+export const DOCUMENT_TYPES = ["article", "answer", "note", "post", "profile"];
 
 export const PLATFORM_LABELS = {
   bilibili: "B站",
@@ -17,6 +17,7 @@ export const CONTENT_TYPE_LABELS = {
   note: "笔记",
   post: "动态",
   video: "视频",
+  profile: "笔记列表",
 };
 
 export const CATEGORY_OPTIONS = [
@@ -132,6 +133,11 @@ export function isCollectionUrl(url) {
     // 与后端 match_collection 保持一致：link.zhihu.com 是跳转/分享域名，不识别为收藏夹
     if (host.startsWith("link.")) return false;
     return /^\/collection\//.test(path);
+  }
+  if (host === "xiaohongshu.com" || host.endsWith(".xiaohongshu.com")) {
+    // 仅纯主页链接（/user/profile/{userId} 或带尾斜杠）是列表页；
+    // /user/profile/{userId}/{noteId} 是从主页复制的单条笔记链接，走单条解析。
+    return /^\/user\/profile\/[^/]+\/?$/.test(path);
   }
   return false;
 }

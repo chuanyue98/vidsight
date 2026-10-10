@@ -148,6 +148,36 @@ describe("HomeScreen auto-detection of collection links", () => {
     expect(wrapper.emitted("parse")).toBeUndefined();
   });
 
+  it("粘贴小红书用户主页链接时自动发出 resolve-list", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const url = "https://www.xiaohongshu.com/user/profile/68935df100000000280349f4";
+    await wrapper.get("#home-url-input").setValue(url);
+    await wrapper.get("#btn-home-parse").trigger("click");
+
+    expect(wrapper.emitted("resolve-list")).toEqual([[url]]);
+    expect(wrapper.emitted("parse")).toBeUndefined();
+  });
+
+  it("小红书笔记链接仍走单条解析", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const url = "https://www.xiaohongshu.com/explore/6512abcdef0123";
+    await wrapper.get("#home-url-input").setValue(url);
+    await wrapper.get("#btn-home-parse").trigger("click");
+
+    expect(wrapper.emitted("parse")).toEqual([[url]]);
+    expect(wrapper.emitted("resolve-list")).toBeUndefined();
+  });
+
+  it("从主页复制的小红书笔记链接（/user/profile/uid/nid）走单条解析而非列表", async () => {
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    const url = "https://www.xiaohongshu.com/user/profile/6959e9a3000000000300d3d9/6a7b08d400000000280091d8?xsec_token=abc";
+    await wrapper.get("#home-url-input").setValue(url);
+    await wrapper.get("#btn-home-parse").trigger("click");
+
+    expect(wrapper.emitted("parse")).toEqual([[url]]);
+    expect(wrapper.emitted("resolve-list")).toBeUndefined();
+  });
+
   it("普通视频链接仍走单条解析", async () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
     const url = "https://www.bilibili.com/video/BV1xx411c7mD";

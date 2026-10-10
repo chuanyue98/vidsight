@@ -170,7 +170,7 @@ function onFileChange() {
         ref="urlInputRef"
         v-model="url"
         type="text"
-        placeholder="粘贴视频链接；抖音用户主页 / 知乎收藏夹链接自动识别为列表"
+        placeholder="粘贴视频链接；抖音用户主页 / 知乎收藏夹 / 小红书主页链接自动识别为列表"
         spellcheck="false"
         @focus="urlFocused = true"
         @blur="urlFocused = false"
