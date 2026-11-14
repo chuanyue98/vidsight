@@ -1,22 +1,25 @@
-"""HTTP fetching, yt-dlp command construction, and media downloads."""
-
-from __future__ import annotations
-
+import ipaddress
+import os
 import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from core.models import VideoSummaryError
 from core.textproc import normalize_url
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-PROJECT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+
+MAX_TEXT_FETCH_BYTES = 10 * 1024 * 1024  # 10MB limit for HTML/text fetch
 
 # Media downloads run in executor threads; before these limits a hung
 # yt-dlp (dead CDN, stalled socket) occupied its thread forever. The
@@ -29,20 +32,32 @@ DEFAULT_STALL_TIMEOUT_SECONDS = 900.0
 
 def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
     args = ["--user-agent", user_agent]
-    if "bilibili.com" in url or "b23.tv" in url:
+    if url_has_domain(url, "bilibili.com", "b23.tv"):
         args.extend(["--add-header", "Referer:https://www.bilibili.com/"])
     # douyinvod.com is the CDN host on signed play_addr URLs; it does not
     # contain the substring "douyin.com", so it needs naming here explicitly or
     # the media download goes out with no Referer at all.
-    elif "douyin.com" in url or "douyinvod.com" in url:
+    elif url_has_domain(url, "douyin.com", "douyinvod.com"):
         args.extend(["--add-header", "Referer:https://www.douyin.com/"])
-    elif "x.com" in url or "twitter.com" in url:
+    elif url_has_domain(url, "x.com", "twitter.com"):
         args.extend(["--add-header", "Referer:https://x.com/"])
     return args
 
 
+def url_has_domain(url: str, *domains: str) -> bool:
+    """Match HTTP(S) hostnames at DNS label boundaries, independently of ports."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme in ("http", "https") and any(
+            host == domain or host.endswith("." + domain) for domain in domains
+        )
+    except ValueError:
+        return False
+
+
 def should_write_danmaku(url: str) -> bool:
-    return "bilibili.com" in url or "b23.tv" in url
+    return url_has_domain(url, "bilibili.com", "b23.tv")
 
 
 def build_ytdlp_download_command(
@@ -107,10 +122,46 @@ def require_command(name: str, install_hint: str) -> str:
     raise VideoSummaryError(f"缺少命令 `{name}`。\n安装参考:\n{install_hint}")
 
 
-def fetch_text(url: str, referer: str | None = None, headers: dict[str, str] | None = None) -> str:
+def is_private_or_local_host(hostname: str) -> bool:
+    """Check whether a hostname is a loopback, private, or link-local address."""
+    if not hostname:
+        return True
+    hostname = hostname.strip().lower()
+    if hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "::"):
+        return True
+    try:
+        ip = ipaddress.ip_address(hostname)
+        return bool(
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    except ValueError:
+        pass
+    return False
+
+
+def check_url_safety(url: str) -> None:
     # Reject non-HTTP schemes (e.g. file://) to avoid local file reads / SSRF.
     if not url.startswith(("http://", "https://")):
         raise VideoSummaryError(f"不支持的 URL 协议: {url}")
+    if os.environ.get("VIDSIGHT_ALLOW_PRIVATE_NETWORK", "").lower() in ("1", "true", "yes"):
+        return
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname
+    if host and is_private_or_local_host(host):
+        raise VideoSummaryError(f"禁止访问本地或私有内网地址: {host}")
+
+
+def fetch_text(
+    url: str,
+    referer: str | None = None,
+    headers: dict[str, str] | None = None,
+    max_bytes: int = MAX_TEXT_FETCH_BYTES,
+) -> str:
+    check_url_safety(url)
     all_headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/json,text/plain,*/*",
@@ -124,7 +175,11 @@ def fetch_text(url: str, referer: str | None = None, headers: dict[str, str] | N
     request = urllib.request.Request(url, headers=all_headers)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            data = response.read()
+            data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise VideoSummaryError(
+                    f"响应内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}"
+                )
             charset = response.headers.get_content_charset() or "utf-8"
             return data.decode(charset, errors="replace")
     except urllib.error.HTTPError as exc:
@@ -144,6 +199,19 @@ def run_command(
         raise VideoSummaryError(f"{error_prefix}，超时（{int(timeout)} 秒）已终止进程。") from None
     except subprocess.CalledProcessError as exc:
         raise VideoSummaryError(f"{error_prefix}，退出码 {exc.returncode}。") from exc
+
+
+def run_command_with_stall_timeout(
+    command: list[str],
+    error_prefix: str,
+    timeout: float = DEFAULT_STALL_TIMEOUT_SECONDS,
+) -> None:
+    return run_command_with_progress(
+        command,
+        error_prefix,
+        progress_callback=lambda *_: None,
+        stall_timeout=timeout,
+    )
 
 
 # yt-dlp's own progress lines are meant for a terminal (carriage returns, human
@@ -243,12 +311,14 @@ def run_command_with_progress(
             process.kill()
         except OSError:
             pass
+        process.wait()
         raise
     if stalled:
         try:
             process.kill()
         except OSError:
             pass
+        process.wait()
         raise VideoSummaryError(
             f"{error_prefix}，进程超过 {int(stall_timeout)} 秒无输出，已终止。"
         )
@@ -259,7 +329,14 @@ def run_command_with_progress(
         raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
 
 
-def download_audio(url: str, work_dir: Path) -> Path:
+def download_audio(
+    url: str,
+    work_dir: Path,
+    progress_callback: Callable[[float, float], None] | None = None,
+) -> Path:
+    if not url or not url.strip():
+        raise VideoSummaryError("URL 不能为空")
+    check_url_safety(url)
     url = normalize_url(url)
     output_template = str(work_dir / "audio.%(ext)s")
     command = build_ytdlp_download_command(
@@ -267,11 +344,35 @@ def download_audio(url: str, work_dir: Path) -> Path:
         output_template=output_template,
         format_selector="bestaudio/best",
     )
-    run_command(command, "下载音频失败")
+    if progress_callback is None:
+        run_command_with_stall_timeout(command, "下载音频失败")
+    else:
+        # The command ends with ["--", url]; options must go before the "--".
+        command = [
+            *command[:-2],
+            "--newline",
+            "--progress-template",
+            DOWNLOAD_PROGRESS_TEMPLATE,
+            *command[-2:],
+        ]
+        run_command_with_progress(command, "下载音频失败", progress_callback)
 
+    candidate_paths: set[Path] = set()
+    for pattern in (
+        "audio.*",
+        "*.m4a",
+        "*.mp3",
+        "*.webm",
+        "*.opus",
+        "*.wav",
+        "*.aac",
+        "*.flac",
+        "*.ogg",
+    ):
+        candidate_paths.update(work_dir.glob(pattern))
     candidates = [
         path
-        for path in work_dir.glob("audio.*")
+        for path in candidate_paths
         if path.is_file() and path.suffix.lower() not in {".json", ".part", ".ytdl"}
     ]
     if not candidates:
@@ -290,6 +391,9 @@ def download_video_and_audio(
     can report transfer progress; without it the download stays silent and
     behaves exactly as before.
     """
+    if not url or not url.strip():
+        raise VideoSummaryError("URL 不能为空")
+    check_url_safety(url)
     url = normalize_url(url)
     # Use different templates to avoid collisions
     video_template = str(work_dir / "video.%(ext)s")
@@ -341,27 +445,32 @@ def stream_download(
     """Download *url* to *dest* in chunks, raising VideoSummaryError if the
     response exceeds *max_bytes*. A huge or malicious response can't be pulled
     fully into memory/disk before the cap trips."""
+    check_url_safety(url)
     all_headers: dict[str, str] = {"User-Agent": USER_AGENT}
     if headers:
         all_headers.update(headers)
     req = urllib.request.Request(url, headers=all_headers)
+    partial: Path | None = None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = response.read(_DOWNLOAD_CHUNK)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise VideoSummaryError(
-                        f"下载内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}"
-                    )
-                chunks.append(chunk)
-            dest.write_bytes(b"".join(chunks))
+            with tempfile.NamedTemporaryFile(
+                dir=dest.parent, prefix=f".{dest.name}.", suffix=".part", delete=False
+            ) as handle:
+                partial = Path(handle.name)
+                total = 0
+                while chunk := response.read(_DOWNLOAD_CHUNK):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise VideoSummaryError(
+                            f"下载内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}"
+                        )
+                    handle.write(chunk)
+            partial.replace(dest)
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"下载失败: {exc}") from exc
+    finally:
+        if partial is not None:
+            partial.unlink(missing_ok=True)
 
 
 def download_image(url: str, work_dir: Path, filename: str | None = None) -> Path:
@@ -372,3 +481,41 @@ def download_image(url: str, work_dir: Path, filename: str | None = None) -> Pat
     dest = work_dir / filename
     stream_download(url, dest, timeout=30)
     return dest
+
+
+def download_images_concurrent(
+    urls: list[str],
+    work_dir: Path,
+    max_workers: int = 4,
+    referer: str | None = None,
+    raise_on_error: bool = False,
+) -> list[Path]:
+    """Download multiple images concurrently into work_dir, preserving URL order."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if not urls:
+        return []
+
+    headers = {"Referer": referer} if referer else None
+    dest_map: dict[int, Path] = {}
+
+    def _task(idx: int, img_url: str) -> tuple[int, Path | None]:
+        suffix = Path(urllib.parse.urlparse(img_url).path).suffix or ".jpg"
+        filename = f"image_{idx:03d}_{hash(img_url) & 0xFFFFFFFF}{suffix}"
+        dest = work_dir / filename
+        try:
+            stream_download(img_url, dest, headers=headers, timeout=30)
+            return idx, dest
+        except Exception:
+            if raise_on_error:
+                raise
+            return idx, None
+
+    workers = min(max_workers, len(urls))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(_task, i, u) for i, u in enumerate(urls)]
+        for fut in as_completed(futures):
+            idx, path = fut.result()
+            if path is not None:
+                dest_map[idx] = path
+
+    return [dest_map[i] for i in sorted(dest_map.keys())]

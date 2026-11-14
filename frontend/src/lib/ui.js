@@ -92,13 +92,23 @@ export function notifyImageLoadFailed(message) {
 }
 
 let currentDialogPromise = null;
+const dialogInertNodes = new Set();
 function setInertExcept(except, on) {
-    for (const node of Array.from(document.body.children)) {
-        if (node === except) continue;
-        const tag = (node.tagName || "").toLowerCase();
-        if (tag === "script" || tag === "style" || tag === "link") continue;
-        if (on) { if (!node.hasAttribute("inert")) node.setAttribute("inert", ""); }
-        else { node.removeAttribute("inert"); }
+    if (!on) {
+        for (const node of dialogInertNodes) node.removeAttribute("inert");
+        dialogInertNodes.clear();
+        return;
+    }
+    for (let current = except; current && current !== document.body; current = current.parentElement) {
+        const parent = current.parentElement;
+        if (!parent) break;
+        for (const node of parent.children) {
+            if (node === current || ["SCRIPT", "STYLE", "LINK"].includes(node.tagName)) continue;
+            if (!node.hasAttribute("inert")) {
+                node.setAttribute("inert", "");
+                dialogInertNodes.add(node);
+            }
+        }
     }
 }
 export function confirmDialog({ title = "确认操作", message = "此操作不可撤销。", okText = "确认", danger = true } = {}) {

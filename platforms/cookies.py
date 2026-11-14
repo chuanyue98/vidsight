@@ -85,6 +85,8 @@ def parse_cookie_header(raw_cookies: str) -> str:
     pairs: dict[str, str] = {}
     for line in raw_cookies.splitlines():
         line = line.strip()
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
         if not line or line.startswith("#"):
             continue
         parts = line.split("\t") if "\t" in line else line.split()

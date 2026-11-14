@@ -13,13 +13,13 @@ npm install
 ## Running Tests
 
 ```bash
-# Python (818+ tests)
+# Python
 uv run pytest
 
 # Python with coverage
 uv run pytest --cov
 
-# Frontend (302+ tests)
+# Frontend
 npm run test
 
 # All tests
@@ -29,8 +29,8 @@ uv run pytest && npm run test
 ## Code Quality
 
 ```bash
-# Python (ruff — install separately)
-ruff check
+# Python (ruff is included in the dev dependency group)
+uv run ruff check
 
 # Frontend
 npm run lint      # ESLint

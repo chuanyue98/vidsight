@@ -161,4 +161,22 @@ describe("CollectionPanel", () => {
     // stale result must be ignored; UI still shows 1 item
     expect(wrapper.findAll(".lib-card")).toHaveLength(1);
   });
+
+  it("ignores stale resolve errors while the newer request is loading", async () => {
+    let rejectOld;
+    let resolveNew;
+    resolvePlaylist.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }));
+    resolvePlaylist.mockImplementationOnce(() => new Promise((resolve) => { resolveNew = resolve; }));
+    const wrapper = mount(CollectionPanel, { props: { url: "https://www.zhihu.com/collection/old" } });
+    await wrapper.setProps({ url: "https://www.zhihu.com/collection/new" });
+    rejectOld(new Error("old request failed"));
+    await flushPromises();
+    expect(wrapper.text()).toContain("正在解析列表");
+    expect(wrapper.text()).not.toContain("old request failed");
+    resolveNew({ items: ITEMS, platform: "zhihu" });
+    await flushPromises();
+    expect(wrapper.findAll(".lib-card")).toHaveLength(3);
+    wrapper.unmount();
+  });
+
 });

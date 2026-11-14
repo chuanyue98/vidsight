@@ -267,3 +267,35 @@ def test_init_db_creates_indexes(db):
         }
     assert "idx_analyses_created_at" in indexes
     assert "idx_analyses_source_url" in indexes
+
+
+def test_find_reusable_local_analysis(db):
+    _insert(
+        db,
+        id="local_abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        title="Local Audio Recording",
+        owner="Local User",
+        source="local",
+        plain_text="hello world",
+        summary=json.dumps({"title": "Local Summary"}),
+    )
+
+    # Exact match with 64-char hex
+    exact = library.find_reusable_local_analysis(
+        "local_abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", db
+    )
+    assert exact is not None
+    assert exact["title"] == "Local Audio Recording"
+
+    # Prefix match with 16-char hex
+    prefix = library.find_reusable_local_analysis("local_abcdef0123456789", db)
+    assert prefix is not None
+    assert prefix["title"] == "Local Audio Recording"
+
+    # Nonexistent
+    missing = library.find_reusable_local_analysis("local_nonexistent", db)
+    assert missing is None
+
+    # Empty string
+    empty = library.find_reusable_local_analysis("", db)
+    assert empty is None

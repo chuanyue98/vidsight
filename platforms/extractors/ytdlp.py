@@ -1,18 +1,126 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any
 
 from core import VideoSummaryError, build_ytdlp_metadata_command
+from core.models import SubtitleLine
+from core.net import yt_dlp_command
+from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_subtitles
 
 from ..base import ContentInfo, ContentItem
+
+logger = logging.getLogger(__name__)
 
 
 def match(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _order_language_keys(subs_dict: dict[str, Any]) -> list[str]:
+    """Order subtitle language keys: Chinese first, then English, then remaining."""
+    keys = list(subs_dict.keys())
+    zh_keys: list[str] = []
+    en_keys: list[str] = []
+    other_keys: list[str] = []
+
+    preferred_zh = ["zh-hans", "zh-cn", "zh", "zh-hant", "zh-tw"]
+    for k in keys:
+        kl = k.lower()
+        if kl.startswith("zh"):
+            zh_keys.append(k)
+        elif kl.startswith("en"):
+            en_keys.append(k)
+        else:
+            other_keys.append(k)
+
+    def zh_rank(k: str) -> int:
+        kl = k.lower()
+        for idx, pref in enumerate(preferred_zh):
+            if kl == pref or kl.startswith(pref):
+                return idx
+        return len(preferred_zh)
+
+    zh_keys.sort(key=zh_rank)
+    return zh_keys + en_keys + other_keys
+
+
+def _extract_subtitles_from_metadata(
+    data: dict[str, Any], user_agent: str
+) -> tuple[list[SubtitleLine] | None, str | None]:
+    """Inspect metadata for manual subtitles then auto captions; parse into SubtitleLine objects."""
+    sources: list[tuple[dict[str, Any], str]] = []
+    manual_subs = data.get("subtitles")
+    if isinstance(manual_subs, dict) and manual_subs:
+        sources.append((manual_subs, "subtitle"))
+    auto_subs = data.get("automatic_captions")
+    if isinstance(auto_subs, dict) and auto_subs:
+        sources.append((auto_subs, "auto_subtitle"))
+
+    format_order = {"json3": 0, "vtt": 1, "srt": 2}
+
+    for subs_dict, source_type in sources:
+        for lang_key in _order_language_keys(subs_dict):
+            track_items = subs_dict.get(lang_key)
+            if not isinstance(track_items, list) or not track_items:
+                continue
+
+            sorted_items = sorted(
+                track_items,
+                key=lambda item: format_order.get((item.get("ext") or "").lower(), 99),
+            )
+
+            for desc in sorted_items:
+                if not isinstance(desc, dict):
+                    continue
+                ext = (desc.get("ext") or "").lower()
+                if ext not in format_order:
+                    continue
+
+                raw_content: str | dict[str, Any] | None = None
+                if "data" in desc:
+                    raw_content = desc["data"]
+                elif "url" in desc and desc["url"]:
+                    sub_url = desc["url"]
+                    req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
+                    try:
+                        with urllib.request.urlopen(req, timeout=15) as resp:
+                            charset = resp.headers.get_content_charset() or "utf-8"
+                            raw_content = resp.read().decode(charset, errors="replace")
+                    except Exception as exc:
+                        logger.warning("Failed to fetch subtitle from %s: %s", sub_url, exc)
+                        continue
+
+                if not raw_content:
+                    continue
+
+                lines: list[SubtitleLine] = []
+                try:
+                    if ext == "json3":
+                        if isinstance(raw_content, str):
+                            raw_content = json.loads(raw_content)
+                        if isinstance(raw_content, dict):
+                            lines = parse_json3_subtitles(raw_content)
+                    elif ext == "vtt":
+                        if isinstance(raw_content, str):
+                            lines = parse_vtt_subtitles(raw_content)
+                    elif ext == "srt":
+                        if isinstance(raw_content, str):
+                            lines = parse_srt_subtitles(raw_content)
+                except Exception as exc:
+                    logger.warning("Failed to parse %s subtitle: %s", ext, exc)
+                    continue
+
+                if lines:
+                    return lines, source_type
+
+    return None, None
 
 
 def extract(url: str) -> ContentItem:
@@ -54,6 +162,20 @@ def extract(url: str) -> ContentItem:
             "duration": data.get("duration"),
         },
     )
+
+    lines, transcript_source = _extract_subtitles_from_metadata(data, user_agent=user_agent)
+    if lines:
+        return ContentItem(
+            platform=data.get("extractor_key") or data.get("extractor") or "yt-dlp",
+            info=info,
+            source_url=webpage_url,
+            media_url=webpage_url,
+            embed_url=info.embed_url,
+            transcript=lines,
+            transcript_source=transcript_source,
+            requires_asr=False,
+        )
+
     return ContentItem(
         platform=data.get("extractor_key") or data.get("extractor") or "yt-dlp",
         info=info,
@@ -70,7 +192,7 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
         raise VideoSummaryError("播放列表链接必须是 http(s) 地址。")
     user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     command = [
-        "yt-dlp",
+        *yt_dlp_command(),
         "--flat-playlist",
         "--dump-json",
         "--no-warnings",

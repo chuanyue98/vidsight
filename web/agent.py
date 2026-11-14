@@ -36,6 +36,7 @@ from web.schemas import (
     DEFAULT_ASR_MODEL,
     DEFAULT_MODEL,
     AnalyzeRequest,
+    analyze_request_from_form,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,18 +70,20 @@ async def stream_upload_to_tempfile(
     """
     digest = hashlib.sha256()
     written = 0
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        temp_file_path = Path(tmp.name)
-        try:
+    temp_file_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            temp_file_path = Path(tmp.name)
             while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
                 written += len(chunk)
                 if written > limit:
                     raise UploadTooLargeError(limit)
                 digest.update(chunk)
                 tmp.write(chunk)
-        except Exception:
+    except BaseException:
+        if temp_file_path is not None:
             temp_file_path.unlink(missing_ok=True)
-            raise
+        raise
     return temp_file_path, digest
 
 router = APIRouter(prefix="/api/agent", tags=["Agent API"])
@@ -131,6 +134,7 @@ class JobManager:
     def __init__(self) -> None:
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._active_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._started_jobs: set[str] = set()
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._db_path: Path | None = None
         try:
@@ -140,6 +144,7 @@ class JobManager:
         except ValueError:
             max_jobs = 2
         self._semaphore = asyncio.Semaphore(max_jobs)
+        self._persist_locks: dict[str, asyncio.Lock] = {}
         self._last_progress_persist: Dict[str, float] = {}
         self._progress_persist_interval = 2.0
         self._last_clean_at = 0.0
@@ -162,12 +167,7 @@ class JobManager:
     def _persist(self, job_id: str) -> None:
         if self._db_path is None or job_id not in self._jobs:
             return
-        from web.library import save_job
-        # Snapshot before handing off so the background write isn't racing
-        # this dict's ongoing in-place mutation, and run it in a thread so
-        # the sqlite3 write doesn't block the event loop.
-        job_snapshot = copy.deepcopy(self._jobs[job_id])
-        self._spawn_background(run_in_threadpool(save_job, job_snapshot, self._db_path))
+        self._spawn_background(self._persist_now(job_id))
 
     async def _persist_now(self, job_id: str) -> None:
         """Await the write instead of firing-and-forgetting it. Terminal status
@@ -178,8 +178,14 @@ class JobManager:
         if self._db_path is None or job_id not in self._jobs:
             return
         from web.library import save_job
-        job_snapshot = copy.deepcopy(self._jobs[job_id])
-        await run_in_threadpool(save_job, job_snapshot, self._db_path)
+        lock = self._persist_locks.setdefault(job_id, asyncio.Lock())
+        async with lock:
+            if job_id not in self._jobs:
+                return
+            # Snapshot inside the per-job lock: an older queued/running write
+            # must never overwrite a completed/cancelled state.
+            job_snapshot = copy.deepcopy(self._jobs[job_id])
+            await run_in_threadpool(save_job, job_snapshot, self._db_path)
 
     def _persist_throttled(self, job_id: str) -> None:
         # Intermediate progress ticks only need to be durable for
@@ -210,6 +216,7 @@ class JobManager:
         for job_id in to_delete:
             del self._jobs[job_id]
             self._last_progress_persist.pop(job_id, None)
+            self._persist_locks.pop(job_id, None)
         # get_job() calls this on every status poll (~every 1.5s per active
         # job); throttle the sqlite DELETE so frequent polling doesn't put a
         # synchronous write on the event loop on every request.
@@ -231,7 +238,9 @@ class JobManager:
             "status": "queued",
             "message": "已入队，等待调度...",
             "step": None,
+            "stage": None,
             "asr_progress": None,
+            "download_progress": None,
             "video": None,
             "record_id": None,
             "error": None,
@@ -243,7 +252,14 @@ class JobManager:
             self._run_job(job_id, config, local_file_bytes, local_file_path, digest)
         )
         self._active_tasks[job_id] = task
-        task.add_done_callback(lambda t: _handle_active_task_done(t, self._active_tasks, job_id))
+        def on_done(task):
+            started = job_id in self._started_jobs
+            self._started_jobs.discard(job_id)
+            _handle_active_task_done(task, self._active_tasks, job_id)
+            if not started and local_file_path is not None:
+                local_file_path.unlink(missing_ok=True)
+
+        task.add_done_callback(on_done)
         return job_id
 
     async def submit_reused(self, record_id: str, video: Dict[str, Any]) -> str:
@@ -258,7 +274,9 @@ class JobManager:
             "status": "done",
             "message": "已有同链接的解析记录，已直接复用，未重新解析",
             "step": 4,
+            "stage": None,
             "asr_progress": None,
+            "download_progress": None,
             "video": video,
             "record_id": record_id,
             "error": None,
@@ -323,8 +341,12 @@ class JobManager:
             self._jobs[job_id]["message"] = event["msg"]
         if "step" in event:
             self._jobs[job_id]["step"] = event["step"]
+        if "stage" in event:
+            self._jobs[job_id]["stage"] = event["stage"]
         if "asr_progress" in event:
             self._jobs[job_id]["asr_progress"] = event["asr_progress"]
+        if "download_progress" in event:
+            self._jobs[job_id]["download_progress"] = event["download_progress"]
         if "video" in event:
             self._jobs[job_id]["video"] = event["video"]
         if "saved" in event:
@@ -363,6 +385,7 @@ class JobManager:
         async with self._semaphore:
             if job_id not in self._jobs:
                 return
+            self._started_jobs.add(job_id)
             self._jobs[job_id]["status"] = "running"
             self._jobs[job_id]["message"] = "分析任务已启动..."
             self._persist(job_id)
@@ -502,7 +525,7 @@ async def analyze_url_endpoint(
     request: AnalyzeRequest,
     _ = Depends(verify_agent_token)
 ):
-    if not request.force:
+    if not request.force and not request.force_asr:
         from web.app import DB_PATH
         from web.library import find_reusable_analysis
 
@@ -529,6 +552,7 @@ async def analyze_url_endpoint(
 )
 async def analyze_local_file_endpoint(
     file: UploadFile = File(...),
+    force: bool = Form(False),
     use_llm: bool = Form(True),
     api_base: str = Form(DEFAULT_API_BASE),
     api_key: str = Form(""),
@@ -554,21 +578,16 @@ async def analyze_local_file_endpoint(
     filename = file.filename or "local_file"
     limit = max_upload_bytes()
     declared_size = file.size
+    if declared_size is not None and declared_size == 0:
+        await file.close()
+        raise HTTPException(status_code=400, detail="上传文件不能为空")
     if declared_size is not None and declared_size > limit:
         await file.close()
         raise HTTPException(status_code=413, detail=f"上传文件不能超过 {limit // 1024 // 1024} MB")
 
-    try:
-        temp_file_path, digest = await stream_upload_to_tempfile(
-            file, limit, suffix=Path(filename).suffix
-        )
-    except UploadTooLargeError as e:
-        raise HTTPException(status_code=413, detail=str(e)) from e
-    finally:
-        await file.close()
-
-    config = AnalyzeRequest(
+    config = analyze_request_from_form(
         url=filename,
+        force=force,
         use_llm=use_llm,
         api_base=api_base,
         api_key=api_key,
@@ -591,12 +610,43 @@ async def analyze_local_file_endpoint(
         sync_on_complete=sync_on_complete,
     )
 
+
+    try:
+        temp_file_path, digest = await stream_upload_to_tempfile(
+            file, limit, suffix=Path(filename).suffix
+        )
+    except UploadTooLargeError as e:
+        raise HTTPException(status_code=413, detail=str(e)) from e
+    finally:
+        await file.close()
+
+    if temp_file_path.stat().st_size == 0:
+        temp_file_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="上传文件不能为空")
+
+    entry_id = f"local_{digest.hexdigest()}"
+    if not force:
+        from web.app import DB_PATH
+        from web.library import find_reusable_local_analysis
+
+        try:
+            existing = await run_in_threadpool(find_reusable_local_analysis, entry_id, DB_PATH)
+        except sqlite3.Error:
+            logger.warning("Local reuse lookup failed; analyzing anyway", exc_info=True)
+            existing = None
+        if existing is not None:
+            temp_file_path.unlink(missing_ok=True)
+            video = {k: existing[k] for k in ("id", "title", "owner", "platform", "source", "duration")}
+            job_id = await job_manager.submit_reused(existing["id"], video)
+            return {"job_id": job_id, "reused": True, "record_id": existing["id"]}
+
+
     try:
         job_id = job_manager.submit_job(config, local_file_path=temp_file_path, digest=digest)
     except Exception:
         temp_file_path.unlink(missing_ok=True)
         raise
-    return {"job_id": job_id}
+    return {"job_id": job_id, "reused": False}
 
 @router.get(
     "/jobs/{job_id}",
@@ -623,6 +673,9 @@ async def get_job_status_endpoint(
         "message": job["message"],
         "step": job["step"],
         "video": job["video"],
+        "stage": job.get("stage"),
+        "asr_progress": job.get("asr_progress"),
+        "download_progress": job.get("download_progress"),
         "created_at": created_at,
         "elapsed_seconds": round(elapsed, 1),
     }

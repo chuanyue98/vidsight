@@ -3,7 +3,7 @@ import { reactive, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import { useAppStore } from "../stores/app.js";
 import { notify, confirmDialog, promptDialog } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
-import { listAvailableModels, listStoreModels, installStoreModel, removeStoreModel, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool } from "../lib/api.js";
+import { listAvailableModels, listStoreModels, installStoreModel, removeStoreModel, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool, getServerConfig } from "../lib/api.js";
 
 const store = useAppStore();
 
@@ -170,6 +170,18 @@ function stopStorePolling() {
   if (storePollTimer) {
     clearInterval(storePollTimer);
     storePollTimer = null;
+  }
+}
+
+const asrHardware = ref(null);
+async function fetchServerInfo() {
+  try {
+    const cfg = await getServerConfig();
+    if (cfg?.asr_hardware) {
+      asrHardware.value = cfg.asr_hardware;
+    }
+  } catch {
+    // Ignore offline or test errors
   }
 }
 
@@ -431,6 +443,7 @@ watch(() => props.active, (v) => { if (v) load(); }, { immediate: true });
 watch(() => props.active, (v) => {
   if (v) {
     fetchStoreModels();
+    fetchServerInfo();
   } else {
     stopStorePolling();
   }
@@ -818,6 +831,24 @@ onBeforeUnmount(() => {
             </span>
             <span v-else>
               当前引擎: Whisper。Whisper 输出繁体，转写结果会自动转为简体。
+            </span>
+          </div>
+          <div
+            v-if="asrHardware"
+            style="font-size: 12px; padding: 8px 12px; border-radius: 6px; background: var(--ink-2); display: flex; align-items: center; justify-content: space-between;"
+          >
+            <span style="color: var(--fg-dim);">硬件加速探测:</span>
+            <span
+              v-if="asrHardware.cuda_available"
+              style="color: var(--ok); font-weight: 500;"
+            >
+              ✓ 已启用 GPU 加速 ({{ asrHardware.cuda_devices[0] || 'NVIDIA CUDA' }})
+            </span>
+            <span
+              v-else
+              style="color: var(--fg-dim);"
+            >
+              CPU 模式 (未检测到独立 GPU)
             </span>
           </div>
           <div>

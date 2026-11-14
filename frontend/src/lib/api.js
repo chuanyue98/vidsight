@@ -16,12 +16,16 @@ function migrateOldConfig() {
   const oldBase = localStorage.getItem("api_base");
   if (oldBase && !localStorage.getItem(PROVIDERS_KEY)) {
     const oldTemp = parseFloat(localStorage.getItem("temperature"));
+    let model = localStorage.getItem("model") || DEFAULT_CONFIG.model;
+    if (model === "deepseek-v4-flash") {
+      model = "deepseek-chat";
+    }
     const provider = {
       id: generateId(),
       name: "默认",
       api_base: oldBase,
       api_key: localStorage.getItem("api_key") || "",
-      model: localStorage.getItem("model") || DEFAULT_CONFIG.model,
+      model: model,
       temperature: Number.isFinite(oldTemp) ? oldTemp : DEFAULT_CONFIG.temperature,
     };
     localStorage.setItem(PROVIDERS_KEY, JSON.stringify([provider]));
@@ -30,6 +34,27 @@ function migrateOldConfig() {
     localStorage.removeItem("api_key");
     localStorage.removeItem("model");
     localStorage.removeItem("temperature");
+  }
+
+  try {
+    const rawProviders = localStorage.getItem(PROVIDERS_KEY);
+    if (rawProviders) {
+      const providers = JSON.parse(rawProviders);
+      if (Array.isArray(providers)) {
+        let changed = false;
+        for (const p of providers) {
+          if (p && p.model === "deepseek-v4-flash") {
+            p.model = "deepseek-chat";
+            changed = true;
+          }
+        }
+        if (changed) {
+          localStorage.setItem(PROVIDERS_KEY, JSON.stringify(providers));
+        }
+      }
+    }
+  } catch {
+    // Ignore JSON parse errors
   }
 }
 
@@ -358,16 +383,15 @@ export const listAvailableModels = (apiBase, apiKey) =>
     "获取模型列表失败",
   );
 
-// The web UI always forces a fresh run: the user may have changed model / AI
-// settings since the link was last analyzed. Reuse-by-URL is for external
-// agents (see docs/agent-api.md).
+// Reuse existing results by default; the explicit reanalyze/retranscribe
+// endpoints request a fresh run with the current settings.
 export const submitAgentAnalysis = (payload) =>
   fetchJson(
     "/api/agent/analyze",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ force: true, ...payload }),
+      body: JSON.stringify({ force: false, ...payload }),
     },
     "提交解析任务失败",
   );
@@ -463,3 +487,6 @@ export const removeStoreModel = (modelId) =>
     },
     "删除模型失败",
   );
+
+export const getServerConfig = () =>
+  fetchJson("/api/config", {}, "获取系统配置失败");

@@ -49,6 +49,10 @@ logs/
 # === gitignore ===
 .coverage
 frontend/coverage/
+coverage/
+htmlcov/
+.ruff_cache/
+*.egg-info/
 
 # Project-owned ASR model store: directory is ignored, manifest is committed.
 models/*

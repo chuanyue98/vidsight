@@ -7,6 +7,7 @@ keep working.
 
 from core.archive import archive_content, archive_cover
 from core.asr import (
+    detect_asr_hardware,
     get_whisper_model,
     normalize_asr_language,
     transcribe_audio,
@@ -32,6 +33,7 @@ from core.net import (
     build_ytdlp_download_command,
     build_ytdlp_metadata_command,
     download_audio,
+    download_images_concurrent,
     download_video_and_audio,
     fetch_text,
     require_command,

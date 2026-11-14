@@ -53,6 +53,9 @@ vidsight-code-audit
 .trae-html-share-packages
 .superpowers
 .claude
+.agents
+*.egg-info
+htmlcov
 .worktrees
 
 # Editor / tooling artifacts

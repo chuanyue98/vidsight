@@ -35,11 +35,11 @@ Since video transcription and large language model (LLM) analysis can take a sig
 Authentication is controlled by the server-side environment variable `VIDSIGHT_AGENT_TOKEN`.
 
 - **If `VIDSIGHT_AGENT_TOKEN` is set**:
-  All requests to `/api/agent/*` endpoints must include the following header:
+  Programmatic requests to `/api/agent/*` endpoints must include the following header (the same-origin Web UI is exempt):
   ```http
   Authorization: Bearer <your_token>
   ```
-  Requests without a valid header or with a mismatched token will return a `401 Unauthorized` response.
+  Programmatic requests without a valid header or with a mismatched token return `401 Unauthorized`. This token is not whole-application authentication; the service remains a single-user local workbench.
 - **If `VIDSIGHT_AGENT_TOKEN` is NOT set or is empty**:
   No token verification is performed. This is useful for zero-config local development.
 
@@ -66,10 +66,10 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `url` | string | **Required** | The target URL to analyze (e.g., Bilibili, YouTube, Douyin, web articles). |
-| `use_llm` | boolean | `true` | Set to `true` to use Vidsight's LLM summarizing. Set to `false` for raw transcription/extraction. |
+| `use_llm` | boolean | `true` | Set to `true` to use Vidsight's LLM summarizing. Set to `false` for local extractive summarization without an LLM. |
 | `api_base` | string | `"https://api.deepseek.com/v1"` | Custom LLM provider base URL. |
 | `api_key` | string | `""` | Custom LLM API key. If empty **and `api_base` is left at its default**, falls back to the server's environment variable `DEEPSEEK_API_KEY`. A custom `api_base` must bring its own `api_key` — the server never forwards its env key to a caller-specified endpoint. |
-| `model` | string | `"deepseek-v4-flash"` | The LLM model to use. |
+| `model` | string | `"deepseek-chat"` | The LLM model to use. |
 | `temperature` | float | `0.2` | Temperature setting for LLM generation. |
 | `max_tokens` | integer | `4096` | Max output tokens for LLM generation. |
 | `allow_asr` | boolean | `true` | If true, enables ASR (speech-to-text) when no subtitles are found. |
@@ -90,10 +90,10 @@ Other accepted parameters (all optional, same meaning as the server-side `Analyz
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `force_asr` | boolean | `false` | Ignore any subtitles the source provides and transcribe locally with ASR. |
-| `max_input_chars` | integer | `20000` | Maximum transcript characters sent to the LLM (range 100–200000). Longer input is truncated. |
-| `chunk_chars` | integer | `7000` | Chunk size used when the transcript is summarized in pieces (range 500–50000). |
+| `max_input_chars` | integer | `20000` | Maximum transcript characters sent to the LLM (range 100–200000). Longer input uses chunked map-reduce summarization; at most 60 chunks are processed. |
+| `chunk_chars` | integer | `7000` | Chunk size used when the transcript is summarized in pieces (range 10–50000). |
 | `request_timeout` | float | `60` | Timeout in seconds for each LLM HTTP request (range 1–600). |
-| `keep_files` | boolean | `false` | Copy intermediate ASR files into `video-summarizer-work/` in the server's working directory before the temporary download directory is removed. |
+| `keep_files` | boolean | `false` | Accepted for compatibility; currently only the standalone CLI transcription workflow retains intermediate files. The Web/Agent analysis workflow does not implement this flag. |
 | `zhihu_cookies` | string | `""` | Cookie string for fetching Zhihu content that requires a login. |
 | `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token` | string | `""` | Credentials/targets used by `sync_on_complete`. Same semantics as `/analyze/local`. |
 
@@ -132,9 +132,9 @@ Before queuing work, the server looks for an existing record whose stored `sourc
 
 - If a match is found and `force` is not `true`, no transcription or LLM call happens. A job is created already in `status: "done"` with the existing `record_id`, and `reused: true` is returned. Polling it works the same as any finished job.
 - Otherwise (no match, or `force: true`), a normal analysis job is queued and `reused: false` is returned.
-- Local-file uploads (`/analyze/local`) are never deduplicated.
+- Local-file uploads are deduplicated by their SHA-256 content hash unless `force: true` is supplied.
 
-To re-run an analysis of a URL that is already in the library, send `"force": true`. The web UI always submits with `"force": true` (the user may have changed model or AI settings since the last run), so reuse only applies to agent/script callers; its "重新解析" action uses a separate endpoint (`POST /api/analyses/{id}/reanalyze`).
+To re-run an analysis of a URL that is already in the library, send `"force": true`. The web UI also reuses existing results by default; its explicit "重新解析" action always forces a fresh run through a separate endpoint (`POST /api/analyses/{id}/reanalyze`).
 
 ---
 
@@ -158,7 +158,7 @@ Sent as multipart form fields (not JSON), since this endpoint accepts a file upl
 | `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token`, `sync_on_complete` | — | (same as `/analyze`) | Note-sync config, identical semantics to the URL endpoint above. |
 
 #### Response
-`202 Accepted` with `{"job_id": "..."}`. Unlike `/analyze`, the response never reuses an existing record: every upload is analyzed.
+`202 Accepted` with `{"job_id": "...", "reused": false}`. If an identical file was analyzed previously, returns `{"job_id": "...", "reused": true, "record_id": "..."}`; pass the form field `force=true` to run it again.
 
 **Note**: the uploaded file is deleted once the job finishes (success or failure) and is not archived server-side. A local-upload record's `source_url` is just the original filename, not a fetchable URL — the "重新解析"/"重新 ASR" (reanalyze/retranscribe) actions are unavailable for these records; re-run the analysis by uploading the file again.
 

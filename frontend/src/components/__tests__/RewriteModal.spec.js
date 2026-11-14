@@ -72,4 +72,56 @@ describe("RewriteModal", () => {
     await wrapper.get("#btn-rewrite-close").trigger("click");
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
+
+  it("undo restores every original summary field from a frozen snapshot", async () => {
+    const original = {
+      overview: "Original", key_points: ["point"], chapter_outline: [{ title: "chapter" }],
+      keywords: ["tag"], action_items: ["action"], mode: "local",
+    };
+    rewriteSummary.mockResolvedValue({ status: "ok", summary: { overview: "Rewritten" } });
+    commitRewriteSummary.mockResolvedValue({ status: "ok" });
+    const wrapper = mount(RewriteModal, {
+      props: { open: true, videoId: "v1", originalSummary: original, originalOverview: original.overview },
+    });
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    await flushPromises();
+    await wrapper.get("#btn-rewrite-approve").trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ originalSummary: { overview: "Updated prop" } });
+    await wrapper.get("#btn-rewrite-undo").trigger("click");
+    await flushPromises();
+    expect(commitRewriteSummary).toHaveBeenLastCalledWith("v1", original);
+    expect(wrapper.emitted("success")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("refreshes the saved summary when closing the saved state", async () => {
+    rewriteSummary.mockResolvedValue({ status: "ok", summary: { overview: "Rewritten" } });
+    commitRewriteSummary.mockResolvedValue({ status: "ok" });
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    await flushPromises();
+    await wrapper.get("#btn-rewrite-approve").trigger("click");
+    await flushPromises();
+    await wrapper.get("#btn-rewrite-close").trigger("click");
+    expect(wrapper.emitted("success")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+
+  it("drops an old record's late preview and starts fresh when reopened", async () => {
+    let finishOld;
+    rewriteSummary.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    const wrapper = mount(RewriteModal, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#btn-rewrite-submit").trigger("click");
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true, videoId: "v2" });
+    finishOld({ status: "ok", summary: { overview: "Stale preview for v1" } });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Stale preview for v1");
+    expect(wrapper.find("#rewrite-saved-state").exists()).toBe(false);
+    expect(wrapper.get("#btn-rewrite-submit").attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
 });

@@ -1,7 +1,9 @@
 import asyncio
 import hashlib
 import os
+import sqlite3
 import time
+import uuid
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -174,6 +176,55 @@ def test_analyze_local_file_endpoint_cleans_up_temp_file_when_submit_job_fails(c
             )
 
     assert not fake_temp.exists()
+
+
+def test_analyze_local_file_endpoint_reuses_existing_analysis(clean_env, sync_client, tmp_path):
+    from web.library import init_db
+
+    test_db = tmp_path / "test_agent_reuse.db"
+    init_db(test_db)
+    audio_content = f"test-reuse-audio-{uuid.uuid4()}".encode()
+    digest = hashlib.sha256(audio_content).hexdigest()
+    record_id = f"local_{digest}"
+
+    with sqlite3.connect(test_db) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO analyses (id, title, owner, platform, source, duration, summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (record_id, "Reused Meeting Title", "Test Author", "local", "local", 60, "{}"),
+        )
+
+    with patch("web.app.DB_PATH", test_db):
+        # 1. Without force (default): should reuse
+        resp = sync_client.post(
+            "/api/agent/analyze/local",
+            files={"file": ("meeting.mp3", audio_content, "audio/mpeg")},
+            data={"force": "false"},
+        )
+        assert resp.status_code == 202
+        data = resp.json()
+        assert data.get("reused") is True
+        assert data.get("record_id") == record_id
+        job_id = data.get("job_id")
+        job = agent_module.job_manager.get_job(job_id)
+        assert job is not None
+        assert job["status"] == "done"
+        assert job["reused"] is True
+
+        # 2. With force=true: should bypass reuse
+        with patch.object(agent_module.job_manager, "submit_job", return_value="job-fresh"):
+            resp_force = sync_client.post(
+                "/api/agent/analyze/local",
+                files={"file": ("meeting.mp3", audio_content, "audio/mpeg")},
+                data={"force": "true"},
+            )
+            assert resp_force.status_code == 202
+            data_force = resp_force.json()
+            assert data_force.get("reused") is False
+            assert data_force.get("job_id") == "job-fresh"
+
 
 
 @pytest.mark.anyio

@@ -57,7 +57,7 @@ describe("getAnalysisConfig", () => {
     localStorage.setItem("temperature", "");
     const config = getAnalysisConfig();
     expect(config.api_base).toBe("https://api.deepseek.com/v1");
-    expect(config.model).toBe("deepseek-v4-flash");
+    expect(config.model).toBe("deepseek-chat");
     expect(config.temperature).toBe(0.2);
   });
 
@@ -238,7 +238,7 @@ describe("createAnalyzePayload", () => {
     const payload = createAnalyzePayload("https://example.com/video");
     expect(payload.url).toBe("https://example.com/video");
     expect(payload.api_base).toBe("https://api.deepseek.com/v1");
-    expect(payload.model).toBe("deepseek-v4-flash");
+    expect(payload.model).toBe("deepseek-chat");
   });
 });
 
@@ -381,7 +381,7 @@ describe("API endpoint functions", () => {
           history: [],
           api_base: "https://api.deepseek.com/v1",
           api_key: "",
-          model: "deepseek-v4-flash",
+          model: "deepseek-chat",
           temperature: 0.2,
         }),
       }),
@@ -442,7 +442,7 @@ describe("API endpoint functions", () => {
     expect(result).toEqual(["gpt-4"]);
   });
 
-  it("submitAgentAnalysis sends POST with payload and forces a fresh run", async () => {
+  it("submitAgentAnalysis sends POST with payload and defaults to deduplication reuse", async () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue({ job_id: "job1" }) };
     fetch.mockResolvedValue(resp);
     const result = await submitAgentAnalysis({ url: "https://x.com" });
@@ -451,7 +451,7 @@ describe("API endpoint functions", () => {
       expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force: true, url: "https://x.com" }),
+        body: JSON.stringify({ force: false, url: "https://x.com" }),
       }),
     );
     expect(result).toEqual({ job_id: "job1" });

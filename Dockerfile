@@ -46,8 +46,8 @@ ENV VIDSIGHT_DB_PATH=/app/data/library.db \
     VIDSIGHT_ARCHIVE_DIR=/app/data/archives \
     VIDSIGHT_MODELS_DIR=/app/data/models \
     VIDSIGHT_LOG_LEVEL=INFO \
-    VIDSIGHT_ASR_DEVICE=cpu \
-    VIDSIGHT_ASR_COMPUTE_TYPE=int8
+    VIDSIGHT_ASR_DEVICE=auto \
+    VIDSIGHT_ASR_COMPUTE_TYPE=auto
 
 EXPOSE 8527
 

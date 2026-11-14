@@ -105,7 +105,8 @@ def archive_content(
             if parsed_img_url.scheme not in ("http", "https"):
                 logger.warning("Skipping unsafe image URL: %s", img_url)
                 continue
-            img_ext = Path(parsed_img_url.path).suffix or ".jpg"
+            raw_ext = Path(parsed_img_url.path).suffix.lower()
+            img_ext = raw_ext if raw_ext in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif") else ".jpg"
             img_name = f"image_{i}{img_ext}"
             img_path = archive_dir / img_name
             local_path = f"/static/archives/{safe_id}/{img_name}"

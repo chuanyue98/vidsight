@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
-DEFAULT_MODEL = "deepseek-v4-flash"
+DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_ASR_MODEL = "base"
 DEFAULT_ASR_LANGUAGE = "Chinese"
 DEFAULT_ASR_BACKEND = "faster-whisper"
@@ -82,7 +83,7 @@ class AnalyzeRequest(BaseModel):
     temperature: float = Field(0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(4096, ge=1, le=32768)
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
-    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=500, le=50000)
+    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=10, le=50000)
     request_timeout: float = Field(60.0, ge=1.0, le=600.0)
     asr_model: str = DEFAULT_ASR_MODEL
     asr_language: str = DEFAULT_ASR_LANGUAGE
@@ -135,6 +136,14 @@ class AnalyzeRequest(BaseModel):
             raise ValueError("work_dir must not point to the filesystem root")
         return v
 
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("model cannot be empty")
+        return s
+
     @field_validator("api_base")
     @classmethod
     def _validate_api_base(cls, v: str) -> str:
@@ -152,10 +161,17 @@ class AnalyzeRequest(BaseModel):
         return resolve_asr_api_key(self.asr_api_key, self.asr_api_base)
 
 
+def analyze_request_from_form(**values: Any) -> AnalyzeRequest:
+    try:
+        return AnalyzeRequest(**values)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+
 class AskRequest(BaseModel):
     """A question about a single stored record (single-record context QA)."""
 
-    question: str
+    question: str = Field(..., min_length=1)
     history: list[dict[str, str]] = []
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
@@ -238,6 +254,11 @@ class ModelListRequest(BaseModel):
         return resolve_api_key(self.api_key, self.api_base)
 
 
+class BatchExportRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+    format: str = "markdown"
+
+
 class DeleteRequest(BaseModel):
     ids: list[str]
 
@@ -252,7 +273,7 @@ class ReanalyzeRequest(BaseModel):
     temperature: float = Field(0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(4096, ge=1, le=32768)
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
-    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=500, le=50000)
+    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=10, le=50000)
     request_timeout: float = Field(60.0, ge=1.0, le=600.0)
     asr_model: str = DEFAULT_ASR_MODEL
     asr_language: str = DEFAULT_ASR_LANGUAGE

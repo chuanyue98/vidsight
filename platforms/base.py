@@ -7,7 +7,7 @@ from typing import Any
 from core import VideoSummaryError
 from core.models import SubtitleLine
 
-from .htmlblocks import blocks_to_text
+from .htmlblocks import blocks_to_text, html_to_blocks
 
 
 @dataclass
@@ -64,5 +64,4 @@ def extract_text_content(html: str) -> str | None:
 
 def blocks_from_html(html: str) -> list[dict]:
     """Convert HTML to blocks."""
-    # This function would need to be implemented based on the actual HTML parsing needs
-    return []
+    return html_to_blocks(html)

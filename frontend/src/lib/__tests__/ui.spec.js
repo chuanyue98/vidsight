@@ -203,3 +203,28 @@ describe("copyToClipboard", () => {
     expect(toast).not.toBeNull();
   });
 });
+
+describe("nested confirmation dialog isolation", () => {
+  it("keeps the dialog interactive and restores pre-existing inert state", async () => {
+    mountConfirmModalDom();
+    const modal = document.getElementById("confirm-modal");
+    const app = document.createElement("div");
+    app.id = "app";
+    document.body.appendChild(app);
+    app.appendChild(modal);
+    const sibling = document.createElement("div");
+    sibling.id = "screens";
+    app.appendChild(sibling);
+    const existing = document.createElement("div");
+    existing.setAttribute("inert", "");
+    app.appendChild(existing);
+
+    const pending = confirmDialog({});
+    expect(modal.closest("[inert]")).toBeNull();
+    expect(sibling.hasAttribute("inert")).toBe(true);
+    document.getElementById("confirm-cancel").click();
+    await pending;
+    expect(sibling.hasAttribute("inert")).toBe(false);
+    expect(existing.hasAttribute("inert")).toBe(true);
+  });
+});

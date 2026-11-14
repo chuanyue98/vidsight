@@ -354,4 +354,33 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get('[data-tab="summary"]').classes()).toContain("active");
     expect(wrapper.get('[data-tab="subs"]').classes()).not.toContain("active");
   });
+
+  it("updates the iframe when switching between two embedded videos", async () => {
+    const wrapper = mountPanel({ videoId: "v1", data: makeData() });
+    expect(wrapper.get("#wb-player").attributes("src")).toContain("bilibili");
+    await wrapper.setProps({
+      videoId: "v2",
+      data: makeData({ video: { id: "v2", embed_url: "https://www.youtube.com/embed/second" } }),
+    });
+    expect(wrapper.get("#wb-player").attributes("src")).toBe("https://www.youtube.com/embed/second?enablejsapi=1");
+  });
+
+  it("accepts playback messages only from the current iframe and its origin", async () => {
+    const wrapper = mountPanel({
+      videoId: "v1",
+      data: makeData({ transcript: { lines: [{ start: 0, text: "first" }, { start: 5, text: "second" }] } }),
+    });
+    await wrapper.get('[data-tab="reading"]').trigger("click");
+    const iframe = wrapper.get("#wb-player").element;
+    const data = { event: "infoDelivery", info: { currentTime: 0 } };
+    wrapper.vm.handlePlayerMessage({ origin: "https://attacker.example", source: iframe.contentWindow, data });
+    wrapper.vm.handlePlayerMessage({ origin: new URL(iframe.src).origin, source: window, data });
+    await flushPromises();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(0);
+
+    wrapper.vm.handlePlayerMessage({ origin: new URL(iframe.src).origin, source: iframe.contentWindow, data });
+    await flushPromises();
+    expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+  });
+
 });

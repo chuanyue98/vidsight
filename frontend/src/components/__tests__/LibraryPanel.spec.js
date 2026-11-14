@@ -294,4 +294,21 @@ describe("LibraryPanel", () => {
 
     expect(notify).toHaveBeenCalledWith("导出失败: network down", "error");
   });
+
+  it("unlocks batch deletion after the confirmation is cancelled", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    await wrapper.findAll("button").find((b) => b.text().includes("批量管理")).trigger("click");
+    await wrapper.find(".lib-card").trigger("click");
+    confirmDialog.mockResolvedValueOnce(false);
+    await wrapper.get(".vs-btn.danger:not(.ghost)").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".vs-btn.danger:not(.ghost)").attributes("disabled")).toBeUndefined();
+    expect(deleteAnalyses).not.toHaveBeenCalled();
+
+    confirmDialog.mockResolvedValueOnce(true);
+    await wrapper.get(".vs-btn.danger:not(.ghost)").trigger("click");
+    await flushPromises();
+    expect(deleteAnalyses).toHaveBeenCalledWith(["a"]);
+  });
+
 });

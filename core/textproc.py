@@ -64,6 +64,129 @@ def clean_text(value: str) -> str:
     return value.strip()
 
 
+_VTT_TIMECODE_RE = re.compile(
+    r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"
+)
+
+
+def _timecode_to_seconds(hours: str | None, minutes: str, seconds: str, millis: str) -> float:
+    h = int(hours) if hours is not None else 0
+    m = int(minutes)
+    s = int(seconds)
+    ms = int(millis)
+    return h * 3600.0 + m * 60.0 + s + ms / 1000.0
+
+
+def clean_subtitle_text(value: str) -> str:
+    """Clean subtitle text: strip cue formatting tags, unescape HTML entities, and normalize whitespace."""
+    # First strip WebVTT/SRT tags such as <c>, </c>, <b>, <00:00:01.000>
+    value = re.sub(r"<[^>]+>", "", value)
+    # Then unescape HTML entities so &lt; &gt; are preserved as < > if escaped in text
+    value = html.unescape(value)
+    value = re.sub(r"[ \t]+", " ", value)
+    return value.strip()
+
+
+def parse_vtt_subtitles(vtt_text: str) -> list[SubtitleLine]:
+    """Parse WebVTT subtitle text into a list of SubtitleLine objects."""
+    if not vtt_text or not vtt_text.strip():
+        return []
+
+    lines = vtt_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    results: list[SubtitleLine] = []
+
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx].strip()
+        idx += 1
+
+        if not line or line.startswith("WEBVTT") or line.startswith("NOTE") or line.startswith("STYLE") or line.startswith("REGION"):
+            continue
+
+        match = _VTT_TIMECODE_RE.search(line)
+        if not match:
+            # Check if this was an identifier line followed by a timecode line
+            if idx < total:
+                next_line = lines[idx].strip()
+                match = _VTT_TIMECODE_RE.search(next_line)
+                if match:
+                    idx += 1
+                else:
+                    continue
+            else:
+                continue
+
+        h1, m1, s1, ms1, h2, m2, s2, ms2 = match.groups()
+        start = _timecode_to_seconds(h1, m1, s1, ms1)
+        end = _timecode_to_seconds(h2, m2, s2, ms2)
+
+        # Collect cue text lines until empty line or next timestamp
+        text_lines: list[str] = []
+        while idx < total:
+            peek = lines[idx].strip()
+            if not peek:
+                idx += 1
+                break
+            if _VTT_TIMECODE_RE.search(peek):
+                # Next cue starts without empty line
+                break
+            cleaned = clean_subtitle_text(peek)
+            if cleaned:
+                text_lines.append(cleaned)
+            idx += 1
+
+        raw_text = " ".join(text_lines).strip()
+        if raw_text:
+            # YouTube rolling captions can duplicate the previous line
+            if results and results[-1].text == raw_text:
+                continue
+            results.append(SubtitleLine(start=start, end=end, text=raw_text))
+
+    return results
+
+
+def parse_srt_subtitles(srt_text: str) -> list[SubtitleLine]:
+    """Parse SubRip (.srt) subtitle text into a list of SubtitleLine objects."""
+    if not srt_text or not srt_text.strip():
+        return []
+    return parse_vtt_subtitles(srt_text)
+
+
+def parse_json3_subtitles(data: dict[str, Any]) -> list[SubtitleLine]:
+    """Parse YouTube json3 subtitle format into a list of SubtitleLine objects."""
+    events = data.get("events")
+    if not isinstance(events, list):
+        return []
+
+    results: list[SubtitleLine] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        segs = event.get("segs")
+        if not segs or not isinstance(segs, list):
+            continue
+        text_parts = []
+        for seg in segs:
+            if isinstance(seg, dict) and "utf8" in seg:
+                text_parts.append(seg["utf8"])
+        raw_text = clean_subtitle_text("".join(text_parts))
+        if not raw_text or raw_text == "\n":
+            continue
+
+        start_ms = float(event.get("tStartMs", 0) or 0)
+        dur_ms = float(event.get("dDurationMs", 0) or 0)
+        start = start_ms / 1000.0
+        end = (start_ms + dur_ms) / 1000.0
+
+        if results and results[-1].text == raw_text:
+            continue
+        results.append(SubtitleLine(start=start, end=end, text=raw_text))
+
+    return results
+
+
 def normalize_url(url: str) -> str:
     """Accept URLs copied from shells where query characters were escaped,
     or raw share text containing a URL."""

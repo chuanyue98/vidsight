@@ -5,7 +5,7 @@ import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, re
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
-import { debugLog } from "./lib/debug.js";
+import { debugLog, reportError } from "./lib/debug.js";
 import { notify, confirmDialog, notifyImageLoadFailed, vLazyImg } from "./lib/ui.js";
 
 const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
@@ -69,6 +69,10 @@ function onProcessingExit() {
 
 function showScreen(name) {
   if (store.activeScreen === name) return;
+  if (store.isProofreading && name !== "workbench") {
+    notify("AI 字幕校对进行中，请稍候再切换", "info");
+    return;
+  }
   // Leaving the settings screen with unsaved edits is destructive (the
   // user would silently lose everything they just typed), so intercept
   // the switch and confirm first. Stays on settings if they cancel.
@@ -171,27 +175,15 @@ function onRewriteSuccess() {
 }
 
 function onMessage(event) {
-  // Only accept messages from the same origin to prevent untrusted
-  // cross-origin frames from driving playback state.
-  if (event.origin !== window.location.origin) {
-    console.warn("Rejected postMessage from untrusted origin:", event.origin);
-    return;
-  }
-  try {
-    const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
-    if (data.event === "infoDelivery" && data.info && data.info.currentTime) {
-      workbenchPanelRef.value?.updatePlaybackTime?.(data.info.currentTime);
-    } else if (data.type === "timeupdate" && typeof data.data === "number") {
-      workbenchPanelRef.value?.updatePlaybackTime?.(data.data);
-    }
-  } catch { /* ignore cross-origin message errors */ }
+  workbenchPanelRef.value?.handlePlayerMessage?.(event);
 }
 
 onMounted(async () => {
   window.addEventListener("message", onMessage);
 
   await router.isReady();
-  stopRouteSync = router.afterEach((to) => {
+  stopRouteSync = router.afterEach((to, _from, failure) => {
+    if (failure) return;
     if (!store.activeScreen || !to.name) return;
     if (to.name === "workbench") {
       const id = to.params.id;
@@ -511,6 +503,8 @@ defineExpose({
     <RewriteModal
       :video-id="store.currentVideoId"
       :open="store.rewriteOpen"
+      :original-summary="store.workbenchData?.summary"
+      :original-overview="store.workbenchData?.summary?.overview || ''"
       @close="store.rewriteOpen = false"
       @success="onRewriteSuccess"
     />

@@ -184,6 +184,13 @@ class TestTranscribeAudio:
         assert result[1] == SubtitleLine(start=2.0, end=3.5, text="This is a test")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_whisper_cache():
+    _WHISPER_MODELS.clear()
+    yield
+    _WHISPER_MODELS.clear()
+
+
 class TestGetWhisperModel:
     def setup_method(self):
         _WHISPER_MODELS.clear()
@@ -212,7 +219,8 @@ class TestGetWhisperModel:
             with pytest.raises(VideoSummaryError, match="缺少 Python 包"):
                 get_whisper_model("base")
 
-    def test_first_call_creates_model(self):
+    def test_first_call_creates_model(self, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
         with self._store_ctx():
             with patch("faster_whisper.WhisperModel") as MockWhisperModel:
                 mock_instance = MagicMock()
@@ -221,6 +229,86 @@ class TestGetWhisperModel:
 
         assert result is mock_instance
         MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="int8")
+
+    def test_auto_device_resolves_to_cuda_when_available(self, monkeypatch):
+        monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
+        monkeypatch.delenv("VIDSIGHT_ASR_COMPUTE_TYPE", raising=False)
+        with self._store_ctx():
+            with (
+                patch("core.asr.detect_asr_hardware", return_value={
+                    "cuda_available": True,
+                    "cuda_devices": ["Test NVIDIA GPU"],
+                    "recommended_device": "cuda",
+                    "recommended_compute_type": "float16",
+                }),
+                patch("faster_whisper.WhisperModel") as MockWhisperModel,
+            ):
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                result = get_whisper_model("base")
+
+        assert result is mock_instance
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cuda", compute_type="float16")
+
+    def test_auto_device_resolves_to_cpu_when_no_cuda(self, monkeypatch):
+        monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
+        monkeypatch.delenv("VIDSIGHT_ASR_COMPUTE_TYPE", raising=False)
+        with self._store_ctx():
+            with (
+                patch("core.asr.detect_asr_hardware", return_value={
+                    "cuda_available": False,
+                    "cuda_devices": [],
+                    "recommended_device": "cpu",
+                    "recommended_compute_type": "int8",
+                }),
+                patch("faster_whisper.WhisperModel") as MockWhisperModel,
+            ):
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                result = get_whisper_model("base")
+
+        assert result is mock_instance
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="int8")
+
+    def test_auto_device_with_explicit_compute_type(self, monkeypatch):
+        monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
+        monkeypatch.setenv("VIDSIGHT_ASR_COMPUTE_TYPE", "float32")
+        with self._store_ctx():
+            with (
+                patch("core.asr.detect_asr_hardware", return_value={
+                    "cuda_available": True,
+                    "cuda_devices": ["Test NVIDIA GPU"],
+                    "recommended_device": "cuda",
+                    "recommended_compute_type": "float16",
+                }),
+                patch("faster_whisper.WhisperModel") as MockWhisperModel,
+            ):
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                result = get_whisper_model("base")
+
+        assert result is mock_instance
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cuda", compute_type="float32")
+
+    def test_auto_device_with_explicit_auto_compute_type(self, monkeypatch):
+        monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
+        monkeypatch.setenv("VIDSIGHT_ASR_COMPUTE_TYPE", "auto")
+        with self._store_ctx():
+            with (
+                patch("core.asr.detect_asr_hardware", return_value={
+                    "cuda_available": True,
+                    "cuda_devices": ["Test NVIDIA GPU"],
+                    "recommended_device": "cuda",
+                    "recommended_compute_type": "float16",
+                }),
+                patch("faster_whisper.WhisperModel") as MockWhisperModel,
+            ):
+                mock_instance = MagicMock()
+                MockWhisperModel.return_value = mock_instance
+                result = get_whisper_model("base")
+
+        assert result is mock_instance
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cuda", compute_type="float16")
 
     def test_second_call_returns_cached(self):
         with self._store_ctx():
@@ -259,9 +347,10 @@ class TestGetWhisperModel:
                 MockWhisperModel.return_value = mock_instance
                 get_whisper_model("large")
 
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-large", device="cuda", compute_type="int8")
+        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-large", device="cuda", compute_type="float16")
 
     def test_respects_compute_type_env(self, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
         monkeypatch.setenv("VIDSIGHT_ASR_COMPUTE_TYPE", "float16")
         with self._store_ctx():
             with patch("faster_whisper.WhisperModel") as MockWhisperModel:
@@ -365,7 +454,8 @@ class TestGetWhisperModelStorePath:
     def setup_method(self):
         _WHISPER_MODELS.clear()
 
-    def test_first_call_resolves_manifest_id_and_passes_path(self):
+    def test_first_call_resolves_manifest_id_and_passes_path(self, monkeypatch):
+        monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
         fake_path = Path("/tmp/fake/whisper-base")
         with (
             patch("core.asr.resolve_whisper_model_id", return_value="whisper-base") as mock_resolve,
@@ -405,7 +495,7 @@ class TestGetWhisperModelStorePath:
         ):
             MockWhisperModel.return_value = MagicMock()
             get_whisper_model("large")
-        MockWhisperModel.assert_called_once_with(str(fake_path), device="cuda", compute_type="int8")
+        MockWhisperModel.assert_called_once_with(str(fake_path), device="cuda", compute_type="float16")
 
     def test_download_progress_forwarded_on_first_load(self):
         fake_path = Path("/tmp/fake/whisper-base")
@@ -771,6 +861,34 @@ class TestTranscribeLocalFile:
 
         assert len(result) == 1
         assert result[0] == SubtitleLine(start=0.0, end=1.0, text="Hello")
+
+
+class TestDetectAsrHardware:
+    def test_detect_asr_hardware_returns_dict(self):
+        from core.asr import detect_asr_hardware
+        res = detect_asr_hardware()
+        assert isinstance(res, dict)
+        assert "cuda_available" in res
+        assert "cuda_devices" in res
+        assert "recommended_device" in res
+        assert "recommended_compute_type" in res
+
+    def test_get_whisper_model_honors_env_device(self, monkeypatch):
+        from unittest.mock import MagicMock
+        monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
+        monkeypatch.setenv("VIDSIGHT_ASR_COMPUTE_TYPE", "int8")
+
+        mock_whisper_cls = MagicMock()
+        monkeypatch.setattr("core.asr._ensure_model", lambda model_id, progress_cb=None: Path("/fake/model"))
+        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=mock_whisper_cls)}):
+            from core.asr import _WHISPER_MODELS, get_whisper_model
+            _WHISPER_MODELS.clear()
+            get_whisper_model("tiny")
+            assert mock_whisper_cls.called
+            _, kwargs = mock_whisper_cls.call_args
+            assert kwargs["device"] == "cpu"
+            assert kwargs["compute_type"] == "int8"
+
 
 
 class TestNormalizeBackendCloud:

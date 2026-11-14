@@ -65,7 +65,7 @@ async function load() {
 }
 
 async function loadMore() {
-  if (loadingMore.value || items.value.length >= total.value) return;
+  if (loading.value || loadingMore.value || items.value.length >= total.value) return;
   const seq = ++requestSeq;
   loadingMore.value = true;
   loading.value = false;
@@ -160,7 +160,10 @@ async function deleteSelected() {
     message: `将永久删除选中的 ${selectedIds.value.size} 项记录（当前共加载 ${items.value.length} 项，库内共 ${total.value} 项），此操作不可撤销。如需删除全部 ${total.value} 项，请改用“清空所有”。`,
     okText: "删除",
   });
-  if (!confirmed) return;
+  if (!confirmed) {
+    deleting.value = false;
+    return;
+  }
 
   try {
 

@@ -151,6 +151,45 @@ class TestFetchText:
             fetch_text("https://example.com", headers={"X-Custom": "val"})
         assert captured[0].headers["X-custom"] == "val"
 
+    def test_rejects_localhost_and_private_ips(self):
+        with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+            fetch_text("http://127.0.0.1:8080/api")
+        with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+            fetch_text("http://localhost/secret")
+        with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+            fetch_text("http://192.168.1.1/router")
+        with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+            fetch_text("http://169.254.169.254/latest/meta-data")
+
+    def test_rejects_oversized_text(self):
+        mock_response = MagicMock()
+        mock_response.__enter__.return_value = mock_response
+        mock_response.read.return_value = b"x" * 100
+        mock_response.headers.get_content_charset.return_value = "utf-8"
+        with patch("urllib.request.urlopen", return_value=mock_response):
+            with pytest.raises(VideoSummaryError, match="大小限制"):
+                fetch_text("https://example.com", max_bytes=50)
+
+
+class TestDownloadImagesConcurrent:
+    def test_downloads_in_order(self, tmp_path):
+        from core.net import download_images_concurrent
+
+        def fake_stream(url, dest, **kwargs):
+            dest.write_text(f"content-of-{url}")
+
+        with patch("core.net.stream_download", side_effect=fake_stream):
+            urls = [
+                "https://example.com/a.jpg",
+                "https://example.com/b.png",
+                "https://example.com/c.webp",
+            ]
+            paths = download_images_concurrent(urls, tmp_path)
+            assert len(paths) == 3
+            assert paths[0].read_text() == "content-of-https://example.com/a.jpg"
+            assert paths[1].read_text() == "content-of-https://example.com/b.png"
+            assert paths[2].read_text() == "content-of-https://example.com/c.webp"
+
 
 class TestRunCommand:
     def test_success(self):
@@ -195,7 +234,7 @@ class TestDownloadAudio:
         work_dir = Path("/tmp/test_audio")
         with (
             patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
-            patch("core.net.run_command"),
+            patch("core.net.run_command_with_stall_timeout"),
             patch("core.net.normalize_url", return_value="https://example.com/audio"),
             patch.object(Path, "glob", return_value=[work_dir / "audio.mp3"]),
             patch.object(Path, "is_file", return_value=True),
@@ -208,11 +247,30 @@ class TestDownloadAudio:
         with (
             patch("core.net.normalize_url", return_value="https://example.com/audio"),
             patch("core.net.build_ytdlp_download_command", return_value=["echo"]),
-            patch("core.net.run_command"),
+            patch("core.net.run_command_with_stall_timeout"),
             patch.object(Path, "glob", return_value=[]),
         ):
             with pytest.raises(VideoSummaryError, match="没有找到下载后的音频文件"):
                 download_audio("https://example.com/audio", work_dir)
+
+    @patch.object(Path, "stat", return_value=MagicMock(st_size=1000))
+    def test_download_audio_with_progress_callback(self, mock_stat):
+        work_dir = Path("/tmp/test_audio")
+        cb = MagicMock()
+        with (
+            patch("core.net.build_ytdlp_download_command", return_value=["yt-dlp", "-o", "template", "--", "https://example.com/audio"]),
+            patch("core.net.run_command_with_progress") as mock_run_prog,
+            patch("core.net.normalize_url", return_value="https://example.com/audio"),
+            patch.object(Path, "glob", return_value=[work_dir / "audio.m4a"]),
+            patch.object(Path, "is_file", return_value=True),
+        ):
+            result = download_audio("https://example.com/audio", work_dir, progress_callback=cb)
+        assert result.name == "audio.m4a"
+        mock_run_prog.assert_called_once()
+        cmd, prefix, passed_cb = mock_run_prog.call_args[0]
+        assert "--newline" in cmd
+        assert "--progress-template" in cmd
+        assert passed_cb is cb
 
 
 class TestDownloadImage:

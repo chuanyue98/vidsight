@@ -74,7 +74,7 @@ describe("getAnalysisConfig", () => {
   it("returns default config when no provider exists", () => {
     const config = getAnalysisConfig();
     expect(config.api_base).toBe("https://api.deepseek.com/v1");
-    expect(config.model).toBe("deepseek-v4-flash");
+    expect(config.model).toBe("deepseek-chat");
   });
 
   it("returns active provider values", () => {
@@ -102,5 +102,18 @@ describe("migration", () => {
     expect(providers[0].model).toBe("old-model");
     expect(providers[0].temperature).toBe(0.3);
     expect(localStorage.getItem("api_base")).toBeNull();
+  });
+
+  it("sanitizes deepseek-v4-flash to deepseek-chat during migration", () => {
+    localStorage.setItem("api_base", "https://api.deepseek.com/v1");
+    localStorage.setItem("model", "deepseek-v4-flash");
+    const providers = getProviders();
+    expect(providers[0].model).toBe("deepseek-chat");
+  });
+
+  it("sanitizes deepseek-v4-flash in existing providers list", () => {
+    localStorage.setItem("vidsight_providers", JSON.stringify([{ id: "p1", name: "P1", model: "deepseek-v4-flash" }]));
+    const providers = getProviders();
+    expect(providers[0].model).toBe("deepseek-chat");
   });
 });

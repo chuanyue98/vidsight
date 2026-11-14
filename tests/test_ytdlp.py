@@ -131,3 +131,85 @@ def test_extract_playlist_ends_options_before_url(monkeypatch):
     ytdlp.extract_playlist("https://example.com/list")
 
     assert seen["command"][-2:] == ["--", "https://example.com/list"]
+
+
+def test_extract_native_subtitles_bypasses_asr(monkeypatch):
+    metadata = {
+        "title": "Subtitle Video",
+        "uploader": "Channel",
+        "webpage_url": "https://www.youtube.com/watch?v=sub1",
+        "subtitles": {
+            "zh-Hans": [
+                {
+                    "ext": "vtt",
+                    "data": "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n测试字幕第一行\n",
+                }
+            ]
+        },
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract("https://youtu.be/sub1")
+    assert item.requires_asr is False
+    assert item.transcript_source == "subtitle"
+    assert len(item.transcript) == 1
+    assert item.transcript[0].text == "测试字幕第一行"
+    assert item.transcript[0].start == 1.0
+    assert item.transcript[0].end == 4.0
+
+
+def test_extract_json3_subtitles(monkeypatch):
+    json3_data = {
+        "events": [
+            {
+                "tStartMs": 2500,
+                "dDurationMs": 3000,
+                "segs": [{"utf8": "JSON3 字幕测试"}],
+            }
+        ]
+    }
+    metadata = {
+        "title": "JSON3 Video",
+        "uploader": "Channel",
+        "webpage_url": "https://www.youtube.com/watch?v=json3",
+        "subtitles": {
+            "zh-Hans": [
+                {
+                    "ext": "json3",
+                    "data": json.dumps(json3_data),
+                }
+            ]
+        },
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract("https://youtu.be/json3")
+    assert item.requires_asr is False
+    assert len(item.transcript) == 1
+    assert item.transcript[0].text == "JSON3 字幕测试"
+    assert item.transcript[0].start == 2.5
+    assert item.transcript[0].end == 5.5
+
+
+def test_extract_auto_captions_fallback(monkeypatch):
+    metadata = {
+        "title": "Auto Caption Video",
+        "uploader": "Channel",
+        "webpage_url": "https://www.youtube.com/watch?v=auto",
+        "subtitles": {},
+        "automatic_captions": {
+            "en": [
+                {
+                    "ext": "vtt",
+                    "data": "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nAuto caption text\n",
+                }
+            ]
+        },
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract("https://youtu.be/auto")
+    assert item.requires_asr is False
+    assert item.transcript_source == "auto_subtitle"
+    assert len(item.transcript) == 1
+    assert item.transcript[0].text == "Auto caption text"

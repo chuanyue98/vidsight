@@ -116,6 +116,12 @@ npm run build
 ./vidsight summarize --asr-model small 'https://www.bilibili.com/video/BV...'
 ./vidsight summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
+./vidsight summarize meeting.mp3 --local-only
+./vidsight transcribe lecture.mp4 --format srt -o lecture.srt
+./vidsight list --json
+./vidsight search '关键词'
+./vidsight export '<record-id>' markdown -o note.md
+./vidsight ask '<record-id>' '主要结论是什么？'
 ```
 
 ### 抖音用户主页导入（可选功能）
@@ -170,8 +176,8 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_DB_PATH` | `library.db` | SQLite 内容库路径 |
 | `VIDSIGHT_ARCHIVE_DIR` | `data/archives` | 本地归档目录 |
 | `VIDSIGHT_LOG_LEVEL` | `INFO` | 后端日志等级 |
-| `VIDSIGHT_ASR_DEVICE` | `cpu` | Faster Whisper 运行设备 |
-| `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
+| `VIDSIGHT_ASR_DEVICE` | `auto` | Faster Whisper 运行设备 |
+| `VIDSIGHT_ASR_COMPUTE_TYPE` | `auto` | Faster Whisper compute type |
 | `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
 | `VIDSIGHT_MODELS_DIR` | `models/` | 本地 ASR 模型库目录（可覆盖） |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |

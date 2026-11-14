@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 
 from core import SubtitleLine, VideoSummaryError, clean_text
+from core.net import url_has_domain
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import (
@@ -18,8 +19,7 @@ from ..htmlblocks import (
 
 
 def match(url: str) -> bool:
-    parsed = urllib.parse.urlparse(url)
-    return parsed.netloc.endswith("mp.weixin.qq.com")
+    return url_has_domain(url, "mp.weixin.qq.com")
 
 
 def extract(url: str) -> ContentItem:

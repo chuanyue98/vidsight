@@ -66,7 +66,11 @@ const showReadingCol = computed(() => ["reading", "subs"].includes(activeTab.val
 // 只在切换到另一条记录时回到「总结」；同一条记录的数据刷新（校对、改写等后
 // App 会重新拉取 data）保持用户当前所在的标签页。所有标签页都始终渲染（仅通过
 // v-show 切换），没有依赖数据字段的显示条件，因此无需因数据变化回退标签。
-watch(() => props.videoId, () => { activeTab.value = "summary"; }, { immediate: true });
+watch(() => props.videoId, () => {
+  activeTab.value = "summary";
+  ownerPicError.value = false;
+  galleryErrors.clear();
+}, { immediate: true });
 watch(() => transcript.value, (t) => { store.transcript = t; }, { immediate: true });
 watch(() => props.videoId, (id) => { store.readingVideoId = id; }, { immediate: true });
 
@@ -106,6 +110,20 @@ function seekTo(seconds) {
 }
 
 
+
+function handlePlayerMessage(event) {
+  const iframe = playerRef.value;
+  if (!iframe || event.source !== iframe.contentWindow) return;
+  try {
+    if (event.origin !== new URL(iframe.src, window.location.href).origin) return;
+    const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+    const time = data?.event === "infoDelivery"
+      ? data.info?.currentTime : data?.type === "timeupdate" ? data.data : null;
+    if (typeof time === "number" && Number.isFinite(time)) {
+      readingPanelRef.value?.updatePlaybackTime?.(time);
+    }
+  } catch { /* Ignore malformed player messages. */ }
+}
 
 function parseTimestamp(ts) {
   if (!ts) return 0;
@@ -155,7 +173,7 @@ const douyinProxySrc = computed(() =>
 
 const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
 
-watch(playerKind, (kind) => {
+watch([playerKind, () => video.value?.embed_url], ([kind]) => {
   if (kind !== "iframe") return;
   let url = video.value?.embed_url || "about:blank";
   if (url.includes("youtube.com") && !url.includes("enablejsapi=1")) {
@@ -376,6 +394,7 @@ const modelLabel = computed(() => {
 });
 
 defineExpose({
+  handlePlayerMessage,
   requestProofread: () => readingPanelRef.value?.requestProofread(),
   updatePlaybackTime: (t) => readingPanelRef.value?.updatePlaybackTime(t),
   get isProofreading() { return readingPanelRef.value?.isProofreading ?? false; },

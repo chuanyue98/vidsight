@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
+from core.net import url_has_domain
 
 from ..base import ContentInfo, ContentItem
 
@@ -18,8 +19,7 @@ API_HEADERS = {
 
 
 def match(url: str) -> bool:
-    host = urllib.parse.urlparse(url).netloc
-    return host.endswith("music.163.com") or host.endswith("163cn.tv")
+    return url_has_domain(url, "music.163.com", "163cn.tv")
 
 
 def extract(url: str) -> ContentItem:
@@ -61,7 +61,7 @@ def extract(url: str) -> ContentItem:
 
 def resolve_song_id(url: str) -> str:
     # 163cn.tv share links redirect to the real song page.
-    if urllib.parse.urlparse(url).netloc.endswith("163cn.tv"):
+    if url_has_domain(url, "163cn.tv"):
         url = follow_redirect(url)
 
     parsed = urllib.parse.urlparse(url.replace("/#/", "/"))

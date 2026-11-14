@@ -3,6 +3,12 @@ from unittest.mock import patch
 from web.schemas import (
     DEFAULT_API_BASE,
     DEFAULT_ASR_API_BASE,
+    DEFAULT_MODEL,
+    AnalyzeRequest,
+    AskRequest,
+    ProofreadRequest,
+    ReanalyzeRequest,
+    RewriteRequest,
     resolve_api_key,
     resolve_asr_api_key,
 )
@@ -32,3 +38,12 @@ def test_resolve_asr_api_key_does_not_leak_env_key_to_custom_base():
         assert resolve_asr_api_key("", DEFAULT_ASR_API_BASE) == "env-asr-key"
         assert resolve_asr_api_key("", "https://evil.example/v1") == ""
         assert resolve_asr_api_key("client-key", "https://evil.example/v1") == "client-key"
+
+
+def test_default_model_is_deepseek_chat():
+    assert DEFAULT_MODEL == "deepseek-chat"
+    assert AnalyzeRequest(url="https://example.com").model == "deepseek-chat"
+    assert AskRequest(question="test").model == "deepseek-chat"
+    assert RewriteRequest(title="t", summary="s").model == "deepseek-chat"
+    assert ProofreadRequest(text="t").model == "deepseek-chat"
+    assert ReanalyzeRequest(url="https://example.com").model == "deepseek-chat"

@@ -1,14 +1,14 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { commitRewriteSummary, rewriteSummary } from "../lib/api.js";
 import { notify } from "../lib/ui.js";
 
 const props = defineProps({
   videoId: { type: [String, Number], default: null },
   open: { type: Boolean, default: false },
-  // 上一次保存的 overview，用于改写预览的"原文/改写后"对比，
-  // 以及在用户点"撤销"时回滚到这个版本。
+  // Overview is for the comparison preview; undo restores the full summary.
   originalOverview: { type: String, default: "" },
+  originalSummary: { type: Object, default: null },
 });
 const emit = defineEmits(["close", "success"]);
 
@@ -24,6 +24,18 @@ const showPreview = ref(false);
 const savedWithUndo = ref(false);
 const frozenOriginalSummary = ref(null);
 const overlayRef = ref(null);
+let generation = 0;
+
+watch([() => props.open, () => props.videoId], () => {
+  generation += 1;
+  submitting.value = false;
+  undoing.value = false;
+  previewContent.value = null;
+  previewSummary.value = null;
+  showPreview.value = false;
+  savedWithUndo.value = false;
+  frozenOriginalSummary.value = null;
+});
 
 const previewOriginalText = computed(() => props.originalOverview || "（无原总结）");
 
@@ -36,30 +48,31 @@ onBeforeUnmount(() => {
 });
 
 function onEscape(e) {
-  if (e.key === "Escape" && !submitting.value && !undoing.value) emit("close");
+  if (props.open && e.key === "Escape" && !submitting.value && !undoing.value) onCloseFromSaved();
 }
 
 async function onApprove() {
   if (!props.videoId || !previewSummary.value) return;
+  const recordId = props.videoId;
+  const currentGeneration = generation;
   submitting.value = true;
   try {
-    // 在 commit 之前把当前 originalOverview 冻结成 summary 对象，
-    // 这样撤销时可以直接 commitRewriteSummary(videoId, frozenOriginalSummary)
-    // 回滚到这个版本。originalOverview 是 prop，会在父组件 reload 数据后
-    // 变化，所以必须本地冻结。
-    if (props.originalOverview && !frozenOriginalSummary.value) {
-      frozenOriginalSummary.value = { overview: props.originalOverview };
+    // Freeze the full summary before saving so undo also restores its
+    // highlights, chapters, keywords and provenance after a parent reload.
+    if (props.originalSummary && !frozenOriginalSummary.value) {
+      frozenOriginalSummary.value = JSON.parse(JSON.stringify(props.originalSummary));
     }
-    await commitRewriteSummary(props.videoId, previewSummary.value);
+    await commitRewriteSummary(recordId, previewSummary.value);
+    if (generation !== currentGeneration) return;
     showPreview.value = false;
     previewSummary.value = null;
     previewContent.value = null;
     savedWithUndo.value = true;
     notify("改写成功", "success");
   } catch (err) {
-    notify(`保存改写失败: ${err.message}`, "error");
+    if (generation === currentGeneration) notify(`保存改写失败: ${err.message}`, "error");
   } finally {
-    submitting.value = false;
+    if (generation === currentGeneration) submitting.value = false;
   }
 }
 
@@ -71,9 +84,12 @@ function onCancel() {
 
 async function onSubmit() {
   if (!props.videoId) return;
+  const recordId = props.videoId;
+  const currentGeneration = generation;
   submitting.value = true;
   try {
-    const res = await rewriteSummary(props.videoId, { style: style.value, custom_prompt: customPrompt.value });
+    const res = await rewriteSummary(recordId, { style: style.value, custom_prompt: customPrompt.value });
+    if (generation !== currentGeneration) return;
     if (res.status === "ok") {
       previewSummary.value = res.summary;
       previewContent.value = typeof res.summary === "string"
@@ -84,9 +100,9 @@ async function onSubmit() {
       notify("改写失败", "error");
     }
   } catch (err) {
-    notify(`改写错误: ${err.message}`, "error");
+    if (generation === currentGeneration) notify(`改写错误: ${err.message}`, "error");
   } finally {
-    submitting.value = false;
+    if (generation === currentGeneration) submitting.value = false;
   }
 }
 
@@ -100,15 +116,18 @@ async function onUndo() {
     emit("success");
     return;
   }
+  const recordId = props.videoId;
+  const currentGeneration = generation;
   undoing.value = true;
   try {
-    await commitRewriteSummary(props.videoId, frozenOriginalSummary.value);
+    await commitRewriteSummary(recordId, frozenOriginalSummary.value);
+    if (generation !== currentGeneration) return;
     notify("已恢复原总结", "success");
     emit("success");
   } catch (err) {
-    notify(`撤销失败: ${err.message}`, "error");
+    if (generation === currentGeneration) notify(`撤销失败: ${err.message}`, "error");
   } finally {
-    undoing.value = false;
+    if (generation === currentGeneration) undoing.value = false;
   }
 }
 
@@ -117,6 +136,14 @@ function onDone() {
 }
 
 function onCloseFromSaved() {
+  if (submitting.value || undoing.value) return;
+  if (savedWithUndo.value) {
+    frozenOriginalSummary.value = null;
+    savedWithUndo.value = false;
+    emit("success");
+    return;
+  }
+  onCancel();
   // 关闭时清掉冻结状态，下次打开时重新捕获。
   frozenOriginalSummary.value = null;
   savedWithUndo.value = false;

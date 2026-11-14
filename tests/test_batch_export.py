@@ -87,7 +87,7 @@ async def test_batch_export_invalid_format_returns_400(client):
 async def test_batch_export_valid_ids_returns_zip(client):
     detail1 = _make_detail("Video One", "BV1")
     detail2 = _make_detail("Video Two", "BV2")
-    with patch("web.app.load_analysis_detail", side_effect=lambda rid: [detail1, detail2][["BV1", "BV2"].index(rid)]):
+    with patch("web.app.repo_load_analysis_detail", side_effect=lambda rid, *_: [detail1, detail2][["BV1", "BV2"].index(rid)]):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BV1", "BV2"], "format": "markdown"})
 
     assert resp.status_code == 200
@@ -105,7 +105,7 @@ async def test_batch_export_valid_ids_returns_zip(client):
 @pytest.mark.anyio
 async def test_batch_export_skips_missing_records(client):
     detail = _make_detail("Exists", "BVexists")
-    with patch("web.app.load_analysis_detail", side_effect=lambda rid: detail if rid == "BVexists" else (_ for _ in ()).throw(AnalysisNotFound(rid))):
+    with patch("web.app.repo_load_analysis_detail", side_effect=lambda rid, *_: detail if rid == "BVexists" else (_ for _ in ()).throw(AnalysisNotFound(rid))):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVexists", "BVmissing"], "format": "text"})
     assert resp.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
@@ -122,7 +122,7 @@ async def test_batch_export_duplicate_titles_get_suffixed_names(client):
     d2 = _make_detail("同标题视频", "BVp2")
     d1["archive"] = {"files": [{"type": "video", "path": "/x/archives/BVp1/video.mp4"}]}
     d2["archive"] = {"files": [{"type": "video", "path": "/x/archives/BVp2/video.mp4"}]}
-    with patch("web.app.load_analysis_detail", side_effect=lambda rid: {"BVp1": d1, "BVp2": d2}[rid]):
+    with patch("web.app.repo_load_analysis_detail", side_effect=lambda rid, *_: {"BVp1": d1, "BVp2": d2}[rid]):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVp1", "BVp2"], "format": "markdown"})
 
     assert resp.status_code == 200
@@ -141,7 +141,7 @@ async def test_batch_export_duplicate_titles_get_suffixed_names(client):
 
 @pytest.mark.anyio
 async def test_batch_export_all_missing_returns_empty_zip(client):
-    with patch("web.app.load_analysis_detail", side_effect=AnalysisNotFound("BVmissing")):
+    with patch("web.app.repo_load_analysis_detail", side_effect=AnalysisNotFound("BVmissing")):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVmissing"], "format": "markdown"})
     assert resp.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
@@ -151,7 +151,7 @@ async def test_batch_export_all_missing_returns_empty_zip(client):
 @pytest.mark.anyio
 async def test_batch_export_srt_format(client):
     detail = _make_detail("SRT Video", "BVsrt", "srt")
-    with patch("web.app.load_analysis_detail", return_value=detail):
+    with patch("web.app.repo_load_analysis_detail", return_value=detail):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVsrt"], "format": "srt"})
     assert resp.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
@@ -162,7 +162,7 @@ async def test_batch_export_srt_format(client):
 @pytest.mark.anyio
 async def test_batch_export_vtt_format(client):
     detail = _make_detail("VTT Video", "BVvtt", "vtt")
-    with patch("web.app.load_analysis_detail", return_value=detail):
+    with patch("web.app.repo_load_analysis_detail", return_value=detail):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVvtt"], "format": "vtt"})
     assert resp.status_code == 200
     zf = zipfile.ZipFile(io.BytesIO(resp.content))

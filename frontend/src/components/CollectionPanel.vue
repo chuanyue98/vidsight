@@ -27,6 +27,7 @@ function onImgError(itemUrl) {
 }
 
 function startElapsedTimer() {
+  stopElapsedTimer();
   elapsed.value = 0;
   elapsedTimer = setInterval(() => {
     elapsed.value += 1;
@@ -40,7 +41,10 @@ function stopElapsedTimer() {
   }
 }
 
-onUnmounted(stopElapsedTimer);
+onUnmounted(() => {
+  resolveSeq += 1;
+  stopElapsedTimer();
+});
 
 async function resolve(targetUrl) {
   const seq = ++resolveSeq;
@@ -57,10 +61,13 @@ async function resolve(targetUrl) {
     platformName.value = data.platform || "";
     // 先列出全部条目供用户自行勾选，默认不选任何一条，避免误触发批量解析。
   } catch (e) {
+    if (seq !== resolveSeq) return;
     error.value = e.message || "解析列表失败";
   } finally {
-    loading.value = false;
-    stopElapsedTimer();
+    if (seq === resolveSeq) {
+      loading.value = false;
+      stopElapsedTimer();
+    }
   }
 }
 

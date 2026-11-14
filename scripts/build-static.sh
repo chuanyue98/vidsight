@@ -1,3 +1,5 @@
 #!/bin/sh
-# Build frontend and update committed static assets in web/static
+# Build generated frontend assets in web/static (gitignored).
+set -eu
+cd "$(dirname "$0")/.."
 npm run build

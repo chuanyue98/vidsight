@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
+import os
 import re
 import time
 import urllib.error
@@ -28,7 +30,8 @@ def normalize_api_base(api_base: str) -> str:
         return DEFAULT_API_BASE
     if value.endswith("/chat/completions"):
         return value[: -len("/chat/completions")]
-    if not value.endswith("/v1"):
+    parsed = urllib.parse.urlparse(value)
+    if not parsed.path or parsed.path == "/":
         value = value + "/v1"
     return value
 
@@ -224,8 +227,11 @@ def openai_chat_completion(
     # A 200 response can still carry an error/usage-only body without choices;
     # surface it as a typed error instead of letting KeyError/IndexError escape.
     try:
-        return res["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
+        content = res["choices"][0]["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("missing text content")
+        return content
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         host = urllib.parse.urlparse(url).netloc
         logger.error(
             "LLM returned 200 but malformed body: "
@@ -235,6 +241,29 @@ def openai_chat_completion(
         raise VideoSummaryError(
             f"模型接口返回了无法解析的响应 (model={model}, host={host})"
         ) from exc
+
+
+def call_llm(
+    api_base: str = "",
+    api_key: str = "",
+    model: str = "",
+    messages: list[dict[str, str]] | None = None,
+    temperature: float = 0.3,
+    max_tokens: int | None = None,
+    timeout: float = 60.0,
+    **kwargs: Any,
+) -> str:
+    """Wrapper around openai_chat_completion providing a mockable hook for summarization."""
+    return openai_chat_completion(
+        api_base=api_base,
+        api_key=api_key,
+        model=model,
+        messages=messages or [],
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=timeout,
+        **kwargs,
+    )
 
 
 def list_openai_models(api_base: str, api_key: str, timeout: float = 15.0) -> list[str]:
@@ -277,15 +306,19 @@ def chunk_text(text: str, chunk_chars: int) -> list[str]:
             for i in range(0, len(sentence), chunk_chars):
                 chunks.append(sentence[i : i + chunk_chars])
             continue
-        if current_len + len(sentence) > chunk_chars and current:
+        separator_len = 1 if current else 0
+        if current_len + separator_len + len(sentence) > chunk_chars and current:
             chunks.append(" ".join(current))
             current = []
             current_len = 0
+        current_len += len(sentence) + (1 if current else 0)
         current.append(sentence)
-        current_len += len(sentence)
     if current:
         chunks.append(" ".join(current))
     return chunks
+
+
+_split_text_into_chunks = chunk_text
 
 
 def is_document(info: ContentInfo) -> bool:
@@ -299,14 +332,34 @@ def _summarize_long(
 ) -> dict[str, Any]:
     """Map-reduce for transcripts longer than ``max_input_chars``.
 
-    Each chunk is summarized independently, then a final merge call consolidates
-    the partial summaries into one structured result so no content past the first
-    ~``max_input_chars`` is silently dropped.
+    Each chunk is summarized independently in parallel using a ThreadPoolExecutor,
+    preserving exact original chronological chunk order for the final merge call.
     """
-    partials: list[dict[str, Any]] = []
-    for chunk in chunks:
+    raw_env_workers = os.getenv("VIDSIGHT_SUMMARY_WORKERS", "8")
+    try:
+        max_env_workers = int(raw_env_workers)
+    except ValueError:
+        max_env_workers = 8
+    max_workers = min(len(chunks), max_env_workers) if chunks else 1
+    max_workers = max(1, max_workers)
+
+    partials: list[dict[str, Any]] = [None] * len(chunks)  # type: ignore
+
+    def _worker(idx: int, chunk: str) -> tuple[int, dict[str, Any]]:
         prompt, kind_label = _build_summary_prompt(info, chunk, config)
-        partials.append(_call_llm_and_parse(prompt, kind_label, config, info))
+        res = _call_llm_and_parse(prompt, kind_label, config, info)
+        return idx, res
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [executor.submit(_worker, i, c) for i, c in enumerate(chunks)]
+        try:
+            for f in concurrent.futures.as_completed(futures):
+                idx, res = f.result()
+                partials[idx] = res
+        except Exception:
+            for f in futures:
+                f.cancel()
+            raise
 
     merge_prompt, kind_label = _build_merge_prompt(info, partials, config)
     return _call_llm_and_parse(merge_prompt, kind_label, config, info)
@@ -450,7 +503,7 @@ def _call_llm_and_parse(
     config: AnalyzeRequest,
     info: ContentInfo,
 ) -> dict[str, Any]:
-    content = openai_chat_completion(
+    content = call_llm(
         api_base=config.api_base,
         api_key=config.effective_api_key(),
         model=config.model,
@@ -770,7 +823,7 @@ def proofread_subtitles(
                 proofread_lines.append({
                     "start": orig["start"],
                     "end": orig["end"],
-                    "text": corr.get("text", orig["text"])
+                    "text": corr["text"] if isinstance(corr.get("text"), str) and corr["text"].strip() else orig["text"]
                 })
             if matched_len < len(chunk):
                 logger.warning(f"Proofread response truncated: matched {matched_len}/{len(chunk)} lines, falling back to original for the rest.")

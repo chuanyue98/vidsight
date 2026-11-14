@@ -44,7 +44,7 @@ import HomeScreen from "../components/HomeScreen.vue";
 import WorkbenchPanel from "../components/WorkbenchPanel.vue";
 import RewriteModal from "../components/RewriteModal.vue";
 import SettingsPanel from "../components/SettingsPanel.vue";
-import { confirmDialog } from "../lib/ui.js";
+import { confirmDialog, notify } from "../lib/ui.js";
 import { proofreadSubtitles, listAnalyses, createAnalyzePayload, submitAgentAnalysis, getAnalysisDetail } from "../lib/api.js";
 
 const DETAIL_FIXTURE = {
@@ -279,9 +279,11 @@ describe("App.vue", () => {
     await flushPromises();
     await wrapper.find('[data-tab="reading"]').trigger("click");
 
+    const iframe = wrapper.get("#wb-player").element;
     window.dispatchEvent(new MessageEvent("message", {
       data: JSON.stringify({ event: "infoDelivery", info: { currentTime: 5 } }),
-      origin: window.location.origin,
+      origin: new URL(iframe.src).origin,
+      source: iframe.contentWindow,
     }));
     await wrapper.vm.$nextTick();
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
@@ -401,4 +403,33 @@ describe("App.vue", () => {
       expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(false);
     });
   });
+
+  it("reports a detail fetch error and returns home without a secondary exception", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    getAnalysisDetail.mockRejectedValueOnce(new Error("offline"));
+    await wrapper.vm.viewDetail("missing");
+    await flushPromises();
+    expect(notify).toHaveBeenCalledWith("无法加载记录: offline", "error");
+    expect(router.currentRoute.value.name).toBe("home");
+  });
+
+
+  it("keeps the active workbench visible when proofreading blocks a screen change", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+    const store = useAppStore();
+    store.isProofreading = true;
+    store.proofreadingTargetId = "vid-1";
+    wrapper.vm.showScreen("home");
+    await flushPromises();
+    expect(store.activeScreen).toBe("workbench");
+    expect(router.currentRoute.value.name).toBe("workbench");
+    expect(notify).toHaveBeenCalledWith("AI 字幕校对进行中，请稍候再切换", "info");
+    store.isProofreading = false;
+    store.proofreadingTargetId = null;
+  });
+
 });

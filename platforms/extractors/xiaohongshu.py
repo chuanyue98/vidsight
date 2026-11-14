@@ -7,7 +7,7 @@ import urllib.parse
 from pathlib import Path
 
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
-from core.net import download_image
+from core.net import download_image, url_has_domain
 from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
@@ -22,8 +22,7 @@ MAX_OCR_IMAGES = 20
 
 
 def match(url: str) -> bool:
-    parsed = urllib.parse.urlparse(url)
-    return parsed.netloc.endswith("xiaohongshu.com") or parsed.netloc.endswith("xhslink.com")
+    return url_has_domain(url, "xiaohongshu.com", "xhslink.com")
 
 
 # 精确匹配纯主页（/user/profile/{userId} 或带尾斜杠）。从主页复制的单条
@@ -241,6 +240,7 @@ def _extract_profile(url: str, page_html: str | None = None) -> ContentItem:
     info = ContentInfo(
         title=f"{nickname}的主页",
         content_type="profile",
+        external_id=urllib.parse.urlparse(final_url).path.rstrip("/").split("/")[-1],
         author=nickname,
         owner=nickname,
         owner_pic=avatar,

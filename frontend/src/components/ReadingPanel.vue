@@ -153,6 +153,8 @@ async function requestProofread() {
 
   isProofreading.value = true;
   proofreadingVideoId.value = videoId;
+  store.isProofreading = true;
+  store.proofreadingTargetId = videoId;
   notify("正在进行 AI 字幕校对，请稍候...", "info");
 
   try {
@@ -167,6 +169,8 @@ async function requestProofread() {
   } finally {
     isProofreading.value = false;
     proofreadingVideoId.value = null;
+    store.isProofreading = false;
+    store.proofreadingTargetId = null;
   }
 }
 

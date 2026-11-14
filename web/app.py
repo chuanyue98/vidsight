@@ -11,7 +11,7 @@ import urllib.parse
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 # 尝试手动加载 .env 文件，避免依赖第三方库
 if os.path.exists(".env"):
@@ -34,7 +34,7 @@ if os.path.exists(".env"):
             os.environ.setdefault(k, v)
 
 import httpx
-from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -44,6 +44,7 @@ from starlette.requests import Request
 from core import (
     SubtitleLine,
     VideoSummaryError,
+    detect_asr_hardware,
     models_store,
     transcript_lines_to_text,
 )
@@ -117,6 +118,7 @@ from web.schemas import (
     DEFAULT_MODEL,
     AnalyzeRequest,
     AskRequest,
+    BatchExportRequest,
     DeleteRequest,
     ModelInstallRequest,
     ModelListRequest,
@@ -126,6 +128,7 @@ from web.schemas import (
     RewriteCommitRequest,
     RewriteRequest,
     SyncRequest,
+    analyze_request_from_form,
 )
 from web.summarization import (
     answer_question,
@@ -288,13 +291,22 @@ async def index() -> FileResponse:
 
 
 @app.get("/api/config")
-async def get_config() -> dict[str, bool]:
+async def get_config() -> dict[str, Any]:
     # Never return the key itself — only whether the server has one configured.
     # The server uses its env key internally as a fallback (see
     # AnalyzeRequest.effective_api_key); exposing it would leak it to any client.
     has_key = bool(os.getenv("DEEPSEEK_API_KEY") or os.getenv("DeepSeek-API_KEY"))
     has_asr_key = bool(os.getenv("ASR_API_KEY"))
-    return {"has_env_api_key": has_key, "has_env_asr_api_key": has_asr_key}
+    hw = detect_asr_hardware()
+    configured_device = os.getenv("VIDSIGHT_ASR_DEVICE", "auto")
+    configured_compute_type = os.getenv("VIDSIGHT_ASR_COMPUTE_TYPE", "auto")
+    return {
+        "has_env_api_key": has_key,
+        "has_env_asr_api_key": has_asr_key,
+        "asr_hardware": hw,
+        "asr_configured_device": configured_device,
+        "asr_configured_compute_type": configured_compute_type,
+    }
 
 
 @app.post("/api/analyses/{id}/resummarize")
@@ -357,7 +369,7 @@ async def reanalyze_analysis(id: str, body: ReanalyzeRequest = Body(default=Rean
             detail="本地上传的文件未保留原始文件，无法重新解析，请重新上传。",
         )
     merged = body.model_dump(exclude_none=True)
-    config = AnalyzeRequest(url=row["source_url"], **merged)
+    config = AnalyzeRequest(url=row["source_url"], force=True, **merged)
     job_id = job_manager.submit_job(config)
     return {"job_id": job_id}
 
@@ -375,7 +387,7 @@ async def retranscribe_analysis(id: str, body: ReanalyzeRequest = Body(default=R
         )
     merged = body.model_dump(exclude_none=True)
     merged["force_asr"] = True
-    config = AnalyzeRequest(url=row["source_url"], **merged)
+    config = AnalyzeRequest(url=row["source_url"], force=True, **merged)
     job_id = job_manager.submit_job(config)
     return {"job_id": job_id}
 
@@ -458,7 +470,7 @@ async def commit_rewrite_record_summary(id: str, request: RewriteCommitRequest):
     await run_in_threadpool(
         repo_update_analysis_summary,
         id,
-        {**request.summary, "mode": "llm"},
+        {"mode": "llm", **request.summary},
         DB_PATH,
     )
     return {"status": "ok"}
@@ -591,6 +603,7 @@ async def analyze_local(
     feishu_app_secret: str = Form(""),
     feishu_folder_token: str = Form(""),
     sync_on_complete: bool = Form(False),
+    force: bool = Form(False),
 ):
     upload_limit = max_upload_bytes()
     declared_size = request.headers.get("content-length")
@@ -599,11 +612,22 @@ async def analyze_local(
             status_code=413,
             detail=f"上传文件不能超过 {upload_limit // 1024 // 1024} MB",
         )
+    try:
+        file.file.seek(0, 2)
+        fsize = file.file.tell()
+        file.file.seek(0)
+    except Exception:
+        fsize = file.size
+    if fsize == 0:
+        await file.close()
+        raise HTTPException(status_code=400, detail="上传文件不能为空")
+
     filename = file.filename or "local_file"
     upload_suffix = Path(filename).suffix
     # 为上传文件创建临时分析配置
-    config = AnalyzeRequest(
+    config = analyze_request_from_form(
         url=filename,
+        force=force,
         use_llm=use_llm,
         api_base=api_base,
         api_key=api_key,
@@ -664,7 +688,7 @@ async def analyze_local(
 
 
 @app.get("/api/analyses")
-async def get_analyses(q: str = "", source: str = "", date_range: str = "", category: str = "", limit: int = 24, offset: int = 0) -> dict[str, Any]:
+async def get_analyses(q: str = "", source: str = "", date_range: str = "", category: str = "", limit: int = Query(24, ge=1, le=500), offset: int = Query(0, ge=0), sort_order: Literal["", "newest", "oldest"] = "") -> dict[str, Any]:
     return await run_in_threadpool(
         repo_list_analyses,
         DB_PATH,
@@ -675,6 +699,7 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", cate
         limit,
         offset,
         ARCHIVE_DIR,
+        sort_order,
     )
 
 
@@ -757,10 +782,9 @@ async def export_text(id: str):
 
 
 @app.post("/api/analyses/export/batch")
-async def export_batch(request: Request):
-    body = await request.json()
-    ids = body.get("ids", [])
-    fmt = body.get("format", "markdown")
+async def export_batch(body: BatchExportRequest):
+    ids = body.ids
+    fmt = body.format
     if not ids:
         raise HTTPException(status_code=400, detail="请选择要导出的记录")
 
@@ -792,7 +816,7 @@ async def export_batch(request: Request):
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for record_id in ids:
             try:
-                data = await run_in_threadpool(load_analysis_detail, record_id)
+                data = await run_in_threadpool(repo_load_analysis_detail, record_id, DB_PATH, ARCHIVE_DIR)
             except AnalysisNotFound:
                 continue
             if not data:

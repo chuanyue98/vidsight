@@ -28,13 +28,23 @@ dependencies = [
     "opencc>=1.1.9",
 ]
 
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project.scripts]
+vidsight = "cli.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cli*", "core*", "platforms*", "web*"]
+
 [project.urls]
 Homepage = "https://github.com/chuanyue98/vidsight"
 Repository = "https://github.com/chuanyue98/vidsight"
 Issues = "https://github.com/chuanyue98/vidsight/issues"
 
 [tool.uv]
-package = false
 cache-dir = ".uv-cache"
 
 [dependency-groups]

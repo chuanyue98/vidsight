@@ -416,3 +416,51 @@ def test_answer_question_not_truncated_when_content_fits(monkeypatch):
     )
     assert answer == "答案"
     assert truncated is False
+
+
+def test_summarize_long_parallel_chronological_order(monkeypatch):
+    import threading
+    import time
+
+    thread_ids = set()
+    info = ContentInfo(title="Test", duration=100)
+    chunks = [f"Chunk_{i}" for i in range(4)]
+    cfg = AnalyzeRequest(url="https://example.com")
+
+    def fake_call_and_parse(prompt, kind_label, config, info):
+        thread_ids.add(threading.get_ident())
+        time.sleep(0.01)
+        for i in range(4):
+            if f"Chunk_{i}" in prompt:
+                return {"index": i}
+        return {"title": "Merged"}
+
+    merge_partials = []
+
+    def fake_merge_prompt(info, partials, config):
+        merge_partials.extend(partials)
+        return "merge_prompt", "video"
+
+    monkeypatch.setattr(summarization, "_call_llm_and_parse", fake_call_and_parse)
+    monkeypatch.setattr(summarization, "_build_merge_prompt", fake_merge_prompt)
+
+    res = summarization._summarize_long(info, chunks, cfg)
+    assert res.get("title") == "Merged"
+    assert len(thread_ids) > 1
+    assert [p["index"] for p in merge_partials] == [0, 1, 2, 3]
+
+
+def test_summarize_long_propagates_worker_error(monkeypatch):
+    info = ContentInfo(title="Test", duration=100)
+    chunks = ["c1", "c2", "c3"]
+    cfg = AnalyzeRequest(url="https://example.com")
+
+    def fail_worker(prompt, kind_label, config, info):
+        if "c2" in prompt:
+            raise VideoSummaryError("Worker failed")
+        return {"title": "OK"}
+
+    monkeypatch.setattr(summarization, "_call_llm_and_parse", fail_worker)
+
+    with pytest.raises(VideoSummaryError, match="Worker failed"):
+        summarization._summarize_long(info, chunks, cfg)

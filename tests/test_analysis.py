@@ -492,18 +492,41 @@ class TestTranscribeRemoteContent:
             media_url="",
         )
         config.work_dir = ""
+        config.allow_archive = False
         with (
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
             patch.object(Path, "exists", return_value=False),
-            patch("web.analysis.download_video_and_audio", return_value=(Path("/tmp/v.mp4"), Path("/tmp/a.mp3"))),
+            patch("web.analysis.download_audio", return_value=Path("/tmp/a.mp3")) as mock_dl_audio,
             patch("web.analysis.transcribe_audio", return_value=[SubtitleLine(text="hello", start=0, end=100)]),
             patch("web.analysis.tempfile.mkdtemp", return_value="/tmp/vidsight-asr-test"),
         ):
             lines, path = await service._transcribe_remote_content(content, "e2", config)
-        # cached_video_path is str(video_path); str(Path) differs by platform
-        # (POSIX "/tmp/v.mp4" vs Windows "\\tmp\\v.mp4"), so compare against
-        # the platform-native spelling instead of a hardcoded POSIX path.
+        assert path == str(Path("/tmp/a.mp3"))
+        mock_dl_audio.assert_called_once()
+
+    async def test_downloads_when_archived(self, service, deps, config):
+        content = ContentItem(
+            info=ContentInfo(title="T", owner="O", description="D", external_id="e2_arch"),
+            transcript=[],
+            transcript_source="",
+            requires_asr=True,
+            platform="youtube",
+            source_url="https://youtube.com/watch?v=123",
+            embed_url="",
+            media_url="",
+        )
+        config.work_dir = ""
+        config.allow_archive = True
+        with (
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+            patch.object(Path, "exists", return_value=False),
+            patch("web.analysis.download_video_and_audio", return_value=(Path("/tmp/v.mp4"), Path("/tmp/a.mp3"))) as mock_dl_both,
+            patch("web.analysis.transcribe_audio", return_value=[SubtitleLine(text="hello", start=0, end=100)]),
+            patch("web.analysis.tempfile.mkdtemp", return_value="/tmp/vidsight-asr-test"),
+        ):
+            lines, path = await service._transcribe_remote_content(content, "e2_arch", config)
         assert path == str(Path("/tmp/v.mp4"))
+        mock_dl_both.assert_called_once()
 
     async def test_downloads_with_work_dir(self, service, deps, config):
         content = ContentItem(
@@ -517,14 +540,16 @@ class TestTranscribeRemoteContent:
             media_url="",
         )
         config.work_dir = "/tmp/custom_work"
+        config.allow_archive = False
         with (
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
             patch.object(Path, "exists", return_value=False),
-            patch("web.analysis.download_video_and_audio", return_value=(Path("/tmp/v.mp4"), Path("/tmp/a.mp3"))),
+            patch("web.analysis.download_audio", return_value=Path("/tmp/a.mp3")),
             patch("web.analysis.transcribe_audio", return_value=[SubtitleLine(text="hello", start=0, end=100)]),
         ):
             lines, path = await service._transcribe_remote_content(content, "e3", config)
         assert len(lines) == 1
+        assert path == str(Path("/tmp/a.mp3"))
 
 
 class TestSummarizeAndSave:
@@ -640,7 +665,7 @@ class TestAnalyzeUrlAsrProgress:
         content = TestAnalyzeUrl._make_content(requires_asr=True)
         deps.resolve_content.return_value = content
 
-        def fake_run_remote_asr(content, entry_id, config, progress_callback):
+        def fake_run_remote_asr(content, entry_id, config, progress_callback, download_callback=None):
             for pct in [0.1, 0.3, 0.5, 0.7, 0.9]:
                 progress_callback(pct * 10, 10.0)
                 time.sleep(0.3)
@@ -662,7 +687,7 @@ class TestAnalyzeUrlAsrProgress:
         content = TestAnalyzeUrl._make_content(requires_asr=True)
         deps.resolve_content.return_value = content
 
-        def fake_run_remote_asr(content, entry_id, config, progress_callback):
+        def fake_run_remote_asr(content, entry_id, config, progress_callback, download_callback=None):
             for pct in [0.2, 0.4, 0.6, 0.8]:
                 progress_callback(pct * 10, 10.0)
                 time.sleep(0.3)
@@ -678,6 +703,29 @@ class TestAnalyzeUrlAsrProgress:
         values = [e["asr_progress"] for e in progress_events]
         for i in range(1, len(values)):
             assert values[i] >= values[i - 1]
+
+    async def test_yields_download_progress_events(self, service, deps, config):
+        content = TestAnalyzeUrl._make_content(requires_asr=True)
+        deps.resolve_content.return_value = content
+
+        def fake_run_remote_asr(content, entry_id, config, progress_callback, download_callback=None):
+            if download_callback:
+                for cur in [1000, 3000, 5000]:
+                    download_callback(cur, 5000)
+                    time.sleep(0.3)
+            return [SubtitleLine(text="hello", start=0, end=100)], None
+
+        with (
+            patch.object(service, "_run_remote_asr", side_effect=fake_run_remote_asr),
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+        ):
+            events = [e async for e in service.analyze_url(config, MagicMock())]
+
+        dl_events = [e for e in events if "download_progress" in e]
+        assert len(dl_events) >= 1
+        assert dl_events[0]["stage"] == "download"
+        assert dl_events[-1]["download_progress"] <= 1.0
+        assert events[-1]["done"] is True
 
 
 class TestAnalyzeLocalFileAsrProgress:
@@ -808,3 +856,47 @@ class TestExtractTranscript:
         # transfer no longer looks like a stalled transcription.
         assert any(e.get("stage") == "download" for e in events)
         deps.save_analysis.assert_not_called()
+
+
+class TestAnalysisDeduplication:
+    async def test_analyze_url_deduplication_reuse(self, service, deps, config):
+        config.url = "https://www.youtube.com/watch?v=reuse_me"
+        config.force = False
+
+        fake_record = {"id": "reused_yt_123", "title": "Cached YT"}
+        fake_payload = {"video": {"id": "reused_yt_123", "title": "Cached YT"}}
+
+        with patch("web.library.find_reusable_analysis", return_value=fake_record), \
+             patch("web.library.load_analysis_detail", return_value=fake_payload):
+            events = [e async for e in service.analyze_url(config)]
+
+        assert any(e.get("reused") is True for e in events)
+        assert events[-1]["done"] is True
+        assert events[-1]["payload"]["video"]["id"] == "reused_yt_123"
+        deps.resolve_content.assert_not_called()
+
+    async def test_analyze_local_file_deduplication_reuse(self, service, deps, config, tmp_path):
+        import hashlib
+        config.force = False
+        fake_file = tmp_path / "audio.mp3"
+        fake_file.write_bytes(b"some-bytes")
+        fake_digest = hashlib.sha256(b"some-bytes")
+
+        fake_record = {"id": f"local_{fake_digest.hexdigest()}", "title": "Cached Local"}
+        fake_payload = {"video": {"id": fake_record["id"], "title": "Cached Local"}}
+
+        with patch("web.library.find_reusable_local_analysis", return_value=fake_record), \
+             patch("web.library.load_analysis_detail", return_value=fake_payload):
+            events = [
+                e async for e in service.analyze_local_file(
+                    file_path=fake_file,
+                    filename="audio.mp3",
+                    config=config,
+                    digest=fake_digest,
+                    background_tasks=MagicMock(),
+                )
+            ]
+
+        assert any(e.get("reused") is True for e in events)
+        assert events[-1]["done"] is True
+        assert events[-1]["payload"]["video"]["id"] == fake_record["id"]

@@ -12,6 +12,7 @@ import zlib
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
+from core.net import url_has_domain
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import GENERIC_ENV as COOKIE_FILE_ENV
@@ -40,10 +41,7 @@ COLLECTION_MAX_DUP_PAGES = 3
 
 def match(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
-    return (
-        parsed.netloc.endswith("zhihu.com")
-        and not parsed.netloc.startswith("link.")
-    )
+    return url_has_domain(url, "zhihu.com") and not (parsed.hostname or "").startswith("link.")
 
 
 def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
@@ -63,8 +61,8 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
 def match_collection(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
     return (
-        parsed.netloc.endswith("zhihu.com")
-        and not parsed.netloc.startswith("link.")
+        url_has_domain(url, "zhihu.com")
+        and not (parsed.hostname or "").startswith("link.")
         and parse_collection_id(url) is not None
     )
 

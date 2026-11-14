@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import urllib.parse
 from collections import deque
 from pathlib import Path
@@ -47,8 +46,6 @@ _FUNASR_MODEL_ALIASES = {
     "paraformer-zh-spk": "paraformer-zh-spk",
 }
 _FUNASR_FALLBACK_MODEL = "paraformer-zh"
-_FUNASR_IDLE_TIMEOUT = 300
-_FUNASR_STARTUP_TIMEOUT = 10
 # Aligned with the agent job timeout (30 min): a hung worker is dropped (and
 # killed) at the same ceiling at which the job layer gives up anyway.
 _FUNASR_READ_TIMEOUT = 1800
@@ -134,7 +131,6 @@ class _FunASRWorker:
         # Plain Lock would self-deadlock on that re-entry.
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[str] | None = None
-        self._last_used = 0.0
         # stderr drain: avoid pipe-buffer-full deadlock. Bounded so a chatty
         # subprocess can't grow the parent's memory forever.
         self._stderr_lines: deque[str] = deque(maxlen=_FUNASR_STDERR_MAX_LINES)
@@ -214,7 +210,6 @@ for line in sys.stdin:
                     bufsize=1,
                     env=dict(os.environ, MODELSCOPE_CACHE=str(funasr_cache_dir())),
                 )
-                self._last_used = time.time()
                 self._start_stderr_drain()
 
     def _start_stderr_drain(self) -> None:
@@ -289,7 +284,6 @@ for line in sys.stdin:
             except (OSError, BrokenPipeError):
                 self._drop_proc()
                 raise VideoSummaryError("FunASR 子进程已终止，请重试。") from None
-            self._last_used = time.time()
             # timeout-protected readline: avoid caller blocking forever
             line = self._read_stdout_line(timeout=_FUNASR_READ_TIMEOUT)
             if not line:
@@ -390,7 +384,7 @@ def select_asr_model(
 
 def transcribe_audio(
     audio_path: Path,
-    work_dir: Path,
+    work_dir: Path | str | None,
     model: str,
     language: str,
     progress_callback=None,
@@ -398,12 +392,18 @@ def transcribe_audio(
     api_base: str = "",
     api_key: str = "",
 ) -> list[SubtitleLine]:
+    if work_dir is None:
+        with tempfile.TemporaryDirectory(prefix="vidsight-transcribe-") as temp_dir:
+            return transcribe_audio(audio_path, Path(temp_dir), model, language, progress_callback, backend, api_base, api_key)
+    work_dir_path = Path(work_dir)
+    work_dir_path.mkdir(parents=True, exist_ok=True)
+
     backend = normalize_backend(backend)
     if backend == "funasr":
-        return transcribe_with_funasr(audio_path, work_dir, language, progress_callback, model)
+        return transcribe_with_funasr(audio_path, work_dir_path, language, progress_callback, model)
     if backend == "cloud":
         return transcribe_with_cloud_asr(
-            audio_path, work_dir, language, progress_callback, model, api_base, api_key
+            audio_path, work_dir_path, language, progress_callback, model, api_base, api_key
         )
     whisper = get_whisper_model(model, progress_callback)
     segments, info = whisper.transcribe(
@@ -424,9 +424,35 @@ def transcribe_audio(
         if progress_callback is not None and total_duration > 0:
             progress_callback(segment.end, total_duration)
     transcript = "\n".join(transcript_parts).strip()
-    transcript_path = work_dir / f"{audio_path.stem}.txt"
+    transcript_path = work_dir_path / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
     return lines
+
+
+def detect_asr_hardware() -> dict[str, Any]:
+    """Detect available hardware for local ASR acceleration."""
+    cuda_available = False
+    cuda_devices = []
+    try:
+        from ctranslate2 import get_cuda_device_count
+        count = get_cuda_device_count()
+        if count > 0:
+            cuda_available = True
+    except Exception:
+        pass
+    if cuda_available:
+        try:
+            import torch
+            for i in range(torch.cuda.device_count()):
+                cuda_devices.append(torch.cuda.get_device_name(i))
+        except Exception:
+            cuda_devices.append("NVIDIA GPU")
+    return {
+        "cuda_available": cuda_available,
+        "cuda_devices": cuda_devices,
+        "recommended_device": "cuda" if cuda_available else "cpu",
+        "recommended_compute_type": "float16" if cuda_available else "int8",
+    }
 
 
 def get_whisper_model(model: str, progress_callback=None) -> Any:
@@ -436,8 +462,19 @@ def get_whisper_model(model: str, progress_callback=None) -> Any:
         raise VideoSummaryError(
             "缺少 Python 包 `faster-whisper`。\n安装参考:\n  ./install_local_deps.sh\n或手动执行: uv sync"
         ) from exc
-    device = os.environ.get("VIDSIGHT_ASR_DEVICE", "cpu")
-    compute_type = os.environ.get("VIDSIGHT_ASR_COMPUTE_TYPE", "int8")
+    device_env = (os.environ.get("VIDSIGHT_ASR_DEVICE") or "auto").strip().lower()
+    compute_env = (os.environ.get("VIDSIGHT_ASR_COMPUTE_TYPE") or "").strip().lower()
+    if device_env == "auto":
+        hw = detect_asr_hardware()
+        device = hw["recommended_device"]
+        compute_type = hw["recommended_compute_type"] if compute_env in ("", "auto") else compute_env
+    else:
+        device = device_env or "cpu"
+        if compute_env in ("", "auto"):
+            compute_type = "float16" if device == "cuda" else "int8"
+        else:
+            compute_type = compute_env
+
     key = (model, device, compute_type)
     with _WHISPER_MODELS_LOCK:
         whisper = _WHISPER_MODELS.get(key)
@@ -470,11 +507,17 @@ def resolve_funasr_model(model: str) -> str:
 
 def transcribe_with_funasr(
     audio_path: Path,
-    work_dir: Path,
+    work_dir: Path | str | None,
     language: str,
     progress_callback=None,
     model: str = "paraformer-zh",
 ) -> list[SubtitleLine]:
+    if work_dir is None:
+        with tempfile.TemporaryDirectory(prefix="vidsight-funasr-") as temp_dir:
+            return transcribe_with_funasr(audio_path, Path(temp_dir), language, progress_callback, model)
+    work_dir_path = Path(work_dir)
+    work_dir_path.mkdir(parents=True, exist_ok=True)
+
     worker = _get_funasr_worker()
     model_id = resolve_funasr_model(model)
     manifest_id = resolve_funasr_model_id(model_id)
@@ -491,7 +534,7 @@ def transcribe_with_funasr(
         if item.get("text")
     ]
     transcript = "\n".join(_convert_to_simplified(item["text"]) for item in payload)
-    transcript_path = work_dir / f"{audio_path.stem}.txt"
+    transcript_path = work_dir_path / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
     return lines
 
@@ -512,7 +555,7 @@ def normalize_asr_api_base(api_base: str) -> str:
 
 def transcribe_with_cloud_asr(
     audio_path: Path,
-    work_dir: Path,
+    work_dir: Path | str | None,
     language: str,
     progress_callback=None,
     model: str = _DEFAULT_CLOUD_ASR_MODEL,
@@ -522,6 +565,12 @@ def transcribe_with_cloud_asr(
     """Transcribe via any OpenAI-compatible `/audio/transcriptions` endpoint."""
     if not api_base.strip():
         raise VideoSummaryError("未配置云端 ASR 接口地址 (asr_api_base)。")
+    if work_dir is None:
+        with tempfile.TemporaryDirectory(prefix="vidsight-cloud-asr-") as temp_dir:
+            return transcribe_with_cloud_asr(audio_path, Path(temp_dir), language, progress_callback, model, api_base, api_key)
+    work_dir_path = Path(work_dir)
+    work_dir_path.mkdir(parents=True, exist_ok=True)
+
     url = f"{normalize_asr_api_base(api_base)}/audio/transcriptions"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     data: dict[str, str] = {"model": model or _DEFAULT_CLOUD_ASR_MODEL, "response_format": "verbose_json"}
@@ -570,7 +619,7 @@ def transcribe_with_cloud_asr(
             progress_callback(total, total)
 
     transcript = "\n".join(line.text for line in lines)
-    transcript_path = work_dir / f"{audio_path.stem}.txt"
+    transcript_path = work_dir_path / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
     return lines
 
@@ -585,10 +634,10 @@ def normalize_asr_language(language: str) -> str | None:
 
 def transcribe_video_url(
     url: str,
-    work_dir: str | None,
-    keep_files: bool,
-    model: str,
-    language: str,
+    work_dir: str | Path | None = None,
+    keep_files: bool = False,
+    model: str = "base",
+    language: str = "Chinese",
     progress_callback=None,
     backend: str = "faster-whisper",
     api_base: str = "",
@@ -620,9 +669,9 @@ def transcribe_video_url(
 
 def transcribe_local_file(
     file_path: Path,
-    work_dir: Path,
-    model: str,
-    language: str,
+    work_dir: Path | str | None = None,
+    model: str = "base",
+    language: str = "Chinese",
     progress_callback=None,
     backend: str = "faster-whisper",
     api_base: str = "",
@@ -630,6 +679,11 @@ def transcribe_local_file(
 ) -> list[SubtitleLine]:
     if not file_path.is_file():
         raise VideoSummaryError(f"文件不存在或不是有效文件: {file_path}")
+    if work_dir is None:
+        with tempfile.TemporaryDirectory(prefix="vidsight-transcribe-") as temp_dir:
+            return transcribe_audio(
+                file_path, Path(temp_dir), model, language, progress_callback, backend, api_base, api_key
+            )
     return transcribe_audio(
-        file_path, work_dir, model, language, progress_callback, backend, api_base, api_key
+        file_path, Path(work_dir), model, language, progress_callback, backend, api_base, api_key
     )

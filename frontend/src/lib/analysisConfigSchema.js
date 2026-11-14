@@ -1,7 +1,7 @@
 export const CONFIG_FIELDS = [
   { key: "api_base", default: "https://api.deepseek.com/v1", type: "string", nonEmpty: true },
   { key: "api_key", default: "", type: "string" },
-  { key: "model", default: "deepseek-v4-flash", type: "string", nonEmpty: true },
+  { key: "model", default: "deepseek-chat", type: "string", nonEmpty: true },
   { key: "temperature", default: 0.2, type: "float" },
   { key: "asr_model", default: "base", type: "string", nonEmpty: true },
   { key: "asr_language", default: "Chinese", type: "string", nonEmpty: true },

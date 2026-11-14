@@ -48,6 +48,7 @@ def _escape_like(s: str) -> str:
 
 
 def init_db(db_path: Path) -> None:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     with _connect(db_path) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS analyses (
@@ -517,6 +518,36 @@ def find_reusable_analysis(url: str, db_path: Path) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def find_reusable_local_analysis(entry_id: str, db_path: Path) -> dict[str, Any] | None:
+    """Return the saved analysis record for a local file by its entry ID or hash, or None.
+
+    Checks exact ID match, and also supports 16-character prefix or full sha256 matching.
+    """
+    entry_id = str(entry_id).strip()
+    if not entry_id:
+        return None
+    with _connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT id, title, owner, platform, source, duration FROM analyses WHERE id = ? LIMIT 1",
+            (entry_id,),
+        ).fetchone()
+        if not row and entry_id.startswith("local_"):
+            hex_part = entry_id[6:]
+            if len(hex_part) == 64:
+                prefix_id = f"local_{hex_part[:16]}"
+                row = conn.execute(
+                    "SELECT id, title, owner, platform, source, duration FROM analyses WHERE id = ? LIMIT 1",
+                    (prefix_id,),
+                ).fetchone()
+            elif len(hex_part) == 16:
+                row = conn.execute(
+                    "SELECT id, title, owner, platform, source, duration FROM analyses WHERE id LIKE ? ESCAPE '\\' LIMIT 1",
+                    (f"local\\_{_escape_like(hex_part)}%",),
+                ).fetchone()
+    return dict(row) if row else None
+
+
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -551,6 +582,7 @@ def list_analyses(
     limit: int = 24,
     offset: int = 0,
     archive_dir: Path | None = None,
+    sort_order: str = "",
 ) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -563,7 +595,7 @@ def list_analyses(
         if use_fts:
             result = _list_analyses_fts(
                 conn, q_stripped, source, date_range, category, limit, offset,
-                archive_dir,
+                archive_dir, sort_order,
             )
             if result is not None:
                 return result
@@ -576,10 +608,11 @@ def list_analyses(
         if q_stripped:
             conditions.append(
                 "(title LIKE ? ESCAPE '\\' OR owner LIKE ? ESCAPE '\\' "
-                "OR description LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\')"
+                "OR description LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\' "
+                "OR summary LIKE ? ESCAPE '\\')"
             )
             like_q = f"%{_escape_like(q_stripped)}%"
-            params.extend([like_q, like_q, like_q, like_q])
+            params.extend([like_q] * 5)
 
         sf_clause, sf_params = _source_filter("analyses", source)
         if sf_clause:
@@ -599,7 +632,8 @@ def list_analyses(
             query += " WHERE " + " AND ".join(conditions)
 
         total = conn.execute(f"SELECT COUNT(*) FROM ({query})", params).fetchone()[0]
-        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        order = "created_at ASC, rowid ASC" if sort_order == "oldest" else "created_at DESC, rowid DESC"
+        query += f" ORDER BY {order} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
 
         rows = conn.execute(query, params).fetchall()
@@ -753,6 +787,7 @@ def _list_analyses_fts(
     limit: int,
     offset: int,
     archive_dir: Path | None = None,
+    sort_order: str = "",
 ) -> dict[str, Any] | None:
     """Relevance-ranked search via FTS5 + bm25().
 
@@ -781,20 +816,23 @@ def _list_analyses_fts(
     where = " WHERE " + " AND ".join(conditions)
     base = "FROM analyses_fts JOIN analyses a ON a.rowid = analyses_fts.rowid" + where
 
-    # COUNT(*) OVER() yields the full match count alongside the page in a single
-    # MATCH evaluation (window functions apply before LIMIT), avoiding a second
-    # trigram scan just to total the results.
+    # SQLite cannot evaluate bm25() alongside a window aggregate. Use
+    # independent count/page queries so relevance ranking stays on the FTS
+    # path, including when offset points past the last result.
     select_cols = ", ".join(f"a.{c}" for c in _LIST_SELECT_COLS)
+    order = {
+        "oldest": "a.created_at ASC, a.rowid ASC",
+        "newest": "a.created_at DESC, a.rowid DESC",
+    }.get(sort_order, "bm25(analyses_fts), a.created_at DESC, a.rowid DESC")
     try:
+        total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT {select_cols}, COUNT(*) OVER() AS _total "
-            f"{base} ORDER BY bm25(analyses_fts), a.created_at DESC LIMIT ? OFFSET ?",
+            f"SELECT {select_cols} {base} ORDER BY {order} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
     except sqlite3.OperationalError:
         return None
 
-    total = rows[0]["_total"] if rows else 0
     return {"total": total, "items": [_row_to_item(r, archive_dir) for r in rows]}
 
 
