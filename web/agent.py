@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -28,6 +29,7 @@ from fastapi import (
 )
 from starlette.concurrency import run_in_threadpool
 
+from core import VideoSummaryError
 from web.analysis import AnalysisService
 from web.schemas import (
     DEFAULT_API_BASE,
@@ -39,6 +41,7 @@ from web.schemas import (
     DEFAULT_MAX_INPUT_CHARS,
     DEFAULT_MODEL,
     AnalyzeRequest,
+    ExtractRequest,
     analyze_request_from_form,
 )
 
@@ -549,6 +552,23 @@ async def verify_agent_token(
         )
 
 @router.post(
+    "/extract",
+    summary="提取链接原始内容",
+    description="仅提取目标链接的平台元信息、原生字幕/正文、图片与媒体直链，不触发 ASR 或 LLM 总结；可选保存为 mode='raw' 记录。",
+)
+async def extract_url_endpoint(
+    request: ExtractRequest,
+    background_tasks: BackgroundTasks,
+    _ = Depends(verify_agent_token),
+):
+    service = build_analysis_service()
+    try:
+        return await service.extract_only_url(request, background_tasks)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post(
     "/analyze",
     status_code=202,
     summary="提交 URL 分析任务",
@@ -560,11 +580,12 @@ async def analyze_url_endpoint(
 ):
     if not request.force and not request.force_asr:
         from web.app import DB_PATH
-        from web.library import find_reusable_analysis
+        from web.library import find_existing_record_by_url, find_reusable_analysis
 
         target_db = job_manager._db_path or DB_PATH
+        lookup_fn = find_existing_record_by_url if request.extract_only else find_reusable_analysis
         try:
-            existing = await run_in_threadpool(find_reusable_analysis, request.url, target_db)
+            existing = await run_in_threadpool(lookup_fn, request.url, target_db)
         except sqlite3.Error:
             # Reuse is only a cost optimization; if the lookup itself fails,
             # fall through to a normal analysis instead of failing the submit.
@@ -591,6 +612,7 @@ async def analyze_local_file_endpoint(
     api_base: str = Form(DEFAULT_API_BASE),
     api_key: str = Form(""),
     model: str = Form(DEFAULT_MODEL),
+    model_modality: str = Form("auto"),
     temperature: float = Form(0.2),
     max_tokens: int = Form(4096),
     max_input_chars: int = Form(DEFAULT_MAX_INPUT_CHARS),
@@ -599,6 +621,7 @@ async def analyze_local_file_endpoint(
     custom_prompt: str = Form(""),
     key_point_count: int = Form(0),
     show_emoji: bool = Form(False),
+    allow_asr: bool = Form(True),
     asr_model: str = Form(DEFAULT_ASR_MODEL),
     asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
     asr_backend: str = Form(DEFAULT_ASR_BACKEND),
@@ -630,6 +653,7 @@ async def analyze_local_file_endpoint(
         api_base=api_base,
         api_key=api_key,
         model=model,
+        model_modality=model_modality,
         temperature=temperature,
         max_tokens=max_tokens,
         max_input_chars=max_input_chars,
@@ -638,6 +662,7 @@ async def analyze_local_file_endpoint(
         custom_prompt=custom_prompt,
         key_point_count=key_point_count,
         show_emoji=show_emoji,
+        allow_asr=allow_asr,
         asr_model=asr_model,
         asr_language=asr_language,
         asr_backend=asr_backend,
