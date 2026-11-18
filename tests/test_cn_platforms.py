@@ -951,3 +951,68 @@ def test_weibo_hd_priority_and_kuaishou_none_atlas_handling(monkeypatch):
     monkeypatch.setattr(kuaishou, "_ocr_image_urls", lambda imgs, referer: "Atlas OCR")
     ks_item = kuaishou.extract("https://www.kuaishou.com/short-video/3xtest")
     assert ks_item.images == ["https://p2.a.yximgs.com/ufile/img1.jpg"]
+
+
+def test_cn_anti_bot_challenges_and_trafilatura_fallback(monkeypatch):
+    # 1. Douban sec.douban.com redirect & inline challenge raise clear error, while topic post mentioning sec.douban.com succeeds
+    monkeypatch.setattr(
+        cn_communities,
+        "_http_fetch",
+        lambda url, **kw: ("<html><title>豆瓣</title></html>", "https://sec.douban.com/c?r=1"),
+    )
+    with pytest.raises(VideoSummaryError, match="反爬安全验证"):
+        cn_communities.extract("https://movie.douban.com/review/17906731/")
+
+    monkeypatch.setattr(
+        cn_communities,
+        "_http_fetch",
+        lambda url, **kw: (
+            "<html><title>豆瓣</title><form action='https://sec.douban.com/c?r=https://www.douban.com/note/123/'></form></html>",
+            "https://www.douban.com/note/123/",
+        ),
+    )
+    with pytest.raises(VideoSummaryError, match="反爬安全验证"):
+        cn_communities.extract("https://www.douban.com/note/123/")
+
+    monkeypatch.setattr(
+        cn_communities,
+        "_http_fetch",
+        lambda url, **kw: (
+            "<html><title>讨论</title><div class='topic-content'><p>今天遇到了 sec.douban.com 的跳转。</p></div></html>",
+            "https://www.douban.com/group/topic/456/",
+        ),
+    )
+    db_topic = cn_communities.extract("https://www.douban.com/group/topic/456/")
+    assert "sec.douban.com" in db_topic.transcript[0].text
+
+    # 2. Weibo Sina Visitor System HTML raises clear cookie guidance, but JSON post mentioning it does not false-positive
+    monkeypatch.setattr(
+        weibo,
+        "fetch_response",
+        lambda url, **kw: (b"<html><head><title>Sina Visitor System</title></head></html>", url, "text/html", {}),
+    )
+    with pytest.raises(VideoSummaryError, match="Sina Visitor System"):
+        weibo.extract("https://m.weibo.cn/detail/5100000000000000")
+
+    json_ok = json.dumps({"ok": 1, "data": {"id": "51", "text": "关于 Sina Visitor System 的技术分析", "user": {"screen_name": "博主"}}})
+    monkeypatch.setattr(
+        weibo,
+        "fetch_response",
+        lambda url, **kw: (json_ok.encode("utf-8"), url, "application/json", {}),
+    )
+    wb_ok = weibo.extract("https://m.weibo.cn/detail/51")
+    assert "Sina Visitor System" in wb_ok.transcript[0].text
+
+    # 3. cn_tech_media falls back to trafilatura when site selectors change
+    article_html = (
+        "<html><head><title>36Kr Changed Layout</title></head><body>"
+        "<div class='new-dynamic-body'>"
+        "<p>这是一篇结构改版后的深度科技报道，包含足够长的正文内容用于通用提取器识别并保留文章完整性。</p>"
+        "<p>第二段继续详细阐述行业趋势与技术演进路线，确保正文长度满足通用提取阈值。</p>"
+        "</div></body></html>"
+    )
+    monkeypatch.setattr(cn_tech_media, "_http_fetch", lambda url, **kw: (article_html, url))
+    kr_item = cn_tech_media.extract("https://36kr.com/p/1234567890")
+    assert kr_item.platform == "36kr"
+    assert kr_item.info.content_type == "article"
+    assert "结构改版后的深度科技报道" in kr_item.transcript[0].text

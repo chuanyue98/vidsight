@@ -540,6 +540,16 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     elif art.markdown.strip():
         blocks = markdown_to_blocks(art.markdown, base_url=final_url)
 
+    if page_html and not blocks:
+        from .webpage import _extract_with_trafilatura, _is_empty_or_blocked
+
+        extracted = _extract_with_trafilatura(page_html, final_url)
+        if extracted:
+            tr_blocks = html_to_blocks(_resolve_relative_images(extracted, final_url))
+            tr_text = blocks_to_text(tr_blocks)
+            if not _is_empty_or_blocked(tr_text, page_html, {"title": art.title}):
+                blocks = tr_blocks
+
     for block in blocks:
         if block.get("type") == "image" and isinstance(block.get("src"), str):
             block["src"] = _upgrade_https(block["src"]) or block["src"]

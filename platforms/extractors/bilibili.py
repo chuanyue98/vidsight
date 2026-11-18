@@ -140,16 +140,16 @@ def _cookie_headers(raw_cookies: str | None) -> dict[str, str] | None:
     return {"Cookie": cookies} if cookies else None
 
 
-def _safe_fetch_text(
+def _safe_fetch_text_with_url(
     url: str,
     referer: str = "",
     headers: dict[str, str] | None = None,
-) -> str:
+) -> tuple[str, str]:
     check_url_safety(url)
     if fetch_text is not _ORIG_FETCH_TEXT:
         if headers:
-            return fetch_text(url, referer=referer, headers=headers)
-        return fetch_text(url, referer=referer)
+            return fetch_text(url, referer=referer, headers=headers), url
+        return fetch_text(url, referer=referer), url
 
     all_headers = {
         "User-Agent": USER_AGENT,
@@ -167,7 +167,7 @@ def _safe_fetch_text(
             check_url_safety(final_url)
             data = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
             charset = response.headers.get_content_charset() or "utf-8"
-            return decode_text_bytes(data, charset)
+            return decode_text_bytes(data, charset), final_url
     except VideoSummaryError:
         raise
     except urllib.error.HTTPError as exc:
@@ -178,13 +178,29 @@ def _safe_fetch_text(
         raise VideoSummaryError(f"请求失败: {exc} {url}") from exc
 
 
+def _safe_fetch_text(
+    url: str,
+    referer: str = "",
+    headers: dict[str, str] | None = None,
+) -> str:
+    return _safe_fetch_text_with_url(url, referer=referer, headers=headers)[0]
+
+
+def _fetch_text_with_url_optional_cookies(
+    url: str,
+    referer: str = "",
+    raw_cookies: str | None = None,
+) -> tuple[str, str]:
+    headers = _cookie_headers(raw_cookies) if _is_bilibili(url) else None
+    return _safe_fetch_text_with_url(url, referer=referer, headers=headers)
+
+
 def _fetch_text_optional_cookies(
     url: str,
     referer: str = "",
     raw_cookies: str | None = None,
 ) -> str:
-    headers = _cookie_headers(raw_cookies) if _is_bilibili(url) else None
-    return _safe_fetch_text(url, referer=referer, headers=headers)
+    return _fetch_text_with_url_optional_cookies(url, referer=referer, raw_cookies=raw_cookies)[0]
 
 
 def _fetch_json(url: str, referer: str = "", raw_cookies: str | None = None) -> dict:
@@ -468,9 +484,66 @@ def _opus_paragraphs_to_blocks(paragraphs: list[Any]) -> list[dict[str, Any]]:
     return blocks
 
 
+def _extract_opus_from_html(
+    page_html: str, state: object | None = None
+) -> tuple[str | None, str | None, str, list[str], list[str], list[dict[str, Any]]]:
+    """Parse Bilibili opus SSR __INITIAL_STATE__ detail/modules or .opus-module-content."""
+    author: str | None = None
+    owner_pic: str | None = None
+    title = ""
+    text_parts: list[str] = []
+    images: list[str] = []
+    ordered_blocks: list[dict[str, Any]] = []
+
+    if state is None:
+        state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
+    if isinstance(state, dict):
+        detail = state.get("detail") if isinstance(state.get("detail"), dict) else {}
+        if isinstance(detail.get("modules"), list):
+            for mod in detail["modules"]:
+                if not isinstance(mod, dict):
+                    continue
+                mod_type = mod.get("module_type")
+                if mod_type == "MODULE_TYPE_AUTHOR" and isinstance(mod.get("module_author"), dict):
+                    author = clean_text(str(mod["module_author"].get("name") or "")) or author
+                    owner_pic = _upgrade_https(mod["module_author"].get("face")) or owner_pic
+                elif mod_type == "MODULE_TYPE_TITLE" and isinstance(mod.get("module_title"), dict):
+                    title = clean_text(str(mod["module_title"].get("text") or "")) or title
+                elif mod_type == "MODULE_TYPE_CONTENT" and isinstance(mod.get("module_content"), dict):
+                    new_blocks = _opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or [])
+                    ordered_blocks.extend(new_blocks)
+                    for b in new_blocks:
+                        if b["type"] in ("text", "heading"):
+                            text_parts.append(b["text"])
+                        elif b["type"] == "image" and b["src"] not in images:
+                            images.append(b["src"])
+
+    if not text_parts and not images:
+        body_html = _extract_element_html(page_html, class_name="opus-module-content")
+        if body_html:
+            ordered_blocks = _upgrade_block_images(html_to_blocks(body_html))
+            txt = blocks_to_text(ordered_blocks)
+            if txt:
+                text_parts.append(txt)
+            for img in images_from_blocks(ordered_blocks):
+                if img not in images:
+                    images.append(img)
+        og_title = _meta_content(page_html, "og:title")
+        og_desc = _meta_content(page_html, "og:description")
+        og_img = _upgrade_https(_meta_content(page_html, "og:image"))
+        if og_title and not title:
+            title = clean_text(og_title)
+        if og_desc and not text_parts:
+            text_parts.append(clean_text(og_desc))
+        if og_img and og_img not in images:
+            images.append(og_img)
+
+    return author, owner_pic, title, text_parts, images, ordered_blocks
+
+
 def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
     canonical_url = f"https://www.bilibili.com/read/cv{cv_id}"
-    page_html = _fetch_text_optional_cookies(
+    page_html, final_url = _fetch_text_with_url_optional_cookies(
         canonical_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies
     )
 
@@ -482,7 +555,7 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
     title = clean_text(str(read_info.get("title") or _meta_content(page_html, "og:title") or ""))
     if not title:
         title_match = _TITLE_TAG_RE.search(page_html)
-        title = clean_text(title_match.group(1)) if title_match else f"Bilibili 专栏 cv{cv_id}"
+        title = clean_text(title_match.group(1)) if title_match else ""
 
     author_obj = read_info.get("author") if isinstance(read_info.get("author"), dict) else {}
     author = clean_text(str(author_obj.get("name") or _meta_content(page_html, "author") or "")) or None
@@ -512,10 +585,38 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
         if body_html:
             blocks = _upgrade_block_images(html_to_blocks(body_html))
 
+    # Bilibili increasingly redirects /read/cv... to /opus/{id} whose __INITIAL_STATE__
+    # uses `detail.modules` instead of `readInfo`.
+    if not blocks and (isinstance(state, dict) and isinstance(state.get("detail"), dict) or "/opus/" in final_url):
+        op_author, op_pic, op_title, op_texts, op_imgs, op_blocks = _extract_opus_from_html(page_html, state=state)
+        author = author or op_author
+        owner_pic = owner_pic or op_pic
+        if op_title:
+            title = op_title
+        if op_blocks:
+            blocks = op_blocks
+        else:
+            opus_id = _parse_dynamic_id(final_url)
+            if opus_id:
+                try:
+                    dyn_item = _extract_dynamic(opus_id, raw_cookies=raw_cookies)
+                    dyn_item.info.content_type = "article"
+                    dyn_item.info.external_id = f"cv{cv_id}"
+                    if isinstance(dyn_item.info.metadata, dict):
+                        dyn_item.info.metadata["cv_id"] = cv_id
+                    return dyn_item
+                except VideoSummaryError:
+                    pass
+            if op_texts or op_imgs:
+                for src in op_imgs:
+                    blocks.append({"type": "image", "src": src})
+                for t in op_texts:
+                    blocks.append({"type": "text", "text": t})
+
     images = images_from_blocks(blocks)
     content_text = blocks_to_text(blocks)
     if not content_text and images:
-        ocr_text = _ocr_image_urls(images, referer=canonical_url)
+        ocr_text = _ocr_image_urls(images, referer=final_url)
         if ocr_text:
             blocks.append({"type": "ocr_text", "text": ocr_text})
             content_text = ocr_text
@@ -523,9 +624,10 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
     if not blocks or (not content_text and not images):
         raise VideoSummaryError(f"未能从 Bilibili 专栏 cv{cv_id} 提取到正文内容。")
 
+    title = title or f"Bilibili 专栏 cv{cv_id}"
     sections = blocks_to_sections(blocks)
     info = ContentInfo(
-        title=title or f"Bilibili 专栏 cv{cv_id}",
+        title=title,
         content_type="article",
         external_id=f"cv{cv_id}",
         author=author,
@@ -533,15 +635,15 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
         owner_pic=owner_pic,
         description=summary,
         pic=banner or (images[0] if images else None),
-        embed_url=canonical_url,
+        embed_url=final_url,
         metadata={"cv_id": cv_id, "sections": sections},
     )
     return ContentItem(
         platform="bilibili",
         info=info,
-        source_url=canonical_url,
-        media_url=canonical_url,
-        embed_url=canonical_url,
+        source_url=final_url,
+        media_url=final_url,
+        embed_url=final_url,
         images=images or None,
         blocks=blocks,
         transcript=[SubtitleLine(start=0, end=0, text=content_text or info.title)],
@@ -649,47 +751,7 @@ def _extract_dynamic(dyn_id: str, raw_cookies: str | None = None) -> ContentItem
         page_html = _fetch_text_optional_cookies(
             canonical_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies
         )
-        state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
-        if isinstance(state, dict):
-            detail = state.get("detail") if isinstance(state.get("detail"), dict) else {}
-            if isinstance(detail.get("modules"), list):
-                for mod in detail["modules"]:
-                    if not isinstance(mod, dict):
-                        continue
-                    mod_type = mod.get("module_type")
-                    if mod_type == "MODULE_TYPE_AUTHOR" and isinstance(mod.get("module_author"), dict):
-                        author = clean_text(str(mod["module_author"].get("name") or "")) or author
-                        owner_pic = _upgrade_https(mod["module_author"].get("face")) or owner_pic
-                    elif mod_type == "MODULE_TYPE_TITLE" and isinstance(mod.get("module_title"), dict):
-                        title = clean_text(str(mod["module_title"].get("text") or "")) or title
-                    elif mod_type == "MODULE_TYPE_CONTENT" and isinstance(mod.get("module_content"), dict):
-                        new_blocks = _opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or [])
-                        ordered_blocks.extend(new_blocks)
-                        for b in new_blocks:
-                            if b["type"] in ("text", "heading"):
-                                text_parts.append(b["text"])
-                            elif b["type"] == "image" and b["src"] not in images:
-                                images.append(b["src"])
-
-        if not text_parts and not images:
-            body_html = _extract_element_html(page_html, class_name="opus-module-content")
-            if body_html:
-                ordered_blocks = _upgrade_block_images(html_to_blocks(body_html))
-                txt = blocks_to_text(ordered_blocks)
-                if txt:
-                    text_parts.append(txt)
-                for img in images_from_blocks(ordered_blocks):
-                    if img not in images:
-                        images.append(img)
-            og_title = _meta_content(page_html, "og:title")
-            og_desc = _meta_content(page_html, "og:description")
-            og_img = _upgrade_https(_meta_content(page_html, "og:image"))
-            if og_title and not title:
-                title = clean_text(og_title)
-            if og_desc and not text_parts:
-                text_parts.append(clean_text(og_desc))
-            if og_img and og_img not in images:
-                images.append(og_img)
+        author, owner_pic, title, text_parts, images, ordered_blocks = _extract_opus_from_html(page_html)
 
     raw_text = "\n\n".join(part for part in text_parts if part).strip()
     if ordered_blocks:

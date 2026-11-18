@@ -410,3 +410,68 @@ def test_bilibili_subtitle_audio_and_opus_edge_cases(monkeypatch):
     item = bilibili.extract("https://www.bilibili.com/opus/888")
     texts = [b["text"] for b in item.blocks if b.get("type") == "text"]
     assert texts == ["唯一段落", "第二段"]
+
+
+def test_extract_column_redirected_to_opus_detail_state(monkeypatch):
+    import json
+
+    opus_state = {
+        "detail": {
+            "id": "38554821905721204",
+            "modules": [
+                {"module_type": "MODULE_TYPE_AUTHOR", "module_author": {"name": "碧诗", "face": "http://i0.hdslb.com/f.jpg"}},
+                {"module_type": "MODULE_TYPE_TITLE", "module_title": {"text": "新版 Opus 专栏标题"}},
+                {
+                    "module_type": "MODULE_TYPE_CONTENT",
+                    "module_content": {
+                        "paragraphs": [
+                            {"para_type": 1, "text": {"nodes": [{"word": {"words": "转向 opus 后的专栏正文。"}}]}}
+                        ]
+                    },
+                },
+            ],
+        }
+    }
+    monkeypatch.setattr(
+        bilibili,
+        "fetch_text",
+        lambda url, raw_cookies=None, **kw: f"<script>window.__INITIAL_STATE__ = {json.dumps(opus_state)};</script>",
+    )
+    item = bilibili.extract("https://www.bilibili.com/read/cv1")
+    assert item.platform == "bilibili"
+    assert item.info.content_type == "article"
+    assert item.info.external_id == "cv1"
+    assert item.info.title == "新版 Opus 专栏标题"
+    assert item.info.author == "碧诗"
+    assert "转向 opus 后的专栏正文" in item.transcript[0].text
+
+    # Redirected /opus/{id} client-rendered shell with generic <title> falls back to dynamic API before OG
+    monkeypatch.setattr(
+        bilibili,
+        "_fetch_text_with_url_optional_cookies",
+        lambda url, referer="", raw_cookies=None: (
+            "<html><head><title>动态-哔哩哔哩</title><meta property='og:description' content='壳描述'></head></html>",
+            "https://www.bilibili.com/opus/777888999",
+        ),
+    )
+    monkeypatch.setattr(
+        bilibili,
+        "fetch_text",
+        lambda url, raw_cookies=None, **kw: json.dumps({
+            "code": 0,
+            "data": {
+                "item": {
+                    "id_str": "777888999",
+                    "modules": {
+                        "module_author": {"name": "作者"},
+                        "module_dynamic": {"major": {"opus": {"title": "动态API正文标题", "summary": {"text": "动态API完整正文。"}}}},
+                    },
+                }
+            },
+        }),
+    )
+    dyn_fallback = bilibili.extract("https://www.bilibili.com/read/cv999")
+    assert dyn_fallback.info.content_type == "article"
+    assert dyn_fallback.info.external_id == "cv999"
+    assert dyn_fallback.info.title == "动态API正文标题"
+    assert "动态API完整正文" in dyn_fallback.transcript[0].text

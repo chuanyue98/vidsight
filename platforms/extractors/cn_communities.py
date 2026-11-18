@@ -322,6 +322,8 @@ def _extract_douban(item_id: str, url: str, raw_cookies: str | None) -> ContentI
     page_html, final_url = _http_fetch(
         url, referer="https://www.douban.com/", platform="douban", raw_cookies=raw_cookies
     )
+    if url_has_domain(final_url, "sec.douban.com"):
+        raise VideoSummaryError("豆瓣触发了反爬安全验证（sec.douban.com），请在浏览器完成验证或配置 Cookie 后重试。")
     path = urllib.parse.urlparse(final_url).path
     content_type = "post" if "/group/topic/" in path else "article"
 
@@ -336,6 +338,8 @@ def _extract_douban(item_id: str, url: str, raw_cookies: str | None) -> ContentI
         page_html, "#link-report", ".note", ".topic-content", ".review-content"
     )
     blocks = html_to_blocks(_resolve_relative_images(body_html, final_url)) if body_html else []
+    if not blocks and "sec.douban.com" in page_html:
+        raise VideoSummaryError("豆瓣触发了反爬安全验证（sec.douban.com），请在浏览器完成验证或配置 Cookie 后重试。")
 
     comments: list[tuple[str | None, str]] = []
     for _, inner in _extract_all(page_html, ".reply-doc", limit=MAX_REPLIES):

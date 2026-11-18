@@ -71,6 +71,8 @@ def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
     referer = _referer_for_url(url)
     if referer:
         args.extend(["--add-header", f"Referer:{referer}"])
+    if shutil.which("node") and not shutil.which("deno"):
+        args.extend(["--js-runtimes", "node"])
     return args
 
 

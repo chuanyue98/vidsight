@@ -4,7 +4,7 @@ import inspect
 from typing import Any
 
 from core import VideoSummaryError, normalize_url
-from core.net import check_url_safety
+from core.net import check_url_safety, url_has_domain
 
 from .base import ContentItem
 from .extractors import (
@@ -59,6 +59,30 @@ EXTRACTORS = [
 ]
 
 
+_DEDICATED_MEDIA_DOMAINS = (
+    "youtube.com",
+    "youtu.be",
+    "vimeo.com",
+    "tiktok.com",
+    "twitch.tv",
+    "dailymotion.com",
+    "soundcloud.com",
+    "bandcamp.com",
+    "ximalaya.com",
+    "ixigua.com",
+    "nicovideo.jp",
+    "rumble.com",
+    "odysee.com",
+    "v.qq.com",
+    "iqiyi.com",
+    "youku.com",
+)
+
+
+def _is_dedicated_media_url(url: str) -> bool:
+    return url_has_domain(url, *_DEDICATED_MEDIA_DOMAINS)
+
+
 def _invoke_extractor(extractor: Any, url: str, raw_cookies: str | None) -> ContentItem:
     # Pass cookies only to extractors whose extract() accepts them, so an
     # unrelated TypeError from inside extract() isn't silently swallowed.
@@ -82,12 +106,13 @@ def resolve_content(url: str, raw_cookies: str | None = None) -> ContentItem:
     webpage_matches = webpage.match(normalized)
 
     # Tier 2: yt-dlp when a specific (non-generic) extractor or direct media matches
-    # (or when webpage is disabled/unmatched), falling back to webpage on error.
+    # (or when webpage is disabled/unmatched). Dedicated video/audio domains never
+    # fall back to webpage.extract so anti-bot/footer HTML is never returned as an article.
     if ytdlp_matches and (ytdlp.has_specific_extractor(normalized) or not webpage_matches):
         try:
             return _invoke_extractor(ytdlp, normalized, raw_cookies)
         except VideoSummaryError as yt_err:
-            if webpage_matches:
+            if webpage_matches and not _is_dedicated_media_url(normalized):
                 try:
                     return _invoke_extractor(webpage, normalized, raw_cookies)
                 except VideoSummaryError as web_err:

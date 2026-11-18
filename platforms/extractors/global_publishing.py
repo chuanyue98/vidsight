@@ -229,9 +229,15 @@ def _build_substack_item(post: dict[str, Any], source_url: str) -> ContentItem:
         if isinstance(first_audio, dict):
             podcast_url = first_audio.get("audio_url")
 
+    post_type = str(post.get("type") or "").lower()
+    is_podcast_episode = post_type == "podcast" or "/podcast/" in source_url.lower()
     if isinstance(podcast_url, str) and podcast_url.strip():
         podcast_url = podcast_url.strip()
         check_url_safety(podcast_url)
+
+    # Substack auto-generates TTS audio_items for long written essays; only treat
+    # it as an audio/ASR item when it's an actual podcast episode or lacks article text.
+    if isinstance(podcast_url, str) and podcast_url.strip() and (is_podcast_episode or len(body_text) < 400):
         raw_dur = post.get("podcast_duration")
         duration = int(raw_dur) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0 else None
         desc = subtitle or body_text[:300] or None
@@ -264,6 +270,14 @@ def _build_substack_item(post: dict[str, Any], source_url: str) -> ContentItem:
             raise VideoSummaryError("该 Substack 文章为付费订阅专享内容，无法提取公开正文。")
         raise VideoSummaryError("未能从 Substack 页面提取到有效正文内容。")
 
+    metadata: dict[str, Any] = {
+        "slug": post.get("slug"),
+        "audience": post.get("audience"),
+        "canonical_url": ext_canonical or canonical,
+    }
+    if isinstance(podcast_url, str) and podcast_url.strip():
+        metadata["audio_url"] = podcast_url.strip()
+
     info = ContentInfo(
         title=title,
         content_type="article",
@@ -274,7 +288,7 @@ def _build_substack_item(post: dict[str, Any], source_url: str) -> ContentItem:
         description=subtitle or None,
         pic=cover,
         embed_url=canonical,
-        metadata={"slug": post.get("slug"), "audience": post.get("audience"), "canonical_url": ext_canonical or canonical},
+        metadata=metadata,
     )
     return build_document_item(
         "substack",

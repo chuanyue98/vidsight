@@ -106,7 +106,15 @@ def _http_request(
         data=data,
     )
     charset = detect_html_charset(raw_bytes, resp_headers)
-    return decode_text_bytes(raw_bytes, charset), final_url
+    text = decode_text_bytes(raw_bytes, charset)
+    is_visitor_redirect = (
+        url_has_domain(final_url, "passport.weibo.com")
+        and "/visitor" in urllib.parse.urlparse(final_url).path
+    )
+    is_visitor_html = not text.lstrip().startswith(("{", "[")) and "<title>Sina Visitor System</title>" in text
+    if is_visitor_redirect or is_visitor_html:
+        raise VideoSummaryError("微博触发了访客系统验证（Sina Visitor System），请在设置中配置微博 Cookie 后重试。")
+    return text, final_url
 
 
 def _fetch_json(

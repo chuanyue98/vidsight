@@ -1198,3 +1198,118 @@ def test_global_universal_regressions(monkeypatch):
     site, origin = knowledge_qa._stackexchange_site("https://meta.stackoverflow.com/questions/123")
     assert site == "meta.stackoverflow"
     assert origin == "https://meta.stackoverflow.com"
+
+
+def test_live_diagnosed_fixes_substack_arxiv_webpage(monkeypatch):
+    # 1. Substack long written article with TTS audio_items stays article (not audio/ASR)
+    long_html = "<p>" + ("Detailed written newsletter essay paragraph. " * 25) + "</p>"
+    substack_post = {
+        "id": 9903,
+        "slug": "long-essay",
+        "type": "newsletter",
+        "title": "Long Written Essay",
+        "audio_items": [{"audio_url": "https://cdn.substack.com/tts/long-essay.mp3"}],
+        "body_html": long_html,
+    }
+    monkeypatch.setattr(global_publishing, "fetch_json_api", lambda url, **kwargs: substack_post)
+    essay_item = global_publishing.extract("https://demo.substack.com/p/long-essay")
+    assert essay_item.info.content_type == "article"
+    assert essay_item.requires_asr is False
+    assert essay_item.info.metadata["audio_url"] == "https://cdn.substack.com/tts/long-essay.mp3"
+    assert "Detailed written newsletter essay" in essay_item.transcript[0].text
+
+    # 2. arXiv Atom API 429 falls back cleanly to arxiv.org/abs HTML and HF /api/papers/{id}
+    monkeypatch.setattr(
+        knowledge_qa,
+        "fetch_response",
+        lambda url, **kwargs: (_ for _ in ()).throw(VideoSummaryError("请求失败: HTTP 429")),
+    )
+    abs_html = """
+    <html><head>
+      <meta name="citation_title" content="Attention Is All You Need"/>
+      <meta name="citation_author" content="Ashish Vaswani"/>
+      <meta name="citation_date" content="2017/06/12"/>
+      <meta name="citation_pdf_url" content="https://arxiv.org/pdf/1706.03762"/>
+    </head><body>
+      <blockquote class="abstract">Abstract: The dominant sequence transduction models...</blockquote>
+    </body></html>
+    """
+    monkeypatch.setattr(
+        knowledge_qa,
+        "fetch_html_page",
+        lambda url, **kwargs: (abs_html, url) if "/abs/" in url else (_ for _ in ()).throw(VideoSummaryError("404")),
+    )
+    arxiv_item = knowledge_qa.extract("https://arxiv.org/abs/1706.03762")
+    assert arxiv_item.platform == "arxiv"
+    assert arxiv_item.info.title == "Attention Is All You Need"
+    assert arxiv_item.info.author == "Ashish Vaswani"
+    assert "dominant sequence transduction" in arxiv_item.transcript[0].text
+
+    # arXiv URL also falls back to HF API when both Atom (HTML 429) and abs_html fail
+    monkeypatch.setattr(
+        knowledge_qa,
+        "fetch_response",
+        lambda url, **kwargs: (b"<!DOCTYPE html><html><body>Rate limited</body></html>", url, "text/html", {}),
+    )
+    monkeypatch.setattr(
+        knowledge_qa,
+        "fetch_html_page",
+        lambda url, **kwargs: (_ for _ in ()).throw(VideoSummaryError("404")),
+    )
+    monkeypatch.setattr(
+        knowledge_qa,
+        "fetch_json_api",
+        lambda url, **kwargs: {
+            "title": "HF Fallback For Arxiv",
+            "summary": "Transformer fallback summary.",
+            "publishedAt": "2017-06-12T00:00:00Z",
+            "authors": [{"name": "Ashish Vaswani"}],
+        },
+    )
+    arxiv_hf_fallback = knowledge_qa.extract("https://arxiv.org/abs/1706.03762")
+    assert arxiv_hf_fallback.platform == "arxiv"
+    assert arxiv_hf_fallback.info.title == "HF Fallback For Arxiv"
+
+    # Normal tutorial page containing "confirm that you have Python" must NOT be blocked
+    normal_doc = "<html><head><title>Setup Guide</title></head><body><article><p>Run python --version to confirm that you have Python installed properly.</p></article></body></html>"
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(normal_doc, "https://example.com/setup"),
+    )
+    ok_doc = webpage.extract("https://example.com/setup")
+    assert "confirm that you have Python" in ok_doc.transcript[0].text
+
+    monkeypatch.setattr(
+        knowledge_qa,
+        "fetch_json_api",
+        lambda url, **kwargs: {
+            "title": "HF Attention Paper",
+            "summary": "Transformer architecture without recurrence.",
+            "publishedAt": "2017-06-12T00:00:00Z",
+            "authors": [{"name": "Ashish Vaswani"}],
+        },
+    )
+    hf_item = knowledge_qa.extract("https://huggingface.co/papers/1706.03762")
+    assert hf_item.platform == "huggingface"
+    assert hf_item.info.title == "HF Attention Paper"
+    assert "Transformer architecture" in hf_item.transcript[0].text
+
+    # 3. webpage rejects Vimeo/YouTube/Douban/Weibo verify shells
+    vimeo_verify = "<html><head><title>The New Vimeo Player</title></head><body><p>Verify to continue To continue, please confirm that you are not a robot.</p></body></html>"
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(vimeo_verify, "https://vimeo.com/76979871"),
+    )
+    with pytest.raises(VideoSummaryError, match="暂不支持该链接"):
+        webpage.extract("https://vimeo.com/76979871")
+
+    yt_shell = "<html><head><title>- YouTube</title></head><body><p>关于 新闻 版权 联系我们 创作者</p></body></html>"
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(yt_shell, "https://www.youtube.com/watch?v=x"),
+    )
+    with pytest.raises(VideoSummaryError, match="暂不支持该链接"):
+        webpage.extract("https://www.youtube.com/watch?v=x")

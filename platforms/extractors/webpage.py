@@ -79,6 +79,9 @@ _VIDEO_SUFFIXES = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".flv", ".m3u8")
 _BLOCKED_SHELL_RE = re.compile(
     r"(?:enable javascript|turn javascript on|javascript is required|"
     r"checking your browser|just a moment\.\.\.|verify you are human|"
+    r"verify to continue|confirm (?:that )?you(?:'re|’re| are)? not a (?:bot|robot)|"
+    r"sina visitor system|sec\.douban\.com|security verification|"
+    r"安全验证|人机验证|robot check|unusual traffic|"
     r"please sign in|sign in to continue|请先登录|请开启\s*javascript|access denied)",
     re.I,
 )
@@ -264,10 +267,14 @@ def _is_empty_or_blocked(text: str, html_text: str, meta: dict[str, Any]) -> boo
     stripped = text.strip()
     if not stripped:
         return True
-    if len(stripped) < 160 and _BLOCKED_SHELL_RE.search(stripped):
+    if len(stripped) < 400 and _BLOCKED_SHELL_RE.search(stripped):
+        return True
+    title = (meta.get("title") or "").strip()
+    if title and _BLOCKED_SHELL_RE.search(title) and len(stripped) < 500:
+        return True
+    if title.lower() in {"- youtube", "youtube", "vimeo", "tiktok"} and len(stripped) < 300:
         return True
     # Bare SPA root shells with only a short title-like string and no real sentences
-    title = (meta.get("title") or "").strip()
     if len(stripped) < 30 and (not title or stripped == title):
         return True
     if (

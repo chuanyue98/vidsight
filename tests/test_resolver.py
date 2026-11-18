@@ -151,14 +151,30 @@ def test_ytdlp_specific_tier2_runs_first_and_falls_back_to_webpage(monkeypatch):
     assert item.platform == "Youtube"
     assert calls == ["ytdlp"]
 
-    # If ytdlp fails, falls back to webpage
+    # Dedicated media domains (e.g. youtube.com / vimeo.com) do NOT fall back to webpage scraping
     calls.clear()
     monkeypatch.setattr(
         ytdlp,
         "extract",
-        lambda u: calls.append("ytdlp") or (_ for _ in ()).throw(VideoSummaryError("ytdlp failed")),
+        lambda u: calls.append("ytdlp") or (_ for _ in ()).throw(VideoSummaryError("ytdlp bot check")),
     )
-    fallback_item = resolve_content("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    with pytest.raises(VideoSummaryError, match="ytdlp bot check"):
+        resolve_content("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert calls == ["ytdlp"]
+    calls.clear()
+    with pytest.raises(VideoSummaryError, match="ytdlp bot check"):
+        resolve_content("https://vimeo.com/76979871")
+    assert calls == ["ytdlp"]
+
+    # Direct .mp4 URL can still fall back to webpage's direct media handler
+    calls.clear()
+    mp4_fallback = resolve_content("https://cdn.example.com/demo.mp4")
+    assert mp4_fallback.platform == "webpage"
+    assert calls == ["ytdlp", "webpage"]
+
+    # Non-dedicated media sites (e.g. ted.com) fall back to webpage when ytdlp fails
+    calls.clear()
+    fallback_item = resolve_content("https://www.ted.com/talks/demo-talk")
     assert fallback_item.platform == "webpage"
     assert calls == ["ytdlp", "webpage"]
 
@@ -169,7 +185,7 @@ def test_ytdlp_specific_tier2_runs_first_and_falls_back_to_webpage(monkeypatch):
         lambda u: (_ for _ in ()).throw(VideoSummaryError("webpage failed")),
     )
     with pytest.raises(VideoSummaryError, match="暂不支持该链接"):
-        resolve_content("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        resolve_content("https://www.ted.com/talks/demo-talk")
 
 
 def test_webpage_tier3_runs_first_and_falls_back_to_ytdlp(monkeypatch):

@@ -417,14 +417,15 @@ def _fetch_arxiv_html_sections(arxiv_id: str) -> list[dict[str, Any]]:
     return []
 
 
-def _extract_arxiv_or_hf(url: str) -> ContentItem:
-    platform, arxiv_id = _parse_arxiv_id(url)
+def _fetch_arxiv_from_atom(arxiv_id: str) -> dict[str, Any]:
     atom_url = f"https://export.arxiv.org/api/query?id_list={urllib.parse.quote(arxiv_id)}"
     raw_bytes, _, _, _ = fetch_response(atom_url)
     xml_text = raw_bytes.decode("utf-8", errors="replace")
     xml_upper = xml_text.upper()
-    if "<!DOCTYPE" in xml_upper or "<!ENTITY" in xml_upper:
+    if "<!ENTITY" in xml_upper or ("<!DOCTYPE" in xml_upper and not xml_upper.lstrip().startswith("<!DOCTYPE HTML")):
         raise VideoSummaryError("arXiv Atom XML 包含不安全的 DTD 声明。")
+    if "<!DOCTYPE HTML" in xml_upper:
+        raise VideoSummaryError("arXiv Atom API 返回了 HTML 页面而非 Atom XML。")
 
     try:
         root = ET.fromstring(xml_text)
@@ -460,6 +461,137 @@ def _extract_arxiv_or_hf(url: str) -> ContentItem:
             safe_abs = upgrade_https(href, safe_only=True)
             if safe_abs:
                 abs_url = safe_abs
+
+    return {
+        "title": title,
+        "abstract": abstract,
+        "published": published,
+        "authors": authors,
+        "categories": categories,
+        "pdf_url": pdf_url,
+        "abs_url": abs_url,
+    }
+
+
+def _fetch_arxiv_from_abs_html(arxiv_id: str) -> dict[str, Any] | None:
+    abs_url = f"https://arxiv.org/abs/{arxiv_id}"
+    try:
+        html_text, final_url = fetch_html_page(abs_url, timeout=12)
+    except VideoSummaryError:
+        return None
+    soup = BeautifulSoup(html_text, "html.parser")
+
+    def _meta_vals(name: str) -> list[str]:
+        return [
+            clean_text(str(tag.get("content") or ""))
+            for tag in soup.find_all("meta", attrs={"name": name})
+            if clean_text(str(tag.get("content") or ""))
+        ]
+
+    titles = _meta_vals("citation_title")
+    title = titles[0] if titles else ""
+    if not title:
+        h1 = soup.select_one("h1.title")
+        if h1:
+            title = clean_text(re.sub(r"^Title:\s*", "", h1.get_text(" ", strip=True), flags=re.I))
+
+    authors = _meta_vals("citation_author")
+    if not authors:
+        authors = [clean_text(a.get_text(" ", strip=True)) for a in soup.select(".authors a") if a.get_text(strip=True)]
+
+    dates = _meta_vals("citation_date") or _meta_vals("citation_online_date")
+    published = dates[0].replace("/", "-")[:10] if dates else ""
+    pdfs = _meta_vals("citation_pdf_url")
+    pdf_url = upgrade_https(pdfs[0], safe_only=True) if pdfs else None
+    pdf_url = pdf_url or f"https://arxiv.org/pdf/{arxiv_id}"
+
+    abstract_el = soup.select_one("blockquote.abstract")
+    abstract = ""
+    if abstract_el:
+        raw_abs = clean_text(abstract_el.get_text(" ", strip=True))
+        abstract = re.sub(r"^Abstract:\s*", "", raw_abs, flags=re.I)
+
+    categories: list[str] = []
+    subj = soup.select_one("td.tablecell.subjects")
+    if subj:
+        categories = [c.strip() for c in re.findall(r"\(([a-z-]+(?:\.[A-Za-z-]+)?)\)", subj.get_text())]
+
+    if not title and not abstract:
+        return None
+    return {
+        "title": title,
+        "abstract": abstract,
+        "published": published,
+        "authors": authors,
+        "categories": categories,
+        "pdf_url": pdf_url,
+        "abs_url": final_url or abs_url,
+    }
+
+
+def _fetch_arxiv_from_hf_api(arxiv_id: str) -> dict[str, Any] | None:
+    base_id = re.sub(r"v\d+$", "", arxiv_id)
+    api_url = f"https://huggingface.co/api/papers/{urllib.parse.quote(base_id)}"
+    try:
+        payload = fetch_json_api(api_url, timeout=12)
+    except VideoSummaryError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    title = clean_text(str(payload.get("title") or ""))
+    abstract = clean_text(str(payload.get("summary") or ""))
+    if not title and not abstract:
+        return None
+    published = str(payload.get("publishedAt") or "")[:10]
+    authors = [
+        clean_text(str(a.get("name") or ""))
+        for a in (payload.get("authors") or [])
+        if isinstance(a, dict) and clean_text(str(a.get("name") or ""))
+    ]
+    return {
+        "title": title,
+        "abstract": abstract,
+        "published": published,
+        "authors": authors,
+        "categories": [],
+        "pdf_url": f"https://arxiv.org/pdf/{arxiv_id}",
+        "abs_url": f"https://arxiv.org/abs/{arxiv_id}",
+    }
+
+
+def _extract_arxiv_or_hf(url: str) -> ContentItem:
+    platform, arxiv_id = _parse_arxiv_id(url)
+    paper: dict[str, Any] | None = None
+    atom_error: VideoSummaryError | None = None
+
+    try:
+        paper = _fetch_arxiv_from_atom(arxiv_id)
+    except VideoSummaryError as exc:
+        if "DTD" in str(exc) or "无效 XML" in str(exc) or "未在 arXiv 找到" in str(exc):
+            raise
+        atom_error = exc
+
+    if paper is None:
+        fetchers = (
+            (_fetch_arxiv_from_hf_api, _fetch_arxiv_from_abs_html)
+            if platform == "huggingface"
+            else (_fetch_arxiv_from_abs_html, _fetch_arxiv_from_hf_api)
+        )
+        for fetcher in fetchers:
+            paper = fetcher(arxiv_id)
+            if paper is not None:
+                break
+
+    if paper is None:
+        raise atom_error or VideoSummaryError(f"未能获取 arXiv 论文 {arxiv_id} 信息。")
+
+    title = str(paper.get("title") or "")
+    abstract = str(paper.get("abstract") or "")
+    published = str(paper.get("published") or "")
+    authors: list[str] = list(paper.get("authors") or [])
+    categories: list[str] = list(paper.get("categories") or [])
+    pdf_url = str(paper.get("pdf_url") or f"https://arxiv.org/pdf/{arxiv_id}")
+    abs_url = str(paper.get("abs_url") or f"https://arxiv.org/abs/{arxiv_id}")
 
     if not title and not abstract:
         raise VideoSummaryError(f"arXiv 论文 {arxiv_id} 返回内容为空。")

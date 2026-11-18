@@ -350,6 +350,19 @@ def test_ytdlp_request_args_sends_referer_for_douyin_cdn():
     assert "Referer:https://www.douyin.com/" in args
 
 
+def test_ytdlp_request_args_adds_node_runtime_when_deno_missing(monkeypatch):
+    monkeypatch.setattr("core.net.shutil.which", lambda cmd: "/usr/bin/node" if cmd == "node" else None)
+    args = ytdlp_request_args("https://www.youtube.com/watch?v=123")
+    assert "--js-runtimes" in args
+    idx = args.index("--js-runtimes")
+    assert args[idx + 1] == "node"
+
+    # Does not force node when deno is already installed
+    monkeypatch.setattr("core.net.shutil.which", lambda cmd: f"/usr/bin/{cmd}")
+    args_with_deno = ytdlp_request_args("https://www.youtube.com/watch?v=123")
+    assert "--js-runtimes" not in args_with_deno
+
+
 # --- yt-dlp download progress (drives the UI's download bar) ---
 
 
