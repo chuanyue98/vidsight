@@ -24,7 +24,7 @@ from core.net import (
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import blocks_to_sections, html_to_blocks, images_from_blocks, markdown_to_blocks
-from ..media_helpers import extract_meta_content
+from ..media_helpers import extract_meta_content, upgrade_https
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,7 @@ _RESERVED_OWNERS = frozenset({
 })
 _RESERVED_GIST_SEGMENTS = frozenset({"discover", "forked", "starred", "mine", "login", "join"})
 _RESERVED_GIST_SUBPATHS = frozenset({"starred", "followers", "following", "forks", "starring"})
+_HEX_GIST_ID_RE = re.compile(r"^[0-9a-f]{12,}$", re.I)
 _IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico", ".avif"})
 _MARKDOWN_EXTS = frozenset({".md", ".markdown", ".mdx", ".mkd"})
 
@@ -61,10 +62,10 @@ def _parse_route(url: str) -> tuple[str, tuple[str, ...]] | None:
 
     if host == "gist.github.com":
         if len(segments) == 1:
-            if segments[0].lower() in _RESERVED_GIST_SEGMENTS:
+            if segments[0].lower() in _RESERVED_GIST_SEGMENTS or not _HEX_GIST_ID_RE.fullmatch(segments[0]):
                 return None
             return ("gist", (segments[0],))
-        if segments[1].lower() in _RESERVED_GIST_SUBPATHS:
+        if segments[0].lower() in _RESERVED_GIST_SEGMENTS or segments[1].lower() in _RESERVED_GIST_SUBPATHS:
             return None
         return ("gist", (segments[1],))
 
@@ -203,9 +204,21 @@ def _build_item(
     description: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> ContentItem:
-    images = images_from_blocks(blocks)
-    sections = blocks_to_sections(blocks)
-    body_text = _blocks_plain_text(blocks)
+    sanitized_blocks: list[dict[str, Any]] = []
+    for block in blocks:
+        if block.get("type") == "image":
+            safe_src = upgrade_https(block.get("src"), safe_only=True)
+            if safe_src:
+                sanitized_blocks.append({**block, "src": safe_src})
+        else:
+            sanitized_blocks.append(block)
+
+    images = images_from_blocks(sanitized_blocks)
+    safe_owner_pic = upgrade_https(owner_pic, safe_only=True) if owner_pic else None
+    safe_source_url = upgrade_https(source_url, safe_only=True) or source_url
+    check_url_safety(safe_source_url)
+    sections = blocks_to_sections(sanitized_blocks)
+    body_text = _blocks_plain_text(sanitized_blocks)
     transcript_text = f"{title}\n\n{body_text}".strip() if body_text else title
     merged_meta = dict(metadata or {})
     merged_meta["sections"] = sections
@@ -215,20 +228,20 @@ def _build_item(
         external_id=external_id,
         author=author,
         owner=author,
-        owner_pic=owner_pic,
+        owner_pic=safe_owner_pic,
         description=description,
         pic=images[0] if images else None,
-        embed_url=source_url,
+        embed_url=safe_source_url,
         metadata=merged_meta,
     )
     return ContentItem(
         platform="github",
         info=info,
-        source_url=source_url,
-        media_url=source_url,
-        embed_url=source_url,
+        source_url=safe_source_url,
+        media_url=safe_source_url,
+        embed_url=safe_source_url,
         images=images or None,
-        blocks=blocks or None,
+        blocks=sanitized_blocks or None,
         transcript=[SubtitleLine(start=0, end=0, text=transcript_text)] if transcript_text else None,
         transcript_source="text" if transcript_text else None,
         requires_asr=False,

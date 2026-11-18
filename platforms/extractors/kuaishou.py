@@ -165,21 +165,29 @@ def _extract_atlas_images(photo: dict[str, Any]) -> list[str]:
         cdns = atlas.get("cdn") or atlas.get("cdnList") or []
         cdn_host = ""
         if isinstance(cdns, list) and cdns:
-            first_cdn = cdns[0]
-            cdn_host = first_cdn.get("cdn") if isinstance(first_cdn, dict) else str(first_cdn)
+            for item in cdns:
+                raw_cdn = (item.get("cdn") if isinstance(item, dict) else item) or ""
+                if str(raw_cdn).strip():
+                    cdn_host = str(raw_cdn)
+                    break
         elif isinstance(cdns, str):
             cdn_host = cdns
         cdn_host = cdn_host.strip().rstrip("/")
+        if cdn_host:
+            if cdn_host.startswith(("http://", "https://", "//")):
+                cdn_host = (upgrade_https(cdn_host, safe_only=True) or "").rstrip("/")
+            else:
+                cdn_host = (upgrade_https(f"https://{cdn_host}", safe_only=True) or "").rstrip("/")
         for entry in atlas.get("list") or []:
-            raw_path = entry.get("url") if isinstance(entry, dict) else str(entry or "")
-            raw_path = raw_path.strip()
+            raw_val = (entry.get("url") if isinstance(entry, dict) else entry) or ""
+            raw_path = str(raw_val).strip()
             if not raw_path:
                 continue
             if raw_path.startswith(("http://", "https://", "//")):
-                url = _upgrade_https(raw_path)
+                url = upgrade_https(raw_path, safe_only=True)
             elif cdn_host:
-                prefix = cdn_host if cdn_host.startswith(("http://", "https://")) else f"https://{cdn_host}"
-                url = prefix + (raw_path if raw_path.startswith("/") else "/" + raw_path)
+                candidate = cdn_host + (raw_path if raw_path.startswith("/") else "/" + raw_path)
+                url = upgrade_https(candidate, safe_only=True)
             else:
                 continue
             if url and url not in images:
@@ -190,8 +198,8 @@ def _extract_atlas_images(photo: dict[str, Any]) -> list[str]:
         if isinstance(items, list):
             for entry in items:
                 raw_url = entry.get("url") if isinstance(entry, dict) else entry
-                upgraded = _upgrade_https(raw_url)
-                if upgraded and upgraded.startswith(("http://", "https://")) and upgraded not in images:
+                upgraded = upgrade_https(raw_url, safe_only=True)
+                if upgraded and upgraded not in images:
                     images.append(upgraded)
     return images
 

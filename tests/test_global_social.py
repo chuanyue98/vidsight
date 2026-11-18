@@ -1215,7 +1215,7 @@ def test_review_fixes_cookie_strip_mixed_gist_threads_shell_and_nested_caption(m
     </div>
     """
     monkeypatch.setattr(github_ext, "_fetch_text_safe", lambda u, **kw: (mixed_gist_html, u))
-    g_item = github_ext.extract("https://gist.github.com/mixed123")
+    g_item = github_ext.extract("https://gist.github.com/octo/mixed123")
     assert {"type": "heading", "level": 3, "text": "README.md"} in g_item.blocks
     assert {"type": "heading", "level": 3, "text": "script.py"} in g_item.blocks
 
@@ -1247,5 +1247,97 @@ def test_review_fixes_cookie_strip_mixed_gist_threads_shell_and_nested_caption(m
     assert "First line" in extracted_cap
     assert "Trailing caption" in extracted_cap
     assert "nested reply" not in extracted_cap
+
+
+def test_global_social_security_and_empty_ocr_regressions(monkeypatch):
+    # 1. Reddit link post with preview.images stays article & keeps external_url
+    link_payload = [
+        {
+            "data": {
+                "children": [
+                    {
+                        "data": {
+                            "id": "link1",
+                            "title": "Interesting Article",
+                            "subreddit_name_prefixed": "r/tech",
+                            "author": "alice",
+                            "score": 10,
+                            "is_self": False,
+                            "post_hint": "link",
+                            "url_overridden_by_dest": "https://example.com/article",
+                            "preview": {"images": [{"source": {"url": "https://external-preview.redd.it/thumb.jpg"}}]},
+                            "selftext": "",
+                        }
+                    }
+                ]
+            }
+        },
+        {"data": {"children": []}},
+    ]
+    monkeypatch.setattr(reddit, "_fetch_text_safe", lambda url, headers=None, **kw: (json.dumps(link_payload), url))
+    link_item = reddit.extract("https://www.reddit.com/r/tech/comments/link1/interesting_article/")
+    assert link_item.info.content_type == "post"
+    assert link_item.info.metadata["external_url"] == "https://example.com/article"
+
+    # 2. Image-only direct i.redd.it and Fediverse posts fall back to title when OCR is empty
+    monkeypatch.setattr(reddit, "_maybe_ocr", lambda imgs, **kw: "")
+    direct_img_item = reddit.extract("https://i.redd.it/samplepic.jpg")
+    assert direct_img_item.transcript is not None
+    assert direct_img_item.transcript[0].text == "Reddit Image samplepic.jpg"
+
+    monkeypatch.setattr(fediverse, "_maybe_ocr", lambda imgs, **kw: "")
+    monkeypatch.setattr(
+        fediverse,
+        "_fetch_json",
+        lambda u: (
+            {}
+            if "/context" in u
+            else {
+                "id": "m1",
+                "url": "http://127.0.0.1/admin",
+                "content": "",
+                "account": {"acct": "bob", "display_name": "Bob"},
+                "media_attachments": [{"type": "image", "url": "https://files.mastodon.social/1.png"}],
+            }
+        ),
+    )
+    masto_item = fediverse.extract("https://mastodon.social/@bob/12345")
+    assert masto_item.source_url == "https://mastodon.social/@bob/12345"
+    assert masto_item.transcript is not None
+    assert masto_item.transcript[0].text == masto_item.info.title
+
+    # Threads uses usable_og_title instead of login shell title
+    monkeypatch.setattr(
+        fediverse,
+        "_fetch_text_safe",
+        lambda u, **kw: (
+            '<meta property="og:title" content="Threads • Log in">'
+            '<meta property="og:image" content="https://scontent.cdninstagram.com/pic.jpg">',
+            u,
+        ),
+    )
+    th_item = fediverse.extract("https://www.threads.net/@carol/post/TH123")
+    assert "Log in" not in th_item.info.title
+    assert th_item.transcript is not None and th_item.transcript[0].text == th_item.info.title
+
+    # 3. GitHub rejects 1-segment user profile gist URLs and strips unsafe image/avatar URLs
+    assert not github_ext.match("https://gist.github.com/octocat")
+    md_item = github_ext._build_item(
+        title="SSRF Repo",
+        content_type="article",
+        external_id="o/r",
+        source_url="https://github.com/o/r",
+        owner_pic="http://127.0.0.1/avatar.png",
+        blocks=[
+            {"type": "image", "src": "http://127.0.0.1/secret.png"},
+            {"type": "image", "src": "https://raw.githubusercontent.com/o/r/main/ok.png"},
+            {"type": "text", "text": "body text"},
+        ],
+    )
+    assert md_item.info.owner_pic is None
+    assert md_item.images == ["https://raw.githubusercontent.com/o/r/main/ok.png"]
+    assert [b for b in md_item.blocks if b.get("type") == "image"] == [
+        {"type": "image", "src": "https://raw.githubusercontent.com/o/r/main/ok.png"}
+    ]
 
 

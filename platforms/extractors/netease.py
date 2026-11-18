@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -11,7 +12,9 @@ from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
 from core.net import SafeRedirectHandler, check_url_safety, safe_urlopen, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from ..media_helpers import upgrade_https
+from ..media_helpers import fetch_json_api, upgrade_https
+
+_ORIG_FETCH_TEXT = fetch_text
 
 API_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -120,7 +123,9 @@ def _extract_program(program_id: str) -> ContentItem:
     duration = int(duration_ms) // 1000 if duration_ms and duration_ms > 0 else None
 
     main_track_id_raw = program.get("mainTrackId") or main_song.get("id")
-    main_track_id = str(main_track_id_raw) if main_track_id_raw else ""
+    main_track_id = str(main_track_id_raw).strip() if main_track_id_raw is not None else ""
+    if not main_track_id.isdigit():
+        main_track_id = ""
 
     lines: list[SubtitleLine] | None = None
     audio_url: str | None = None
@@ -202,24 +207,43 @@ def follow_redirect(url: str) -> str:
         with safe_urlopen(request, timeout=15) as resp:
             final = resp.geturl()
             check_url_safety(final)
-            if not url_has_domain(final, "music.163.com", "163cn.tv"):
+            if not url_has_domain(final, "music.163.com"):
                 raise VideoSummaryError("网易云短链跳转目标不是有效的网易云音乐地址。")
             return final
     except VideoSummaryError:
         raise
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"网易云短链解析失败: {exc.reason}") from exc
+    except (TimeoutError, http.client.HTTPException, OSError) as exc:
+        raise VideoSummaryError(f"网易云短链解析失败: {exc}") from exc
+
+
+def _fetch_netease_json(url: str, invalid_msg: str) -> dict:
+    if fetch_text is not _ORIG_FETCH_TEXT:
+        raw = fetch_text(url, headers=API_HEADERS)
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise VideoSummaryError(invalid_msg) from exc
+    else:
+        try:
+            payload = fetch_json_api(url, headers=API_HEADERS, timeout=15)
+        except VideoSummaryError as exc:
+            if "有效 JSON" in str(exc):
+                raise VideoSummaryError(invalid_msg) from exc
+            raise
+    if not isinstance(payload, dict):
+        raise VideoSummaryError(invalid_msg)
+    return payload
 
 
 def fetch_song_detail(song_id: str) -> dict:
-    raw = fetch_text(
+    if not str(song_id).isdigit():
+        raise VideoSummaryError("无效的网易云歌曲 ID。")
+    payload = _fetch_netease_json(
         f"https://music.163.com/api/song/detail?ids=%5B{song_id}%5D",
-        headers=API_HEADERS,
+        "网易云歌曲详情接口返回的不是有效 JSON。",
     )
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise VideoSummaryError("网易云歌曲详情接口返回的不是有效 JSON。") from exc
     songs = payload.get("songs") or []
     if not songs:
         raise VideoSummaryError("未找到该网易云歌曲（可能已下架或需要登录）。")
@@ -227,14 +251,12 @@ def fetch_song_detail(song_id: str) -> dict:
 
 
 def fetch_program_detail(program_id: str) -> dict:
-    raw = fetch_text(
+    if not str(program_id).isdigit():
+        raise VideoSummaryError("无效的网易云播客节目 ID。")
+    payload = _fetch_netease_json(
         f"https://music.163.com/api/dj/program/detail?id={program_id}",
-        headers=API_HEADERS,
+        "网易云播客节目接口返回的不是有效 JSON。",
     )
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise VideoSummaryError("网易云播客节目接口返回的不是有效 JSON。") from exc
     program = payload.get("program")
     if not isinstance(program, dict) or not program:
         raise VideoSummaryError("未找到该网易云播客节目（可能已下架或需要登录）。")
@@ -242,15 +264,14 @@ def fetch_program_detail(program_id: str) -> dict:
 
 
 def fetch_player_audio_url(track_id: str) -> str | None:
-    if not track_id:
+    if not track_id or not str(track_id).isdigit():
         return None
     try:
-        raw = fetch_text(
+        payload = _fetch_netease_json(
             f"https://music.163.com/api/song/enhance/player/url?ids=%5B{track_id}%5D&br=320000",
-            headers=API_HEADERS,
+            "网易云音频接口返回的不是有效 JSON。",
         )
-        payload = json.loads(raw)
-    except (VideoSummaryError, json.JSONDecodeError):
+    except VideoSummaryError:
         return None
     items = payload.get("data") or []
     if not isinstance(items, list) or not items or not isinstance(items[0], dict):
@@ -270,14 +291,12 @@ def _try_fetch_lyric_lines(song_id: str) -> tuple[list[SubtitleLine] | None, Vid
 
 
 def fetch_lyric_lines(song_id: str) -> list[SubtitleLine]:
-    raw = fetch_text(
+    if not str(song_id).isdigit():
+        raise VideoSummaryError("无效的网易云歌曲 ID。")
+    payload = _fetch_netease_json(
         f"https://music.163.com/api/song/lyric?id={song_id}&lv=1&kv=1&tv=-1",
-        headers=API_HEADERS,
+        "网易云歌词接口返回的不是有效 JSON。",
     )
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise VideoSummaryError("网易云歌词接口返回的不是有效 JSON。") from exc
 
     lrc = (payload.get("lrc") or {}).get("lyric") or ""
     lines = parse_lrc(lrc)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import gzip
+import http.client
 import http.cookiejar
 import json
 import re
@@ -9,7 +9,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
@@ -18,6 +17,7 @@ from core.net import (
     SafeRedirectHandler,
     check_url_safety,
     decode_text_bytes,
+    decompress_bytes,
     read_limited_response_bytes,
     url_has_domain,
 )
@@ -25,12 +25,11 @@ from core.net import (
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
 from ..htmlblocks import (
-    blocks_to_sections,
     blocks_to_text,
     html_to_blocks,
     images_from_blocks,
 )
-from ..media_helpers import maybe_ocr_images, upgrade_https
+from ..media_helpers import blocks_to_full_sections, maybe_ocr_images, upgrade_https
 from . import extract_script_json
 
 MAX_PIN_OCR_IMAGES = 10
@@ -71,9 +70,10 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
             raise
         state = {}
     entities = state.get("entities") or {}
+    pins = entities.get("pins") if isinstance(entities.get("pins"), dict) else {}
 
     if pin_id:
-        if entities.get("pins"):
+        if pin_id in pins:
             return extract_pin(state, final_url)
         return _extract_pin_via_api(pin_id, final_url, raw_cookies=raw_cookies)
 
@@ -243,8 +243,9 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     if "d_c0" not in cookie_dict:
         try:
             udid_req = urllib.request.Request("https://www.zhihu.com/udid", headers=headers, method="POST")
-            opener.open(udid_req, timeout=10)
-        except urllib.error.URLError:
+            with opener.open(udid_req, timeout=10):
+                pass
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError):
             pass
         for cookie in cj:
             if cookie.name == "d_c0" and cookie.value:
@@ -264,11 +265,15 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
             data = decode_response_body(raw_bytes, response.headers.get("Content-Encoding"))
             return decode_text_bytes(data, response.headers.get_content_charset()), final_url
     except urllib.error.HTTPError as exc:
-        body_bytes = read_limited_response_bytes(exc, url, max_bytes=MAX_TEXT_FETCH_BYTES)
+        body_bytes = (
+            read_limited_response_bytes(exc, url, max_bytes=MAX_TEXT_FETCH_BYTES)
+            if getattr(exc, "fp", None) is not None
+            else b""
+        )
         encoding = exc.headers.get("Content-Encoding") if exc.headers else None
         try:
             body_bytes = decode_response_body(body_bytes, encoding)
-        except (zlib.error, OSError):
+        except (VideoSummaryError, OSError):
             pass
         charset = exc.headers.get_content_charset() if exc.headers else None
         body = decode_text_bytes(body_bytes, charset)
@@ -286,15 +291,7 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
 def decode_response_body(data: bytes, encoding: str | None) -> bytes:
     if not encoding:
         return data
-    encoding = encoding.lower()
-    if encoding == "gzip":
-        return gzip.decompress(data)
-    if encoding == "deflate":
-        try:
-            return zlib.decompress(data)
-        except zlib.error:
-            return zlib.decompress(data, -zlib.MAX_WBITS)
-    return data
+    return decompress_bytes(data, encoding, max_bytes=MAX_TEXT_FETCH_BYTES)
 
 
 def extract_initial_state(page_html: str) -> dict:
@@ -329,7 +326,7 @@ def extract_answer(state: dict, url: str) -> ContentItem:
     content_html = answer.get("content") or ""
     blocks = html_to_blocks(content_html)
     content_text = blocks_to_text(blocks)
-    sections = blocks_to_sections(blocks)
+    sections = blocks_to_full_sections(blocks)
     images = images_from_blocks(blocks)
 
     author = author_data.get("name")
@@ -377,7 +374,7 @@ def extract_article(state: dict, url: str) -> ContentItem:
     content_html = article.get("content") or ""
     blocks = html_to_blocks(content_html)
     content_text = blocks_to_text(blocks)
-    sections = blocks_to_sections(blocks)
+    sections = blocks_to_full_sections(blocks)
     images = images_from_blocks(blocks)
 
     author = author_data.get("name")
@@ -424,8 +421,9 @@ def _pin_content_to_blocks(pin: dict[str, Any]) -> tuple[list[dict[str, Any]], l
                 if isinstance(html_text, str) and html_text.strip():
                     blocks.extend(html_to_blocks(html_text))
             elif item_type == "image":
-                src = _upgrade_https(
-                    entry.get("originalUrl") or entry.get("original_url") or entry.get("url")
+                src = upgrade_https(
+                    entry.get("originalUrl") or entry.get("original_url") or entry.get("url"),
+                    safe_only=True,
                 )
                 if src:
                     blocks.append({"type": "image", "src": src})
@@ -489,7 +487,7 @@ def _build_pin_item(pin: dict[str, Any], pin_id: str, url: str) -> ContentItem:
     title = raw_title or (content_text[:60].strip() if content_text else "") or (
         f"{author} 的知乎想法" if author else "知乎想法"
     )
-    sections = blocks_to_sections(blocks)
+    sections = blocks_to_full_sections(blocks)
     pic = images[0] if images else owner_pic
 
     info = ContentInfo(

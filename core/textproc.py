@@ -204,6 +204,11 @@ def normalize_url(url: str) -> str:
     """Accept URLs copied from shells where query characters were escaped,
     or raw share text containing a URL."""
     url = url.strip()
+    lower = url.lower()
+    if lower.startswith(("feed:https://", "feed:http://")):
+        url = url[5:]
+    elif lower.startswith("feed://"):
+        url = "https://" + url[7:]
 
     # 尝试从复杂的分享文本中提取真正的 URL (以 http 开头，直到空格或中文结束)
     match = _EXTRACT_URL_RE.search(url)

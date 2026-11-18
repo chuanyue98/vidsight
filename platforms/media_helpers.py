@@ -9,9 +9,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +21,10 @@ from core.net import (
     USER_AGENT,
     check_url_safety,
     decode_text_bytes,
+    decompress_bytes,
     download_images_concurrent,
     read_limited_response_bytes,
     safe_urlopen,
-    sanitize_image_suffix,
-    stream_download,
 )
 from core.ocr import ocr_images
 
@@ -216,47 +213,6 @@ def detect_html_charset(data: bytes, headers_or_charset: Any = None) -> str:
 
 
 _detect_html_charset = detect_html_charset
-
-
-def _decompress_bounded(data: bytes, wbits: int, max_bytes: int, url: str) -> bytes:
-    decompressor = zlib.decompressobj(wbits)
-    head = decompressor.decompress(data, max_bytes + 1)
-    remaining = max(0, max_bytes + 1 - len(head))
-    tail = decompressor.flush(remaining) if remaining else b""
-    out = head + tail
-    if len(out) > max_bytes or decompressor.unconsumed_tail:
-        raise VideoSummaryError(f"响应内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}")
-    return out
-
-
-def decompress_bytes(
-    data: bytes,
-    content_encoding: str | None,
-    *,
-    url: str = "",
-    max_bytes: int = MAX_TEXT_FETCH_BYTES,
-) -> bytes:
-    encoding = (content_encoding or "").lower().strip()
-    if encoding == "gzip":
-        try:
-            return _decompress_bounded(data, 16 + zlib.MAX_WBITS, max_bytes, url)
-        except zlib.error as exc:
-            raise VideoSummaryError(f"响应解压失败: {url}") from exc
-    if encoding == "deflate":
-        try:
-            return _decompress_bounded(data, zlib.MAX_WBITS, max_bytes, url)
-        except zlib.error:
-            try:
-                return _decompress_bounded(data, -zlib.MAX_WBITS, max_bytes, url)
-            except zlib.error as exc:
-                raise VideoSummaryError(f"响应解压失败: {url}") from exc
-    # Also sniff gzip magic bytes in case a mock or server omitted Content-Encoding
-    if encoding == "" and data[:2] == b"\x1f\x8b":
-        try:
-            return _decompress_bounded(data, 16 + zlib.MAX_WBITS, max_bytes, url)
-        except zlib.error:
-            pass
-    return data
 
 
 def _maybe_decompress(data: bytes, headers: Any, url: str, max_bytes: int) -> bytes:
@@ -676,34 +632,6 @@ def blocks_to_full_sections(blocks: list[dict[str, Any]]) -> list[dict[str, str]
     return sections
 
 
-def _download_images_with_headers(
-    urls: list[str],
-    work_dir: Path,
-    *,
-    headers: dict[str, str],
-    max_workers: int = 4,
-) -> list[Path]:
-    work_dir.mkdir(parents=True, exist_ok=True)
-    dest_map: dict[int, Path] = {}
-
-    def _task(idx: int, img_url: str) -> tuple[int, Path | None]:
-        suffix = sanitize_image_suffix(img_url)
-        dest = work_dir / f"image_{idx:03d}_{hash(img_url) & 0xFFFFFFFF}{suffix}"
-        try:
-            stream_download(img_url, dest, headers=headers, timeout=30)
-            return idx, dest
-        except Exception:
-            return idx, None
-
-    with ThreadPoolExecutor(max_workers=min(max_workers, len(urls))) as pool:
-        futures = [pool.submit(_task, i, u) for i, u in enumerate(urls)]
-        for fut in as_completed(futures):
-            idx, path = fut.result()
-            if path is not None:
-                dest_map[idx] = path
-    return [dest_map[i] for i in sorted(dest_map.keys())]
-
-
 def maybe_ocr_images(
     images: list[str],
     *,
@@ -736,10 +664,13 @@ def maybe_ocr_images(
         with tempfile.TemporaryDirectory(prefix="vidsight-ocr-") as temp_dir:
             target_dir = Path(temp_dir)
             if headers:
-                merged_headers = dict(headers)
-                if referer and "Referer" not in merged_headers and "referer" not in merged_headers:
-                    merged_headers["Referer"] = referer
-                paths = _download_images_with_headers(safe_urls, target_dir, headers=merged_headers)
+                paths = download_images_concurrent(
+                    safe_urls,
+                    target_dir,
+                    referer=referer,
+                    headers=headers,
+                    raise_on_error=False,
+                )
             else:
                 paths = download_images_concurrent(
                     safe_urls, target_dir, referer=referer, raise_on_error=False

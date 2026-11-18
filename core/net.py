@@ -15,6 +15,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -277,6 +278,55 @@ def sanitize_image_suffix(url: str) -> str:
     return suffix if suffix in _ALLOWED_IMAGE_SUFFIXES else ".jpg"
 
 
+def _decompress_bounded(data: bytes, wbits: int, max_bytes: int, url: str) -> bytes:
+    decompressor = zlib.decompressobj(wbits)
+    head = decompressor.decompress(data, max_bytes + 1)
+    remaining = max(0, max_bytes + 1 - len(head))
+    tail = decompressor.flush(remaining) if remaining else b""
+    out = head + tail
+    if len(out) > max_bytes or decompressor.unconsumed_tail:
+        raise VideoSummaryError(f"响应内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}")
+    return out
+
+
+def decompress_bytes(
+    data: bytes,
+    content_encoding: str | None,
+    *,
+    url: str = "",
+    max_bytes: int = MAX_TEXT_FETCH_BYTES,
+) -> bytes:
+    """Safely decompress gzip/x-gzip/deflate response bodies within *max_bytes*."""
+    encoding = (content_encoding or "").lower().strip() if isinstance(content_encoding, str) else ""
+    if encoding in ("gzip", "x-gzip"):
+        try:
+            return _decompress_bounded(data, 16 + zlib.MAX_WBITS, max_bytes, url)
+        except zlib.error as exc:
+            raise VideoSummaryError(f"响应解压失败: {url}") from exc
+    if encoding == "deflate":
+        try:
+            return _decompress_bounded(data, zlib.MAX_WBITS, max_bytes, url)
+        except zlib.error:
+            try:
+                return _decompress_bounded(data, -zlib.MAX_WBITS, max_bytes, url)
+            except zlib.error as exc:
+                raise VideoSummaryError(f"响应解压失败: {url}") from exc
+    if encoding == "" and data[:2] == b"\x1f\x8b":
+        try:
+            return _decompress_bounded(data, 16 + zlib.MAX_WBITS, max_bytes, url)
+        except zlib.error:
+            pass
+    return data
+
+
+def _extract_response_final_url(response: Any, fallback_url: str) -> str:
+    geturl = getattr(response, "geturl", None)
+    raw_final = geturl() if callable(geturl) else fallback_url
+    final_url = raw_final if isinstance(raw_final, str) and raw_final else fallback_url
+    check_url_safety(final_url)
+    return final_url
+
+
 def fetch_text(
     url: str,
     referer: str | None = None,
@@ -296,15 +346,24 @@ def fetch_text(
 
     request = urllib.request.Request(url, headers=all_headers)
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            data = read_limited_response_bytes(response, url, max_bytes=max_bytes)
-            charset = response.headers.get_content_charset() or "utf-8"
+        with safe_urlopen(request, timeout=20) as response:
+            final_url = _extract_response_final_url(response, url)
+            data = read_limited_response_bytes(response, final_url, max_bytes=max_bytes)
+            resp_headers = getattr(response, "headers", None)
+            get_hdr = getattr(resp_headers, "get", None)
+            raw_enc = (get_hdr("Content-Encoding") or get_hdr("content-encoding")) if callable(get_hdr) else None
+            data = decompress_bytes(data, raw_enc if isinstance(raw_enc, str) else None, url=final_url, max_bytes=max_bytes)
+            get_cs = getattr(resp_headers, "get_content_charset", None)
+            cs = get_cs() if callable(get_cs) else None
+            charset = cs if isinstance(cs, str) and cs else "utf-8"
             return decode_text_bytes(data, charset)
+    except VideoSummaryError:
+        raise
     except urllib.error.HTTPError as exc:
         raise VideoSummaryError(f"请求失败: HTTP {exc.code} {url}") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"请求失败: {exc.reason} {url}") from exc
-    except (TimeoutError, http.client.HTTPException) as exc:
+    except (TimeoutError, http.client.HTTPException, OSError) as exc:
         raise VideoSummaryError(f"请求失败: {exc} {url}") from exc
 
 
@@ -672,7 +731,8 @@ def stream_download(
     req = urllib.request.Request(url, headers=all_headers)
     partial: Path | None = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with safe_urlopen(req, timeout=timeout) as response:
+            final_url = _extract_response_final_url(response, url)
             with tempfile.NamedTemporaryFile(
                 dir=dest.parent, prefix=f".{dest.name}.", suffix=".part", delete=False
             ) as handle:
@@ -682,11 +742,13 @@ def stream_download(
                     total += len(chunk)
                     if total > max_bytes:
                         raise VideoSummaryError(
-                            f"下载内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}"
+                            f"下载内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {final_url}"
                         )
                     handle.write(chunk)
             partial.replace(dest)
-    except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+    except VideoSummaryError:
+        raise
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
         raise VideoSummaryError(f"下载失败: {exc}") from exc
     finally:
         if partial is not None:
@@ -708,6 +770,7 @@ def download_images_concurrent(
     work_dir: Path,
     max_workers: int = 4,
     referer: str | None = None,
+    headers: dict[str, str] | None = None,
     raise_on_error: bool = False,
 ) -> list[Path]:
     """Download multiple images concurrently into work_dir, preserving URL order."""
@@ -715,7 +778,11 @@ def download_images_concurrent(
     if not urls:
         return []
 
-    headers = {"Referer": referer} if referer else None
+    req_headers: dict[str, str] | None = None
+    if headers or referer:
+        req_headers = dict(headers or {})
+        if referer and "Referer" not in req_headers and "referer" not in req_headers:
+            req_headers["Referer"] = referer
     dest_map: dict[int, Path] = {}
 
     def _task(idx: int, img_url: str) -> tuple[int, Path | None]:
@@ -723,7 +790,7 @@ def download_images_concurrent(
         filename = f"image_{idx:03d}_{hash(img_url) & 0xFFFFFFFF}{suffix}"
         dest = work_dir / filename
         try:
-            stream_download(img_url, dest, headers=headers, timeout=30)
+            stream_download(img_url, dest, headers=req_headers, timeout=30)
             return idx, dest
         except Exception:
             if raise_on_error:

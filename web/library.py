@@ -550,6 +550,7 @@ _PLATFORM_LABELS = {
     "imgur": "Imgur",
     "lofter": "LOFTER",
     "deviantart": "DeviantArt",
+    "gallery": "图集",
     "rss": "RSS",
     "webpage": "网页",
     "local": "本地",
@@ -926,7 +927,7 @@ def _source_filter(alias: str, source: str) -> tuple[str, list[Any]]:
         params: list[Any] = [source_lower]
         for domain in domains:
             escaped = _escape_like(domain)
-            if source_lower == "twitter":
+            if source_lower in ("twitter", "telegram"):
                 domain_clauses.append(
                     f"{alias}.source_url LIKE ? ESCAPE '\\'"
                     f" OR {alias}.source_url LIKE ? ESCAPE '\\'"

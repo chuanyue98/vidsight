@@ -509,3 +509,46 @@ def test_download_video_and_audio_adds_progress_flags(tmp_path):
     # Options must stay before the "--" that precedes the trailing URL.
     assert command[-2:] == ["--", "https://example.com/v"]
     assert command.index("--newline") < command.index("--")
+
+
+def test_stream_download_blocks_ssrf_redirect(monkeypatch, tmp_path):
+    import urllib.request
+
+    from core import VideoSummaryError
+    from core.net import stream_download
+
+    class _BadRedirectResp:
+        headers = {}
+
+        def geturl(self):
+            return "http://127.0.0.1/secret.jpg"
+
+        def read(self, n=-1):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=30: _BadRedirectResp())
+    with pytest.raises(VideoSummaryError, match="禁止访问"):
+        stream_download("https://cdn.example.com/img.jpg", tmp_path / "out.jpg")
+
+
+def test_decompress_bytes_x_gzip_bomb_and_feed_normalize():
+    import gzip
+
+    from core import VideoSummaryError
+    from core.net import decompress_bytes
+    from core.textproc import normalize_url
+
+    payload = gzip.compress(b"hello world")
+    assert decompress_bytes(payload, "x-gzip", max_bytes=1024) == b"hello world"
+    bomb = gzip.compress(b"x" * 2048)
+    with pytest.raises(VideoSummaryError, match="大小限制"):
+        decompress_bytes(bomb, "x-gzip", max_bytes=1024)
+
+    assert normalize_url("feed:https://example.com/feed.xml") == "https://example.com/feed.xml"
+    assert normalize_url("feed://example.com/feed.xml") == "https://example.com/feed.xml"

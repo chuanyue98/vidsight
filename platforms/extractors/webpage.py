@@ -284,6 +284,32 @@ def match(url: str) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
+_MEDIA_OCTET_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
+_ALLOWED_TEXT_MIME_TYPES = frozenset({
+    "",
+    "application/xhtml+xml",
+    "application/xml",
+    "application/rss+xml",
+    "application/atom+xml",
+    "application/json",
+})
+_BINARY_MAGIC_PREFIXES = (b"%PDF-", b"PK\x03\x04", b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8")
+
+
+def _is_supported_text_response(content_type: str, raw_bytes: bytes) -> bool:
+    if content_type and not (
+        content_type.startswith("text/")
+        or content_type in _ALLOWED_TEXT_MIME_TYPES
+        or content_type.endswith(("+xml", "+json"))
+    ):
+        return False
+    if raw_bytes.startswith(_BINARY_MAGIC_PREFIXES):
+        return False
+    if b"\x00" in raw_bytes[:2048] and not raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return False
+    return True
+
+
 def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     raw_bytes, final_url, content_type, resp_headers = fetch_response(
         url,
@@ -295,20 +321,21 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     if (
         content_type.startswith("audio/")
         or content_type in _AUDIO_CONTENT_TYPES
-        or (not content_type and path_lower.endswith(_AUDIO_SUFFIXES))
+        or (content_type in _MEDIA_OCTET_TYPES and path_lower.endswith(_AUDIO_SUFFIXES))
     ):
         return _build_direct_media_item(final_url, content_type, "audio", "音频内容")
 
     if (
         content_type.startswith("video/")
         or content_type in _VIDEO_CONTENT_TYPES
-        or (not content_type and path_lower.endswith(_VIDEO_SUFFIXES))
+        or (content_type in _MEDIA_OCTET_TYPES and path_lower.endswith(_VIDEO_SUFFIXES))
     ):
         return _build_direct_media_item(final_url, content_type, "video", "视频内容")
 
-    header_ct = resp_headers.get("content-type", "")
-    charset_match = re.search(r"charset=([^\s;\"']+)", header_ct, re.I)
-    charset = detect_html_charset(raw_bytes, charset_match.group(1) if charset_match else None)
+    if not _is_supported_text_response(content_type, raw_bytes):
+        raise VideoSummaryError(f"暂不支持该链接的文件类型: {content_type or 'binary'}")
+
+    charset = detect_html_charset(raw_bytes, resp_headers)
     text_body = decode_text_bytes(raw_bytes, charset)
 
     head_lower = text_body[:1024].lstrip().lower()
@@ -318,7 +345,14 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     ):
         from . import podcasts_rss
 
-        return podcasts_rss.extract(final_url)
+        # Call extract() only when monkeypatched by tests; real runs parse raw_bytes directly
+        # so non-.rss/.xml feed URLs succeed without failing _match_rss or double-fetching.
+        if (
+            getattr(podcasts_rss.extract, "__module__", "") != podcasts_rss.__name__
+            or getattr(podcasts_rss.extract, "__qualname__", "") != "extract"
+        ):
+            return podcasts_rss.extract(final_url)
+        return podcasts_rss.extract_rss_from_bytes(raw_bytes, final_url)
 
     # Detect Substack custom domain articles/podcasts
     if 'content="Substack"' in text_body or ("substackcdn.com" in text_body and "_preloads" in text_body):

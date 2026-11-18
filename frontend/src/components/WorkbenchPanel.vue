@@ -216,6 +216,11 @@ const audioSrc = computed(() => {
   return "";
 });
 
+const safeDirectVideoSrc = computed(() => {
+  const media = video.value?.media_url || "";
+  return isSafeMediaUrl(media) ? media : "";
+});
+
 const playerKind = computed(() => {
   if (!video.value) return "iframe";
   if (docMode.value) return "none";
@@ -225,7 +230,7 @@ const playerKind = computed(() => {
     return "external-video";
   }
   if (archiveVideoPath.value) return "archive-video";
-  if (video.value.platform === "xiaohongshu") return video.value.media_url ? "xhs-video" : "xhs-blocked";
+  if (video.value.platform === "xiaohongshu") return isSafeMediaUrl(video.value.media_url) ? "xhs-video" : "xhs-blocked";
   if (video.value.platform === "douyin") {
     // 抖音禁止第三方网页直链播放：优先走同源流代理（无需开归档/重解析），
     // 代理失败或缺 external_id 时回退到提示开启本地归档。
@@ -790,7 +795,7 @@ defineExpose({
               id="local-video"
               ref="localVideoRef"
               controls
-              :src="playerKind === 'archive-video' ? archiveVideoPath : playerKind === 'douyin-proxy' ? douyinProxySrc : video.media_url"
+              :src="playerKind === 'archive-video' ? archiveVideoPath : playerKind === 'douyin-proxy' ? douyinProxySrc : safeDirectVideoSrc"
               style="width:100%; height:100%; border-radius:8px; background:#000;"
               @timeupdate="onLocalVideoTimeUpdate"
               @error="onLocalVideoError"

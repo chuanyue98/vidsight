@@ -930,3 +930,84 @@ class TestAnalysisDeduplication:
         assert any(e.get("reused") is True for e in events)
         assert events[-1]["done"] is True
         assert events[-1]["payload"]["video"]["id"] == fake_record["id"]
+
+    async def test_analyze_url_forwards_media_url_to_archive_task(self, service, deps, config):
+        config.allow_archive = True
+        audio_item = ContentItem(
+            platform="bilibili",
+            info=ContentInfo(
+                title="B站音频直链",
+                content_type="audio",
+                external_id="au12345",
+            ),
+            source_url="https://www.bilibili.com/audio/au12345",
+            media_url="https://cdn.example.com/audio/au12345.m4a",
+            transcript=[SubtitleLine(start=0, end=0, text="歌词正文")],
+            transcript_source="lyric",
+            requires_asr=False,
+        )
+        deps.resolve_content.return_value = audio_item
+        deps.summarize_with_llm.return_value = {"summary": "ok"}
+        background = MagicMock()
+
+        with patch.object(AnalyzeRequest, "effective_api_key", return_value="key"):
+            events = [e async for e in service.analyze_url(config, background)]
+
+        assert events[-1]["done"] is True
+        assert background.add_task.call_count == 1
+        assert background.add_task.call_args.kwargs["media_url"] == "https://cdn.example.com/audio/au12345.m4a"
+
+    async def test_audio_remote_asr_uses_download_audio_and_cached_audio(self, service, deps, config, tmp_path):
+        audio_item = ContentItem(
+            platform="rss",
+            info=ContentInfo(title="Podcast Ep", content_type="audio", external_id="ep1"),
+            source_url="https://example.com/ep1",
+            media_url="https://cdn.example.com/ep1.mp3",
+            requires_asr=True,
+        )
+        entry_id = "rss_ep1"
+        service.archive_dir = tmp_path
+        entry_dir = tmp_path / entry_id
+        entry_dir.mkdir(parents=True, exist_ok=True)
+        cached_audio = entry_dir / "audio.mp3"
+        cached_audio.write_bytes(b"ID3test")
+
+        # force_asr=True should reuse cached audio.mp3 cleanly without invoking video downloader
+        config.force_asr = True
+        config.allow_archive = False
+        expected_lines = [SubtitleLine(text="reused audio", start=0, end=100)]
+        with (
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+            patch("web.analysis.download_video_and_audio") as mock_dl_both,
+            patch("web.analysis.download_audio") as mock_dl_audio,
+            patch("web.analysis.transcribe_local_file", return_value=expected_lines) as mock_transcribe,
+        ):
+            lines, dl_path = await service._transcribe_remote_content(audio_item, entry_id, config)
+
+        assert lines == expected_lines
+        assert dl_path is None
+        mock_dl_both.assert_not_called()
+        mock_dl_audio.assert_not_called()
+        mock_transcribe.assert_called_once()
+        assert mock_transcribe.call_args[0][0] == cached_audio
+
+        # Without cached audio, should invoke download_audio instead of download_video_and_audio
+        cached_audio.unlink()
+        config.force_asr = False
+        config.allow_archive = True
+        dl_audio_file = tmp_path / "dl.mp3"
+        dl_audio_file.write_bytes(b"ID3test")
+        with (
+            patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
+            patch("web.analysis.download_video_and_audio") as mock_dl_both,
+            patch("web.analysis.download_audio", return_value=dl_audio_file) as mock_dl_audio,
+            patch("web.analysis.transcribe_local_file", return_value=expected_lines),
+            patch("web.analysis.transcribe_audio", return_value=expected_lines),
+            patch("web.analysis.tempfile.mkdtemp", return_value=str(tmp_path / "asr")),
+        ):
+            (tmp_path / "asr").mkdir(exist_ok=True)
+            lines2, _ = await service._transcribe_remote_content(audio_item, entry_id, config)
+
+        assert lines2 == expected_lines
+        mock_dl_both.assert_not_called()
+        mock_dl_audio.assert_called_once()

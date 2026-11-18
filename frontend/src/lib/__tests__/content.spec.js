@@ -273,9 +273,12 @@ describe("isCollectionUrl", () => {
     expect(isCollectionUrl("https://podcasts.apple.com/us/podcast/show/id123456?i=10001")).toBe(false);
     expect(isCollectionUrl("https://example.com/feed.xml")).toBe(true);
     expect(isCollectionUrl("https://example.com/sitemap.xml")).toBe(false);
+    expect(isCollectionUrl("https://github.com/org/repo/blob/main/pom.xml")).toBe(false);
+    expect(isCollectionUrl("https://example.com/atom")).toBe(false);
     expect(isCollectionUrl("feed:https://example.com/custom")).toBe(true);
     expect(isCollectionUrl("https://example.com/blog/rss")).toBe(true);
     expect(isCollectionUrl("https://example.com/blog/post-1")).toBe(false);
+    expect(platformLabel({ platform: "gallery" })).toBe("图集");
   });
 
   it("rejects single-video and other URLs", () => {

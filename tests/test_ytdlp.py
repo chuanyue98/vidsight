@@ -359,3 +359,20 @@ def test_extract_subtitle_redirect_ssrf_is_skipped(monkeypatch):
     item = ytdlp.extract("https://www.youtube.com/watch?v=sub_ssrf")
     assert item.requires_asr is True
     assert item.transcript is None
+
+
+def test_ytdlp_bandcamp_album_audio_and_safe_derived_urls(monkeypatch):
+    metadata = {
+        "id": "album1",
+        "title": "Ambient Album",
+        "extractor": "Bandcamp:album",
+        "extractor_key": "BandcampAlbum",
+        "webpage_url": "https://artist.bandcamp.com/album/ambient",
+        "thumbnail": "http://127.0.0.1/cover.jpg",
+        "embed_url": "javascript:alert(1)",
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+    item = ytdlp.extract("https://artist.bandcamp.com/album/ambient")
+    assert item.info.content_type == "audio"
+    assert item.info.pic is None
+    assert item.info.embed_url == "https://artist.bandcamp.com/album/ambient"

@@ -10,7 +10,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from core import VideoSummaryError, clean_text
-from core.net import url_has_domain
+from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import html_to_blocks as rich_html_to_blocks
@@ -183,10 +183,13 @@ def _extract_wikipedia(url: str) -> ContentItem:
 
     blocks: list[dict[str, Any]] = []
     page_thumb: str | None = None
-    canonical = (
+    raw_canonical = (
         ((summary.get("content_urls") or {}).get("desktop") or {}).get("page")
         or url
     )
+    canonical = upgrade_https(raw_canonical, safe_only=True) if isinstance(raw_canonical, str) else None
+    if not canonical:
+        canonical = url
     display_title = clean_text(str(summary.get("title") or title_slug.replace("_", " ")))
 
     query_url = (
@@ -208,7 +211,7 @@ def _extract_wikipedia(url: str) -> ContentItem:
                     blocks = _wikipedia_extract_text_to_blocks(extract_text)
                 thumb_obj = page_data.get("thumbnail")
                 if isinstance(thumb_obj, dict):
-                    page_thumb = upgrade_https(thumb_obj.get("source"))
+                    page_thumb = upgrade_https(thumb_obj.get("source"), safe_only=True)
                 break
     except VideoSummaryError:
         pass
@@ -233,7 +236,7 @@ def _extract_wikipedia(url: str) -> ContentItem:
         raise VideoSummaryError("未能从维基百科提取到该词条的正文内容。")
 
     thumb_summary = (summary.get("originalimage") or summary.get("thumbnail") or {}) if isinstance(summary, dict) else {}
-    pic = page_thumb or upgrade_https(thumb_summary.get("source"))
+    pic = page_thumb or upgrade_https(thumb_summary.get("source"), safe_only=True)
     desc = clean_text(str(summary.get("description") or summary.get("extract") or ""))[:300] or None
     ext_id = str(summary.get("pageid") or title_slug)
 
@@ -261,6 +264,7 @@ def _stackexchange_site(url: str) -> tuple[str, str]:
         sub = host[: -len(".stackexchange.com")]
         return sub or "stackexchange", origin
     for domain, site in (
+        ("meta.stackoverflow.com", "meta.stackoverflow"),
         ("stackoverflow.com", "stackoverflow"),
         ("serverfault.com", "serverfault"),
         ("superuser.com", "superuser"),
@@ -300,8 +304,8 @@ def _extract_stackoverflow(url: str) -> ContentItem:
             title = clean_text(str(q_obj.get("title") or "")) or f"Stack Overflow #{qid}"
             q_owner = q_obj.get("owner") if isinstance(q_obj.get("owner"), dict) else {}
             author = clean_text(str(q_owner.get("display_name") or "")) or None
-            owner_pic = upgrade_https(q_owner.get("profile_image"))
-            canonical = str(q_obj.get("link") or url)
+            owner_pic = upgrade_https(q_owner.get("profile_image"), safe_only=True)
+            canonical = upgrade_https(q_obj.get("link"), safe_only=True) or url
             tags = q_obj.get("tags") or []
 
             blocks: list[dict[str, Any]] = []
@@ -447,10 +451,15 @@ def _extract_arxiv_or_hf(url: str) -> ContentItem:
     pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
     abs_url = f"https://arxiv.org/abs/{arxiv_id}"
     for link in entry.findall("atom:link", _ATOM_NS):
-        if link.attrib.get("title") == "pdf" and link.attrib.get("href"):
-            pdf_url = link.attrib["href"]
-        elif link.attrib.get("rel") == "alternate" and link.attrib.get("href"):
-            abs_url = link.attrib["href"]
+        href = link.attrib.get("href")
+        if link.attrib.get("title") == "pdf" and href:
+            safe_pdf = upgrade_https(href, safe_only=True)
+            if safe_pdf:
+                pdf_url = safe_pdf
+        elif link.attrib.get("rel") == "alternate" and href:
+            safe_abs = upgrade_https(href, safe_only=True)
+            if safe_abs:
+                abs_url = safe_abs
 
     if not title and not abstract:
         raise VideoSummaryError(f"arXiv 论文 {arxiv_id} 返回内容为空。")
@@ -517,7 +526,14 @@ def _extract_discourse(url: str, raw_cookies: str | None = None) -> ContentItem:
                 op = valid_posts[0]
                 op_author = clean_text(str(op.get("name") or op.get("username") or "")) or None
                 avatar_tmpl = str(op.get("avatar_template") or "").replace("{size}", "120")
-                owner_pic = urllib.parse.urljoin(origin, avatar_tmpl) if avatar_tmpl else None
+                raw_owner_pic = urllib.parse.urljoin(origin, avatar_tmpl) if avatar_tmpl else None
+                owner_pic = None
+                if raw_owner_pic and raw_owner_pic.startswith(("http://", "https://")):
+                    try:
+                        check_url_safety(raw_owner_pic)
+                        owner_pic = raw_owner_pic
+                    except VideoSummaryError:
+                        owner_pic = None
 
                 op_blocks = rich_html_to_blocks(str(op.get("cooked") or ""), base_url=origin)
                 op_desc = blocks_to_full_text(op_blocks)[:300] or None

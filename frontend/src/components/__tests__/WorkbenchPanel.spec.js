@@ -476,6 +476,22 @@ describe("WorkbenchPanel", () => {
     });
     expect(wAudioEmbed.find("#wb-player").exists()).toBe(true);
     expect(wAudioEmbed.find("#local-audio").exists()).toBe(false);
+
+    // Unsafe media_url on xiaohongshu must render xhs-blocked instead of <video src="javascript:...">
+    const wXhsUnsafe = mountPanel({
+      videoId: "v-xhs-unsafe",
+      data: makeData({
+        video: {
+          ...VIDEO_BASE,
+          platform: "xiaohongshu",
+          content_type: "video",
+          source_url: "https://www.xiaohongshu.com/explore/abc",
+          media_url: "javascript:alert(1)",
+        },
+      }),
+    });
+    expect(wXhsUnsafe.find("#local-video").exists()).toBe(false);
+    expect(wXhsUnsafe.find("#wb-local-player-container").text()).toContain("小红书视频链接已过期");
   });
 
 });

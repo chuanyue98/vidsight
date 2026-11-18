@@ -1144,3 +1144,10 @@ class TestLoadsJson:
     def test_invalid_json_returns_default(self):
         assert library._loads_json("not json", {}) == {}
         assert library._loads_json("{invalid}", []) == []
+
+
+def test_telegram_anchored_and_gallery_label():
+    assert library._platform_label_for("gallery") == "图集"
+    clause, params = library._source_filter("a", "telegram")
+    assert "://t.me/%" in "".join(params)
+    assert "%t.me%" not in params

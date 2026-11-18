@@ -343,3 +343,70 @@ def test_safe_redirect_strips_cookie_off_domain():
         handler.redirect_request(
             req, None, 302, "Found", http.client.HTTPMessage(), "http://127.0.0.1/secret"
         )
+
+
+def test_bilibili_subtitle_audio_and_opus_edge_cases(monkeypatch):
+    import json
+
+    from core import MissingSubtitleError
+
+    # Non-dict data in subtitle & audio payloads raises VideoSummaryError safely
+    monkeypatch.setattr(bilibili, "fetch_text", lambda url, raw_cookies=None, **kw: json.dumps({"code": 0, "data": []}))
+    with pytest.raises(MissingSubtitleError):
+        bilibili.get_subtitle_url(
+            bilibili.ContentInfo(title="T", external_id="BV1xx", metadata={"bvid": "BV1xx", "aid": 1, "cid": 2})
+        )
+    with pytest.raises(VideoSummaryError, match="Bilibili 音频接口返回错误"):
+        bilibili._extract_audio("https://www.bilibili.com/audio/au999")
+
+    # Audio CDN SSRF must raise directly rather than being swallowed
+    calls = {"n": 0}
+
+    def fake_audio_fetch(url, raw_cookies=None, **kw):
+        calls["n"] += 1
+        if "song/web/info" in url:
+            return json.dumps({"code": 0, "data": {"title": "Song", "uid": 1, "uname": "Artist", "lyric": ""}})
+        return json.dumps({"code": 0, "data": {"cdns": ["http://127.0.0.1/secret.m4a"]}})
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_audio_fetch)
+    with pytest.raises(VideoSummaryError, match="禁止访问"):
+        bilibili._extract_audio("https://www.bilibili.com/audio/au888")
+
+    # Opus detail["modules"] must not duplicate blocks across modules
+    opus_state = {
+        "detail": {
+            "id": "888",
+            "modules": [
+                {"module_type": "MODULE_TYPE_AUTHOR", "module_author": {"name": "Up"}},
+                {
+                    "module_type": "MODULE_TYPE_CONTENT",
+                    "module_content": {
+                        "paragraphs": [
+                            {"para_type": 1, "text": {"nodes": [{"word": {"words": "唯一段落"}}]}}
+                        ]
+                    },
+                },
+                {
+                    "module_type": "MODULE_TYPE_CONTENT",
+                    "module_content": {
+                        "paragraphs": [
+                            {"para_type": 1, "text": {"nodes": [{"word": {"words": "第二段"}}]}}
+                        ]
+                    },
+                },
+            ],
+        }
+    }
+    monkeypatch.setattr(
+        bilibili,
+        "fetch_text",
+        lambda url, raw_cookies=None, **kw: (
+            json.dumps({"code": -1})
+            if "web-dynamic" in url
+            else f"<script>window.__INITIAL_STATE__ = {json.dumps(opus_state)};</script>"
+        ),
+    )
+    monkeypatch.setattr(bilibili, "_ocr_image_urls", lambda imgs, referer: "")
+    item = bilibili.extract("https://www.bilibili.com/opus/888")
+    texts = [b["text"] for b in item.blocks if b.get("type") == "text"]
+    assert texts == ["唯一段落", "第二段"]

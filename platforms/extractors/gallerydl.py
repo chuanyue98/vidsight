@@ -7,7 +7,7 @@ import urllib.parse
 from typing import Any
 
 from core import VideoSummaryError, clean_text
-from core.net import check_url_safety, url_has_domain
+from core.net import MAX_TEXT_FETCH_BYTES, check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
 from ..media_helpers import (
@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 MAX_GALLERY_IMAGES = 30
 
 _EXCLUDED_DOMAINS = (
+    "bit.ly",
+    "t.co",
     "twitter.com",
     "x.com",
     "vxtwitter.com",
@@ -98,6 +100,7 @@ _EXCLUDED_DOMAINS = (
 _EXCLUDED_CATEGORIES = frozenset({
     "",
     "generic",
+    "urlshortener",
     "directlink",
     "twitter",
     "xiaohongshu",
@@ -181,6 +184,73 @@ def _is_safe_image_url(candidate: str) -> bool:
         return False
 
 
+class _GallerySecurityError(VideoSummaryError):
+    """Raised on SSRF or size-limit violations inside gallery-dl; never falls back."""
+
+
+def _install_safe_session_guard(session: Any) -> None:
+    """Wrap requests.Session.send on a gallery-dl extractor session with SSRF & size checks."""
+    if session is None or getattr(session, "_vidsight_ssrf_guarded", False):
+        return
+    orig_send = getattr(session, "send", None)
+    if not callable(orig_send):
+        return
+    session._vidsight_ssrf_guarded = True
+
+    def _guarded_send(request: Any, **kwargs: Any) -> Any:
+        req_url = str(getattr(request, "url", "") or "")
+        try:
+            check_url_safety(req_url)
+        except VideoSummaryError as exc:
+            raise _GallerySecurityError(str(exc)) from exc
+
+        orig_stream = bool(kwargs.get("stream", False))
+        send_kwargs = dict(kwargs)
+        if not orig_stream:
+            send_kwargs["stream"] = True
+
+        resp = orig_send(request, **send_kwargs)
+        try:
+            resp_url = getattr(resp, "url", None)
+            if isinstance(resp_url, str) and resp_url:
+                try:
+                    check_url_safety(resp_url)
+                except VideoSummaryError as exc:
+                    raise _GallerySecurityError(str(exc)) from exc
+
+            headers = getattr(resp, "headers", None)
+            raw_cl = headers.get("Content-Length") if headers else None
+            if isinstance(raw_cl, str) and raw_cl.strip().isdigit():
+                if int(raw_cl.strip()) > MAX_TEXT_FETCH_BYTES:
+                    raise _GallerySecurityError(
+                        f"响应体积超过限制 ({MAX_TEXT_FETCH_BYTES} 字节): {resp_url or req_url}"
+                    )
+
+            if not orig_stream and callable(getattr(resp, "iter_content", None)):
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > MAX_TEXT_FETCH_BYTES:
+                        raise _GallerySecurityError(
+                            f"响应体积超过限制 ({MAX_TEXT_FETCH_BYTES} 字节): {resp_url or req_url}"
+                        )
+                    chunks.append(chunk)
+                resp._content = b"".join(chunks)
+                resp._content_consumed = True
+                if callable(getattr(resp, "close", None)):
+                    resp.close()
+        except Exception:
+            if callable(getattr(resp, "close", None)):
+                resp.close()
+            raise
+        return resp
+
+    session.send = _guarded_send
+
+
 def _run_gallery_dl_job(url: str) -> tuple[list[str], list[dict[str, Any]]]:
     try:
         import gallery_dl.exception as gdl_exception
@@ -191,6 +261,12 @@ def _run_gallery_dl_job(url: str) -> tuple[list[str], list[dict[str, Any]]]:
     data_job_cls = gdl_job.DataJob
     if isinstance(data_job_cls, type) and getattr(data_job_cls, "__module__", "") == "gallery_dl.job":
         class _BoundedDataJob(data_job_cls):  # type: ignore[valid-type, misc]
+            def _init(self) -> None:
+                super()._init()
+                extr = getattr(self, "extractor", None)
+                if extr is not None:
+                    _install_safe_session_guard(getattr(extr, "session", None))
+
             def handle_url(self, item_url: str, kwdict: dict[str, Any]) -> None:
                 super().handle_url(item_url, kwdict)
                 if len(self.data_urls) >= MAX_GALLERY_IMAGES:
@@ -199,7 +275,10 @@ def _run_gallery_dl_job(url: str) -> tuple[list[str], list[dict[str, Any]]]:
             def handle_queue_resolve(self, item_url: str, kwdict: dict[str, Any]) -> None:
                 if len(self.data_urls) >= MAX_GALLERY_IMAGES:
                     raise gdl_exception.StopExtraction()
-                check_url_safety(item_url)
+                try:
+                    check_url_safety(item_url)
+                except VideoSummaryError as exc:
+                    raise _GallerySecurityError(str(exc)) from exc
                 super().handle_queue_resolve(item_url, kwdict)
 
         job_cls = _BoundedDataJob
@@ -216,6 +295,8 @@ def _run_gallery_dl_job(url: str) -> tuple[list[str], list[dict[str, Any]]]:
 
     job.run()
     exc_obj = getattr(job, "exception", None)
+    if isinstance(exc_obj, VideoSummaryError):
+        raise _GallerySecurityError(str(exc_obj)) from exc_obj
     raw_urls = list(getattr(job, "data_urls", None) or [])
     if not raw_urls and exc_obj is not None:
         raise VideoSummaryError(f"gallery-dl 解析失败: {exc_obj}")
@@ -275,6 +356,8 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
 
     try:
         images, meta_dicts = _run_gallery_dl_job(url)
+    except _GallerySecurityError:
+        raise
     except Exception as exc:
         logger.debug("gallery-dl failed for %s (%s), falling back to OG metadata", url, exc)
         return _fallback_from_webpage_metadata(url, platform)

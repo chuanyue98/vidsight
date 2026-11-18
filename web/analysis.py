@@ -29,7 +29,7 @@ from core import (
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
 )
-from core.archive import safe_archive_id
+from core.archive import _AUDIO_ARCHIVE_SUFFIXES, safe_archive_id
 
 
 def transcribe_audio(*args, **kwargs):
@@ -371,6 +371,7 @@ class AnalysisService:
                     cleanup_temp=not config.work_dir.strip(),
                     content_type=content.info.content_type,
                     temp_key=run_key,
+                    media_url=content.media_url,
                 )
                 archive_scheduled = True
 
@@ -601,7 +602,8 @@ class AnalysisService:
         def do_download_and_transcribe(work_path: Path) -> list[SubtitleLine]:
             nonlocal cached_video_path
 
-            if config.allow_archive:
+            is_audio = (content.info.content_type or "").lower() == "audio"
+            if config.allow_archive and not is_audio:
                 video_path, audio_path = download_video_and_audio(
                     transcribe_url, work_path, progress_callback=download_callback
                 )
@@ -623,11 +625,23 @@ class AnalysisService:
             )
 
         safe_id = safe_archive_id(str(entry_id))
-        archived_video = (self.archive_dir / safe_id / "video.mp4") if safe_id else None
-        if archived_video is not None and archived_video.exists() and archived_video.is_file():
+        archived_media: Path | None = None
+        if safe_id:
+            archive_subdir = self.archive_dir / safe_id
+            candidate_video = archive_subdir / "video.mp4"
+            if candidate_video.exists() and candidate_video.is_file():
+                archived_media = candidate_video
+            elif archive_subdir.is_dir():
+                archived_audios = sorted(
+                    p for p in archive_subdir.glob("audio.*")
+                    if p.is_file() and p.suffix.lower() in _AUDIO_ARCHIVE_SUFFIXES
+                )
+                if archived_audios:
+                    archived_media = archived_audios[0]
+        if archived_media is not None:
             with tempfile.TemporaryDirectory(prefix="vidsight-asr-") as temp_dir:
                 return transcribe_local_file(
-                    archived_video,
+                    archived_media,
                     Path(temp_dir),
                     config.asr_model,
                     config.asr_language,
@@ -747,6 +761,7 @@ class AnalysisService:
         cleanup_temp: bool = True,
         content_type: str = "video",
         temp_key: str | None = None,
+        media_url: str | None = None,
     ) -> None:
         try:
             existing_video = Path(existing_video_path) if existing_video_path else None
@@ -758,6 +773,7 @@ class AnalysisService:
                 archive_base_dir=self.archive_dir,
                 existing_video=existing_video,
                 content_type=content_type,
+                media_url=media_url,
             )
             if archive_data:
                 self.deps.update_archive(entry_id, archive_data, self.db_path)

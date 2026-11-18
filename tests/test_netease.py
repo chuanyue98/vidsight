@@ -344,3 +344,32 @@ def test_follow_redirect_blocks_private_and_off_domain_targets(monkeypatch):
     monkeypatch.setattr(netease.urllib.request, "urlopen", lambda req, timeout=15: _MockResp())
     with pytest.raises(VideoSummaryError, match="不是有效的网易云音乐地址"):
         netease.follow_redirect("https://163cn.tv/abc")
+
+
+def test_netease_dj_non_numeric_main_track_and_fetch_json_api(monkeypatch):
+    monkeypatch.setattr(
+        netease,
+        "_fetch_netease_json",
+        lambda url, invalid_msg="": {"program": {"id": 55, "name": "Ep", "mainTrackId": "evil/../../x", "dj": {}}},
+    )
+    prog_item = netease.extract("https://music.163.com/program?id=55")
+    assert prog_item.info.metadata["main_track_id"] is None
+    assert prog_item.media_url == "https://music.163.com/program?id=55"
+
+    assert netease.fetch_player_audio_url("evil/../../x") is None
+    with pytest.raises(VideoSummaryError, match="网易云歌曲 ID"):
+        netease.fetch_lyric_lines("evil/../../x")
+
+    monkeypatch.undo()
+    called: list[str] = []
+
+    def fake_fetch_json_api(url, headers=None, **kw):
+        called.append(url)
+        return {"data": [{"url": "https://cdn.music.126.net/a.mp3"}]}
+
+    monkeypatch.setattr(netease, "fetch_json_api", fake_fetch_json_api)
+    out = netease._fetch_netease_json(
+        "https://music.163.com/api/song/enhance/player/url?ids=[1]&br=320000",
+        "invalid json",
+    )
+    assert called and out["data"][0]["url"] == "https://cdn.music.126.net/a.mp3"

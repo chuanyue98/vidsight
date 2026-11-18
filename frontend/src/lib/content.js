@@ -72,6 +72,7 @@ export const PLATFORM_LABELS = {
   imgur: "Imgur",
   lofter: "LOFTER",
   deviantart: "DeviantArt",
+  gallery: "图集",
   rss: "RSS",
   webpage: "网页",
   local: "本地",
@@ -269,11 +270,14 @@ export function isCollectionUrl(url) {
   if (host === "podcasts.apple.com") {
     return /\/id\d+/.test(path) && !parsed.searchParams.has("i");
   }
+  if ((host === "github.com" || host === "gitlab.com") && /\/blob\//.test(path)) {
+    return false;
+  }
   if (
     host === "feeds.feedburner.com" ||
     host === "feeds2.feedburner.com" ||
     (/\.(?:rss|atom|xml)$/i.test(path) && !/sitemap/i.test(path)) ||
-    /\/(?:feed|rss|atom)\/?$/i.test(path)
+    /\/(?:feed|rss)\/?$/i.test(path)
   ) {
     return true;
   }

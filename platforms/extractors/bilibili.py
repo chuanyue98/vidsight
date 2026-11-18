@@ -369,7 +369,10 @@ def get_subtitle_url(info: ContentInfo) -> str:
     if payload.get("code") != 0:
         raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
 
-    subtitles = (((payload.get("data") or {}).get("subtitle") or {}).get("subtitles") or [])
+    raw_data = payload.get("data")
+    data_obj = raw_data if isinstance(raw_data, dict) else {}
+    subtitle_obj = data_obj.get("subtitle") if isinstance(data_obj.get("subtitle"), dict) else {}
+    subtitles = subtitle_obj.get("subtitles") or []
     if not subtitles:
         raise MissingSubtitleError("该视频没有公开字幕。")
 
@@ -660,10 +663,9 @@ def _extract_dynamic(dyn_id: str, raw_cookies: str | None = None) -> ContentItem
                     elif mod_type == "MODULE_TYPE_TITLE" and isinstance(mod.get("module_title"), dict):
                         title = clean_text(str(mod["module_title"].get("text") or "")) or title
                     elif mod_type == "MODULE_TYPE_CONTENT" and isinstance(mod.get("module_content"), dict):
-                        ordered_blocks.extend(
-                            _opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or [])
-                        )
-                        for b in ordered_blocks:
+                        new_blocks = _opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or [])
+                        ordered_blocks.extend(new_blocks)
+                        for b in new_blocks:
                             if b["type"] in ("text", "heading"):
                                 text_parts.append(b["text"])
                             elif b["type"] == "image" and b["src"] not in images:
@@ -790,19 +792,21 @@ def _extract_audio(au_id: str, raw_cookies: str | None = None) -> ContentItem:
     intro = clean_text(str(song.get("intro") or "")) or None
 
     media_url = canonical_url
+    url_payload: dict[str, Any] = {}
     try:
         url_api = (
             f"https://www.bilibili.com/audio/music-service-c/web/url?sid={au_id}&privilege=2&quality=2"
         )
         url_payload = _fetch_json(url_api, referer=canonical_url, raw_cookies=raw_cookies)
-        cdns = ((url_payload.get("data") or {}).get("cdns")) or []
-        if isinstance(cdns, list) and cdns:
-            candidate = _upgrade_https(cdns[0])
-            if candidate:
-                check_url_safety(candidate)
-                media_url = candidate
     except VideoSummaryError:
-        pass
+        url_payload = {}
+    url_data = url_payload.get("data") if isinstance(url_payload.get("data"), dict) else {}
+    cdns = url_data.get("cdns") or []
+    if isinstance(cdns, list) and cdns:
+        candidate = _upgrade_https(cdns[0])
+        if candidate:
+            check_url_safety(candidate)
+            media_url = candidate
 
     lines: list[SubtitleLine] | None = None
     lyric_url = _upgrade_https(song.get("lyric"))

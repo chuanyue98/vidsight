@@ -367,7 +367,13 @@ def test_fetch_tweet_result_url_error(monkeypatch):
         twitter.fetch_tweet_result("1")
 
 
-def test_try_fetch_tweet_result_returns_empty_on_error():
+def test_try_fetch_tweet_result_returns_empty_on_error(monkeypatch):
+    import urllib.error
+
+    def fake_open(request, timeout=20):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(twitter.urllib.request, "urlopen", fake_open)
     result = twitter.try_fetch_tweet_result("invalid")
     assert result == {}
 
@@ -748,3 +754,59 @@ def test_extract_from_public_metadata_no_text_with_fxtwitter_item(monkeypatch):
     item = twitter.extract_from_public_metadata("https://x.com/u/status/1", "1", None)
     assert item is not None
     assert item.images == ["https://e.com/p.jpg"]
+
+
+def test_twitter_redirect_ssrf_and_derived_avatar_filtered(monkeypatch):
+    class _RedirectResp:
+        headers = {"Content-Type": "text/html"}
+
+        def __init__(self, final_url: str, body: bytes = b"<html><title>T</title></html>"):
+            self._url = final_url
+            self._body = body
+
+        def geturl(self):
+            return self._url
+
+        def read(self, n=-1):
+            return self._body
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(
+        twitter.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _RedirectResp("http://127.0.0.1/internal", b"{}"),
+    )
+    with pytest.raises(VideoSummaryError, match="禁止访问"):
+        twitter.fetch_tweet_result("12345")
+
+    monkeypatch.setattr(
+        twitter.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _RedirectResp("https://evil.example/phish"),
+    )
+    assert twitter.fetch_article_metadata("https://x.com/i/article/1") == {}
+
+    assert twitter.avatar_url_from_syndication_user({"profile_image_url_https": "http://127.0.0.1/a_normal.jpg"}) is None
+    fx_item = twitter.content_item_from_fxtwitter(
+        {
+            "tweet": {
+                "url": "http://127.0.0.1/evil",
+                "author": {"screen_name": "u", "avatar_url": "http://127.0.0.1/av.jpg"},
+                "text": "hello",
+                "media": {"photos": [{"url": "http://127.0.0.1/p.jpg"}]},
+            }
+        },
+        "99",
+    )
+    assert fx_item is not None
+    assert fx_item.source_url == "https://x.com/u/status/99"
+    assert fx_item.info.owner_pic is None
+    assert fx_item.images is None

@@ -307,9 +307,10 @@ def _pick_best_video_url(page_info: dict[str, Any]) -> str | None:
         media_info.get("h5_url"),
     ]
     # Named quality map (e.g. from weibo.com/tv/api/component: {"超清 720p": ...})
-    for key in ("超清 720p", "高清 480p", "标清 360p"):
-        if key in urls:
-            candidates.insert(0, urls[key])
+    named_candidates = [
+        urls[key] for key in ("超清 720p", "高清 480p", "标清 360p") if key in urls
+    ]
+    candidates = named_candidates + candidates
     for candidate in candidates:
         upgraded = _upgrade_https(candidate)
         if upgraded and upgraded.startswith(("http://", "https://")):

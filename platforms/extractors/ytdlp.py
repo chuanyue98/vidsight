@@ -15,6 +15,7 @@ from core.net import (
     MAX_TEXT_FETCH_BYTES,
     check_url_safety,
     decode_text_bytes,
+    decompress_bytes,
     read_limited_response_bytes,
     safe_urlopen,
     url_has_domain,
@@ -23,6 +24,7 @@ from core.net import (
 from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_subtitles
 
 from ..base import ContentInfo, ContentItem
+from ..media_helpers import upgrade_https
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +33,12 @@ _DIRECT_MEDIA_EXTENSIONS = _AUDIO_EXTENSIONS | frozenset({"mp4", "mkv", "webm", 
 _AUDIO_EXTRACTOR_KEYS = frozenset({
     "soundcloud",
     "soundcloud:set",
+    "soundcloudset",
     "soundcloud:playlist",
+    "soundcloudplaylist",
     "bandcamp",
     "bandcamp:album",
+    "bandcampalbum",
     "applepodcasts",
     "ximalaya",
     "bilibiliaudio",
@@ -160,6 +165,8 @@ def _extract_subtitles_from_metadata(
                                 final_sub_url,
                                 max_bytes=MAX_TEXT_FETCH_BYTES,
                             )
+                            enc = resp.headers.get("Content-Encoding") if getattr(resp, "headers", None) else None
+                            raw_bytes = decompress_bytes(raw_bytes, enc if isinstance(enc, str) else None, max_bytes=MAX_TEXT_FETCH_BYTES)
                             raw_content = decode_text_bytes(
                                 raw_bytes,
                                 resp.headers.get_content_charset(),
@@ -211,7 +218,7 @@ def _is_audio_only(data: dict[str, Any]) -> bool:
     if ext in _AUDIO_EXTENSIONS:
         return True
     extractor_key = str(data.get("extractor_key") or data.get("extractor") or "").strip().lower()
-    if extractor_key in _AUDIO_EXTRACTOR_KEYS:
+    if extractor_key in _AUDIO_EXTRACTOR_KEYS or extractor_key.replace(":", "") in _AUDIO_EXTRACTOR_KEYS:
         return True
     req_downloads = data.get("requested_downloads")
     if isinstance(req_downloads, list) and req_downloads:
@@ -228,7 +235,9 @@ def _is_audio_only(data: dict[str, Any]) -> bool:
 def _resolve_embed_url(data: dict[str, Any], webpage_url: str) -> str:
     embed_url = data.get("embed_url")
     if isinstance(embed_url, str) and embed_url.strip():
-        return embed_url.strip()
+        safe_embed = upgrade_https(embed_url.strip(), safe_only=True)
+        if safe_embed:
+            return safe_embed
 
     extractor_key = str(data.get("extractor_key") or data.get("extractor") or "").strip().lower()
     vid = str(data.get("id") or "").strip()
@@ -310,7 +319,7 @@ def extract(url: str) -> ContentItem:
         author=data.get("uploader") or data.get("channel"),
         owner=data.get("uploader") or data.get("channel"),
         description=data.get("description"),
-        pic=data.get("thumbnail"),
+        pic=upgrade_https(data.get("thumbnail"), safe_only=True),
         duration=_safe_duration(data.get("duration")),
         embed_url=embed_url,
         metadata={
@@ -382,11 +391,17 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
             data = json.loads(line)
         except json.JSONDecodeError:
             continue
+        raw_entry_url = str(data.get("url") or data.get("webpage_url") or "").strip()
+        if raw_entry_url:
+            try:
+                check_url_safety(raw_entry_url)
+            except VideoSummaryError:
+                raw_entry_url = ""
         items.append({
             "title": data.get("title") or data.get("url") or "未命名",
-            "url": data.get("url") or data.get("webpage_url") or "",
+            "url": raw_entry_url,
             "duration": _safe_duration(data.get("duration")),
-            "thumbnail": data.get("thumbnail"),
+            "thumbnail": upgrade_https(data.get("thumbnail"), safe_only=True),
             "platform": data.get("extractor_key") or data.get("extractor") or "yt-dlp",
             "external_id": str(data["id"]) if data.get("id") else None,
         })

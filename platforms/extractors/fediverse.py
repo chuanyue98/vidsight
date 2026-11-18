@@ -384,6 +384,7 @@ def _extract_bluesky(url: str, actor: str, rkey: str) -> ContentItem:
             "sections": blocks_to_sections(blocks),
         },
     )
+    transcript_text = plain or title
     return ContentItem(
         platform="bluesky",
         info=info,
@@ -392,8 +393,8 @@ def _extract_bluesky(url: str, actor: str, rkey: str) -> ContentItem:
         embed_url=url,
         images=images or None,
         blocks=blocks or None,
-        transcript=[SubtitleLine(start=0, end=0, text=plain)] if plain else None,
-        transcript_source="text" if plain else None,
+        transcript=[SubtitleLine(start=0, end=0, text=transcript_text)] if transcript_text else None,
+        transcript_source="text" if transcript_text else None,
         requires_asr=False,
     )
 
@@ -460,7 +461,14 @@ def _extract_mastodon(url: str, scheme: str, netloc: str, status_id: str) -> Con
                 if desc_alt:
                     blocks.append({"type": "text", "text": f"[Image alt: {desc_alt}]"})
 
-    source_url = str(target.get("url") or url)
+    raw_target_url = str(target.get("url") or "").strip()
+    source_url = url
+    if raw_target_url.startswith(("http://", "https://")):
+        try:
+            check_url_safety(raw_target_url)
+            source_url = raw_target_url
+        except VideoSummaryError:
+            source_url = url
     title_seed = main_text or spoiler
     title = title_seed[:80] if title_seed else f"Mastodon @{acct or status_id}"
 
@@ -547,6 +555,7 @@ def _extract_mastodon(url: str, scheme: str, netloc: str, status_id: str) -> Con
         embed_url=source_url,
         metadata={"instance": netloc, "acct": acct, "status_id": status_id, "sections": blocks_to_sections(blocks)},
     )
+    transcript_text = plain or title
     return ContentItem(
         platform="mastodon",
         info=info,
@@ -555,8 +564,8 @@ def _extract_mastodon(url: str, scheme: str, netloc: str, status_id: str) -> Con
         embed_url=source_url,
         images=images or None,
         blocks=blocks or None,
-        transcript=[SubtitleLine(start=0, end=0, text=plain)] if plain else None,
-        transcript_source="text" if plain else None,
+        transcript=[SubtitleLine(start=0, end=0, text=transcript_text)] if transcript_text else None,
+        transcript_source="text" if transcript_text else None,
         requires_asr=False,
     )
 
@@ -658,7 +667,7 @@ def _extract_threads(url: str, user_hint: str | None, code: str) -> ContentItem:
 
     if video_url:
         check_url_safety(video_url)
-        title = (text[:80] if text else "") or og_title or f"Threads @{author or code}"
+        title = (text[:80] if text else "") or usable_og_title or f"Threads @{author or code}"
         info = ContentInfo(
             title=title,
             content_type="video",
@@ -701,7 +710,7 @@ def _extract_threads(url: str, user_hint: str | None, code: str) -> ContentItem:
         blocks.append({"type": "ocr_text", "text": ocr_text})
 
     plain = _blocks_plain_text(blocks)
-    title = (text[:80] if text and text != og_title else "") or og_title or f"Threads @{author or code}"
+    title = (text[:80] if text and text != usable_og_title else "") or usable_og_title or f"Threads @{author or code}"
     info = ContentInfo(
         title=title,
         content_type="note" if images else "post",
@@ -714,6 +723,7 @@ def _extract_threads(url: str, user_hint: str | None, code: str) -> ContentItem:
         embed_url=final_url,
         metadata={"code": code, "username": author, "sections": blocks_to_sections(blocks)},
     )
+    transcript_text = plain or title
     return ContentItem(
         platform="threads",
         info=info,
@@ -722,8 +732,8 @@ def _extract_threads(url: str, user_hint: str | None, code: str) -> ContentItem:
         embed_url=final_url,
         images=images or None,
         blocks=blocks or None,
-        transcript=[SubtitleLine(start=0, end=0, text=plain)] if plain else None,
-        transcript_source="text" if plain else None,
+        transcript=[SubtitleLine(start=0, end=0, text=transcript_text)] if transcript_text else None,
+        transcript_source="text" if transcript_text else None,
         requires_asr=False,
     )
 

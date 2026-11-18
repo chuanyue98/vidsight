@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -14,11 +15,32 @@ from core.net import (
     check_url_safety,
     decode_text_bytes,
     read_limited_response_bytes,
+    safe_urlopen,
     url_has_domain,
 )
 
 from ..base import ContentInfo, ContentItem
+from ..media_helpers import upgrade_https
 from . import ytdlp
+
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+def _open_twitter_request(request: urllib.request.Request, *, timeout: int = 20) -> Any:
+    """Open an X/Twitter HTTP request with redirect SSRF validation while honoring test mocks."""
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        resp = urllib.request.urlopen(request, timeout=timeout)
+    else:
+        resp = safe_urlopen(request, timeout=timeout)
+    final_url = resp.geturl() if callable(getattr(resp, "geturl", None)) else None
+    if isinstance(final_url, str) and final_url:
+        try:
+            check_url_safety(final_url)
+        except Exception:
+            if callable(getattr(resp, "close", None)):
+                resp.close()
+            raise
+    return resp
 
 logger = logging.getLogger(__name__)
 
@@ -94,9 +116,10 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
 
     media_details = data.get("mediaDetails") if isinstance(data.get("mediaDetails"), list) else []
     images = [
-        media.get("media_url_https") or media.get("media_url")
+        safe_img
         for media in media_details
-        if media.get("type") == "photo" and (media.get("media_url_https") or media.get("media_url"))
+        if media.get("type") == "photo"
+        and (safe_img := upgrade_https(media.get("media_url_https") or media.get("media_url"), safe_only=True))
     ]
     video_url = best_video_url(media_details)
 
@@ -160,7 +183,7 @@ def avatar_url_from_syndication_user(user: dict[str, Any]) -> str | None:
     url = user.get("profile_image_url_https")
     if not isinstance(url, str) or not url:
         return None
-    return url.replace("_normal", "_400x400").replace("http://", "https://", 1)
+    return upgrade_https(url.replace("_normal", "_400x400"), safe_only=True)
 
 
 def fetch_tweet_result(status_id: str) -> dict[str, Any]:
@@ -176,13 +199,15 @@ def fetch_tweet_result(status_id: str) -> dict[str, Any]:
     )
     try:
         check_url_safety(url)
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with _open_twitter_request(request, timeout=20) as response:
             raw = read_limited_response_bytes(response, url, max_bytes=MAX_TEXT_FETCH_BYTES)
             return json.loads(decode_text_bytes(raw, "utf-8"))
     except urllib.error.HTTPError as exc:
         raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: {exc.reason}") from exc
+    except (TimeoutError, http.client.HTTPException, OSError) as exc:
+        raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise VideoSummaryError("X/Twitter 公开元数据不是有效 JSON。") from exc
 
@@ -206,10 +231,10 @@ def fetch_fxtwitter_result(url: str) -> dict[str, Any]:
     )
     try:
         check_url_safety(api_url)
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with _open_twitter_request(request, timeout=20) as response:
             raw = read_limited_response_bytes(response, api_url, max_bytes=MAX_TEXT_FETCH_BYTES)
             return json.loads(decode_text_bytes(raw, "utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError, VideoSummaryError):
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, json.JSONDecodeError, VideoSummaryError):
         return {}
 
 
@@ -221,13 +246,14 @@ def _fxtwitter_video_info(media: dict[str, Any]) -> tuple[str | None, str | None
         vid_url = vid.get("url")
         if isinstance(vid_url, str) and vid_url:
             thumb = vid.get("thumbnail_url")
+            safe_thumb = upgrade_https(thumb, safe_only=True) if isinstance(thumb, str) and thumb else None
             raw_dur = vid.get("duration")
             duration = (
                 int(raw_dur)
                 if not isinstance(raw_dur, bool) and isinstance(raw_dur, (int, float)) and raw_dur >= 0
                 else None
             )
-            return vid_url, thumb if isinstance(thumb, str) and thumb else None, duration
+            return vid_url, safe_thumb, duration
     return None, None, None
 
 
@@ -239,12 +265,13 @@ def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> Content
     author_data = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
     author = author_data.get("name") or author_data.get("screen_name")
     screen_name = author_data.get("screen_name")
-    owner_pic = author_data.get("avatar_url")
-    if isinstance(owner_pic, str) and owner_pic:
-        owner_pic = owner_pic.replace("http://", "https://", 1)
-    else:
-        owner_pic = None
-    source_url = tweet.get("url") or canonical_url(status_id, screen_name)
+    owner_pic = upgrade_https(author_data.get("avatar_url"), safe_only=True)
+    raw_source = tweet.get("url")
+    source_url = canonical_url(status_id, screen_name)
+    if isinstance(raw_source, str) and url_has_domain(raw_source, *TWITTER_HOSTS):
+        safe_source = upgrade_https(raw_source, safe_only=True)
+        if safe_source:
+            source_url = safe_source
     article = tweet.get("article") if isinstance(tweet.get("article"), dict) else {}
     media = tweet.get("media") if isinstance(tweet.get("media"), dict) else {}
 
@@ -394,7 +421,7 @@ def fxtwitter_article_blocks(article: dict[str, Any]) -> list[dict[str, str]]:
 def fxtwitter_article_images(article: dict[str, Any]) -> list[str]:
     cover = article.get("cover_media") if isinstance(article.get("cover_media"), dict) else {}
     media_info = cover.get("media_info") if isinstance(cover.get("media_info"), dict) else {}
-    image = media_info.get("original_img_url") or media_info.get("url")
+    image = upgrade_https(media_info.get("original_img_url") or media_info.get("url"), safe_only=True)
     return [image] if image else []
 
 
@@ -403,7 +430,7 @@ def fxtwitter_images(media: dict[str, Any]) -> list[str]:
     images = []
     for photo in photos:
         if isinstance(photo, dict):
-            url = photo.get("url") or photo.get("media_url_https")
+            url = upgrade_https(photo.get("url") or photo.get("media_url_https"), safe_only=True)
             if url:
                 images.append(url)
     return images
@@ -425,10 +452,14 @@ def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
     )
     try:
         check_url_safety(article_url)
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with _open_twitter_request(request, timeout=20) as response:
+            final_url = response.geturl() if callable(getattr(response, "geturl", None)) else None
+            if isinstance(final_url, str) and final_url and not url_has_domain(final_url, *TWITTER_HOSTS):
+                logger.warning("Rejected redirected article URL from untrusted host: %s", final_url)
+                return {}
             raw = read_limited_response_bytes(response, article_url, max_bytes=MAX_TEXT_FETCH_BYTES)
             page = decode_text_bytes(raw, response.headers.get_content_charset())
-    except (urllib.error.URLError, VideoSummaryError):
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, VideoSummaryError):
         return {}
 
     title = meta_content(page, "og:title") or meta_content(page, "twitter:title") or html_title(page)

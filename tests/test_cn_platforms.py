@@ -915,3 +915,39 @@ def test_review_regressions_edge_cases(monkeypatch):
     assert "HTML 头条" in wb_art.transcript[0].text
     with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
         weibo._pick_best_video_url({"urls": {"mp4_720p_mp4": "http://127.0.0.1/v.mp4"}})
+
+
+def test_weibo_hd_priority_and_kuaishou_none_atlas_handling(monkeypatch):
+    # 720p must win over 480p and 360p in urls named quality map
+    picked = weibo._pick_best_video_url({
+        "urls": {
+            "标清 360p": "https://cdn.weibo.com/360.mp4",
+            "高清 480p": "https://cdn.weibo.com/480.mp4",
+            "超清 720p": "https://cdn.weibo.com/720.mp4",
+        }
+    })
+    assert picked == "https://cdn.weibo.com/720.mp4"
+
+    # Kuaishou atlas with None entries and // protocol-relative CDN host
+    ks_state = {
+        "visionVideoDetail": {
+            "status": 1,
+            "author": {"name": "KSUser"},
+            "photo": {
+                "caption": "图集测试",
+                "manifest": {},
+                "atlas": {
+                    "cdn": [None, "//p2.a.yximgs.com/"],
+                    "list": [None, "/ufile/img1.jpg", "http://127.0.0.1/evil.jpg"],
+                },
+            },
+        }
+    }
+    monkeypatch.setattr(
+        kuaishou,
+        "_fetch_page",
+        lambda u, raw_cookies=None: (f"<script>window.__APOLLO_STATE__={json.dumps(ks_state)}</script>", u),
+    )
+    monkeypatch.setattr(kuaishou, "_ocr_image_urls", lambda imgs, referer: "Atlas OCR")
+    ks_item = kuaishou.extract("https://www.kuaishou.com/short-video/3xtest")
+    assert ks_item.images == ["https://p2.a.yximgs.com/ufile/img1.jpg"]

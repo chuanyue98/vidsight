@@ -453,3 +453,33 @@ def test_extract_collection_non_dict_payload_raises(monkeypatch):
     monkeypatch.setattr(zhihu, "fetch_page", lambda url, raw_cookies=None: ("[1, 2, 3]", url))
     with pytest.raises(VideoSummaryError, match="数据格式不正确"):
         zhihu.extract_collection("https://www.zhihu.com/collection/555")
+
+
+def test_zhihu_missing_pin_falls_back_to_api_and_bomb_rejected(monkeypatch):
+    import zlib
+
+    bomb = zlib.compress(b"z" * 2048)
+    monkeypatch.setattr(zhihu, "MAX_TEXT_FETCH_BYTES", 1024)
+    with pytest.raises(VideoSummaryError, match="大小限制"):
+        zhihu.decode_response_body(bomb, "deflate")
+
+    pin_state = {"initialState": {"entities": {"pins": {"other": {"id": "other"}}}}}
+    html = f'<script id="js-initialData" type="application/json">{json.dumps(pin_state)}</script>'
+    called: list[str] = []
+    monkeypatch.setattr(
+        zhihu,
+        "_extract_pin_via_api",
+        lambda pin_id, final_url=None, raw_cookies=None: called.append(pin_id) or zhihu.ContentItem(
+            platform="zhihu",
+            info=zhihu.ContentInfo(title="API Pin", content_type="note", external_id=pin_id),
+            source_url=f"https://www.zhihu.com/pin/{pin_id}",
+            media_url=f"https://www.zhihu.com/pin/{pin_id}",
+            transcript=[zhihu.SubtitleLine(start=0, end=0, text="API Pin")],
+            transcript_source="text",
+            requires_asr=False,
+        ),
+    )
+    monkeypatch.setattr(zhihu, "fetch_page", lambda u, raw_cookies=None: (html, u))
+    item = zhihu.extract("https://www.zhihu.com/pin/123456")
+    assert called == ["123456"]
+    assert item.info.title == "API Pin"

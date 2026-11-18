@@ -210,11 +210,11 @@ def _build_substack_item(post: dict[str, Any], source_url: str) -> ContentItem:
     owner_pic = None
     if isinstance(bylines, list) and bylines and isinstance(bylines[0], dict):
         author = clean_text(str(bylines[0].get("name") or "")) or None
-        owner_pic = upgrade_https(bylines[0].get("photo_url"))
+        owner_pic = upgrade_https(bylines[0].get("photo_url"), safe_only=True)
     if not author:
         author = clean_text(str(post.get("author") or "")) or None
 
-    cover = upgrade_https(post.get("cover_image")) or (images[0] if images else None)
+    cover = upgrade_https(post.get("cover_image"), safe_only=True) or (images[0] if images else None)
     origin_host = urllib.parse.urlparse(source_url).hostname or ""
     canonical, ext_canonical = _safe_canonical(
         post.get("canonical_url"),
@@ -387,14 +387,14 @@ def _extract_devto(url: str) -> ContentItem:
             if blocks or text:
                 user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
                 author = clean_text(str(user_obj.get("name") or user_obj.get("username") or user))
-                pic = upgrade_https(data.get("cover_image") or data.get("social_image"))
+                pic = upgrade_https(data.get("cover_image") or data.get("social_image"), safe_only=True)
                 info = ContentInfo(
                     title=clean_text(str(data.get("title") or "")) or "Dev.to 文章",
                     content_type="article",
                     external_id=str(data.get("id") or slug),
                     author=author or None,
                     owner=author or None,
-                    owner_pic=upgrade_https(user_obj.get("profile_image")),
+                    owner_pic=upgrade_https(user_obj.get("profile_image"), safe_only=True),
                     description=clean_text(str(data.get("description") or "")) or None,
                     pic=pic,
                     embed_url=source_url,
@@ -465,9 +465,9 @@ def _extract_hashnode(url: str) -> ContentItem:
                             external_id=str(post.get("id") or post.get("slug") or safe_external_id(final_url, "hashnode")),
                             author=author,
                             owner=author,
-                            owner_pic=upgrade_https(author_obj.get("profilePicture")),
+                            owner_pic=upgrade_https(author_obj.get("profilePicture"), safe_only=True),
                             description=clean_text(str(post.get("subtitle") or post.get("brief") or "")) or meta.get("description") or None,
-                            pic=upgrade_https(cover_obj.get("url")) or meta.get("image") or None,
+                            pic=upgrade_https(cover_obj.get("url"), safe_only=True) or meta.get("image") or None,
                             embed_url=final_url,
                             metadata={"slug": post.get("slug")},
                         )
@@ -561,7 +561,12 @@ def _telegraph_inline_text(node: Any) -> str:
     return "".join(_telegraph_inline_text(ch) for ch in children)
 
 
-def _telegraph_nodes_to_blocks(nodes: list[Any], blocks: list[dict[str, Any]]) -> None:
+def _telegraph_nodes_to_blocks(
+    nodes: list[Any],
+    blocks: list[dict[str, Any]],
+    *,
+    origin: str = "https://telegra.ph/",
+) -> None:
     inline_buf: list[str] = []
 
     def flush_inline() -> None:
@@ -605,18 +610,18 @@ def _telegraph_nodes_to_blocks(nodes: list[Any], blocks: list[dict[str, Any]]) -
         elif tag == "img":
             src = str(attrs.get("src") or "").strip()
             if src:
-                abs_src = urllib.parse.urljoin("https://telegra.ph/", src)
-                if abs_src.startswith(("http://", "https://")):
+                abs_src = upgrade_https(urllib.parse.urljoin(origin, src), safe_only=True)
+                if abs_src:
                     blocks.append({"type": "image", "src": abs_src})
         elif tag in ("p", "figcaption", "li"):
             if any(isinstance(ch, dict) and ch.get("tag") in ("img", "figure", "pre", "blockquote") for ch in children):
-                _telegraph_nodes_to_blocks(children, blocks)
+                _telegraph_nodes_to_blocks(children, blocks, origin=origin)
             else:
                 text = clean_text("".join(_telegraph_inline_text(ch) for ch in children))
                 if text:
                     blocks.append({"type": "text", "text": text})
         elif children:
-            _telegraph_nodes_to_blocks(children, blocks)
+            _telegraph_nodes_to_blocks(children, blocks, origin=origin)
 
     flush_inline()
 
@@ -626,6 +631,7 @@ def _extract_telegraph(url: str) -> ContentItem:
     path = parsed.path.lstrip("/")
     if not path:
         raise VideoSummaryError("Telegraph 链接缺少文章路径。")
+    origin = f"{parsed.scheme or 'https'}://{parsed.netloc}/"
 
     api_url = f"https://api.telegra.ph/getPage/{urllib.parse.quote(path, safe='/')}?return_content=true"
     try:
@@ -635,10 +641,16 @@ def _extract_telegraph(url: str) -> ContentItem:
             content_nodes = res.get("content") or []
             blocks: list[dict[str, Any]] = []
             if isinstance(content_nodes, list):
-                _telegraph_nodes_to_blocks(content_nodes, blocks)
+                _telegraph_nodes_to_blocks(content_nodes, blocks, origin=origin)
             text = blocks_to_full_text(blocks)
             if blocks or text:
                 page_url, _ = _safe_canonical(res.get("url"), url, "telegra.ph", "graph.org")
+                raw_img = res.get("image_url")
+                resolved_pic = (
+                    upgrade_https(urllib.parse.urljoin(origin, str(raw_img).strip()), safe_only=True)
+                    if isinstance(raw_img, str) and raw_img.strip()
+                    else None
+                )
                 info = ContentInfo(
                     title=clean_text(str(res.get("title") or "")) or "Telegraph 文章",
                     content_type="article",
@@ -646,7 +658,7 @@ def _extract_telegraph(url: str) -> ContentItem:
                     author=clean_text(str(res.get("author_name") or "")) or None,
                     owner=clean_text(str(res.get("author_name") or "")) or None,
                     description=clean_text(str(res.get("description") or "")) or None,
-                    pic=upgrade_https(res.get("image_url")),
+                    pic=resolved_pic,
                     embed_url=page_url,
                     metadata={"views": res.get("views")},
                 )
@@ -660,7 +672,7 @@ def _extract_telegraph(url: str) -> ContentItem:
     article_el = soup.select_one("#_tl_editor") or soup.select_one(".tl_article_content") or soup.find("article")
     if article_el is None:
         raise VideoSummaryError("未能从 Telegraph 页面提取文章内容。")
-    blocks = rich_html_to_blocks(str(article_el), base_url="https://telegra.ph/")
+    blocks = rich_html_to_blocks(str(article_el), base_url=final_url or origin)
     text = blocks_to_full_text(blocks)
     if not text and not blocks:
         raise VideoSummaryError("Telegraph 页面正文为空。")
@@ -698,7 +710,7 @@ def _extract_telegram(url: str) -> ContentItem:
     author_el = soup.select_one(".tgme_widget_message_author_name") or soup.select_one(".tgme_widget_message_owner_name")
     author = clean_text(author_el.get_text()) if author_el else channel
     avatar_img = soup.select_one(".tgme_widget_message_user_photo img")
-    owner_pic = upgrade_https(avatar_img.get("src")) if avatar_img else None
+    owner_pic = upgrade_https(avatar_img.get("src"), safe_only=True) if avatar_img else None
 
     text_el = soup.select_one(".tgme_widget_message_text")
     blocks: list[dict[str, Any]] = []
@@ -711,11 +723,11 @@ def _extract_telegram(url: str) -> ContentItem:
         style = str(wrap.get("style") or "")
         bg = _BG_URL_RE.search(style)
         if bg:
-            photo_url = urllib.parse.urljoin("https://t.me/", bg.group(1))
-            if photo_url.startswith(("http://", "https://")):
+            photo_url = upgrade_https(urllib.parse.urljoin("https://t.me/", bg.group(1)), safe_only=True)
+            if photo_url:
                 photos.append(photo_url)
     for img in soup.select(".tgme_widget_message_photo img, .tgme_widget_message_document_thumb img"):
-        src = upgrade_https(img.get("src"))
+        src = upgrade_https(img.get("src"), safe_only=True)
         if src:
             photos.append(src)
     photos = dedupe_images(photos)

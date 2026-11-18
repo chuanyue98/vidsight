@@ -1119,3 +1119,82 @@ def test_webpage_max_bytes_limit_and_pre_br_handling(monkeypatch):
     bomb = zlib.compress(b"x" * 2048)
     with pytest.raises(VideoSummaryError, match="大小限制"):
         webpage._decompress_bytes(bomb, "deflate", max_bytes=1024)
+
+
+def test_global_universal_regressions(monkeypatch):
+    # 1. gallerydl excludes bit.ly / t.co / urlshortener category and propagates SSRF VideoSummaryError
+    assert not gallerydl.match("https://bit.ly/3xyz")
+    assert not gallerydl.match("https://t.co/abc")
+
+    class _ShortenerExt:
+        category = "urlshortener"
+        basecategory = ""
+
+    monkeypatch.setattr(gallerydl, "_find_extractor", lambda u: _ShortenerExt())
+    assert not gallerydl.match("https://tinyurl.com/abc")
+
+    import requests
+
+    sess = requests.Session()
+    gallerydl._install_safe_session_guard(sess)
+    req = requests.Request("GET", "http://127.0.0.1/secret").prepare()
+    with pytest.raises(VideoSummaryError, match="禁止访问"):
+        sess.send(req)
+
+    import gallery_dl.job as gdl_job
+
+    class _SSRFJob:
+        def __init__(self, url, file=None, resolve=4):
+            self.data_urls = []
+            self.data_post = []
+            self.data_meta = []
+            self.exception = VideoSummaryError("禁止访问本地或私有内网地址: 127.0.0.1")
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(gdl_job, "DataJob", _SSRFJob)
+    with pytest.raises(VideoSummaryError, match="禁止访问"):
+        gallerydl.extract("https://www.pixiv.net/en/artworks/999")
+
+    # 2. webpage rejects PDF/binary blobs, handles octet-stream .mp3, and delegates non-.rss feed via raw_bytes
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(b"%PDF-1.5\n1 0 obj\n", "https://example.com/doc.pdf", {"Content-Type": "application/pdf"}),
+    )
+    with pytest.raises(VideoSummaryError, match="暂不支持该链接的文件类型"):
+        webpage.extract("https://example.com/doc.pdf")
+
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(b"\x00\x01\x02\x03binary", "https://example.com/blob", {"Content-Type": "text/plain"}),
+    )
+    with pytest.raises(VideoSummaryError, match="暂不支持该链接的文件类型"):
+        webpage.extract("https://example.com/blob")
+
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(b"ID3", "https://cdn.example.com/track.mp3", {"Content-Type": "application/octet-stream"}),
+    )
+    oct_audio = webpage.extract("https://cdn.example.com/track.mp3")
+    assert oct_audio.info.content_type == "audio"
+
+    rss_xml = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>
+      <item><title>Custom URL Ep</title><link>https://example.com/ep1</link><description>Detailed show notes here</description></item>
+    </channel></rss>"""
+    monkeypatch.setattr(
+        webpage.urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _FakeHTTPResponse(rss_xml, "https://example.com/custom-feed", {"Content-Type": "application/rss+xml"}),
+    )
+    rss_item = webpage.extract("https://example.com/custom-feed")
+    assert rss_item.platform == "rss"
+    assert rss_item.info.title == "Custom URL Ep"
+
+    # 3. knowledge_qa maps meta.stackoverflow.com distinctly
+    site, origin = knowledge_qa._stackexchange_site("https://meta.stackoverflow.com/questions/123")
+    assert site == "meta.stackoverflow"
+    assert origin == "https://meta.stackoverflow.com"

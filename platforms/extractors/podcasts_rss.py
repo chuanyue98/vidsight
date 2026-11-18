@@ -81,6 +81,17 @@ def match_collection(url: str) -> bool:
     return _match_rss(url)
 
 
+def extract_rss_from_bytes(raw_bytes: bytes, url: str) -> ContentItem:
+    """Parse pre-fetched RSS/Atom XML bytes for non-feed URLs discovered via Content-Type."""
+    check_url_safety(url)
+    parsed = feedparser.parse(raw_bytes)
+    entries = getattr(parsed, "entries", None) or []
+    if not entries:
+        raise VideoSummaryError("RSS/Atom 订阅源中没有找到可用条目。")
+    feed = getattr(parsed, "feed", {}) or {}
+    return _rss_entry_to_item(entries[0], feed, url)
+
+
 def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     if _match_apple_podcasts(url):
         return _extract_apple_podcast(url)
@@ -156,14 +167,14 @@ def _entry_thumbnail(entry: Any, feed: Any) -> str | None:
     for key in ("image", "media_thumbnail"):
         val = entry.get(key)
         if isinstance(val, dict) and val.get("href"):
-            return upgrade_https(val["href"])
+            return upgrade_https(val["href"], safe_only=True)
         if isinstance(val, dict) and val.get("url"):
-            return upgrade_https(val["url"])
+            return upgrade_https(val["url"], safe_only=True)
         if isinstance(val, list) and val and isinstance(val[0], dict) and val[0].get("url"):
-            return upgrade_https(val[0]["url"])
+            return upgrade_https(val[0]["url"], safe_only=True)
     feed_img = feed.get("image") if isinstance(feed, dict) else getattr(feed, "image", None)
     if isinstance(feed_img, dict) and (feed_img.get("href") or feed_img.get("url")):
-        return upgrade_https(feed_img.get("href") or feed_img.get("url"))
+        return upgrade_https(feed_img.get("href") or feed_img.get("url"), safe_only=True)
     return None
 
 
@@ -323,7 +334,7 @@ def _extract_apple_podcast(url: str) -> ContentItem:
 
     show_name = clean_text(str(show.get("collectionName") or show.get("trackName") or "")) or f"Apple Podcasts #{pid}"
     artist = clean_text(str(show.get("artistName") or "")) or show_name
-    show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"))
+    show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"), safe_only=True)
     feed_url = str(show.get("feedUrl") or "").strip()
 
     target_ep: dict[str, Any] | None = None
@@ -343,8 +354,12 @@ def _extract_apple_podcast(url: str) -> ContentItem:
         )
         notes_text = blocks_to_full_text(blocks) or clean_text(notes_raw)
         duration_ms = target_ep.get("trackTimeMillis")
-        duration_sec = int(duration_ms // 1000) if isinstance(duration_ms, (int, float)) and duration_ms > 0 else None
-        pic = upgrade_https(target_ep.get("artworkUrl600") or target_ep.get("artworkUrl160")) or show_artwork
+        duration_sec = (
+            int(duration_ms // 1000)
+            if not isinstance(duration_ms, bool) and isinstance(duration_ms, (int, float)) and duration_ms > 0
+            else None
+        )
+        pic = upgrade_https(target_ep.get("artworkUrl600") or target_ep.get("artworkUrl160"), safe_only=True) or show_artwork
         source_url = f"https://podcasts.apple.com/podcast/id{pid}?i={ep_id}" if ep_id != pid else url
 
         info = ContentInfo(
@@ -398,7 +413,7 @@ def _extract_apple_podcast(url: str) -> ContentItem:
 def _extract_apple_podcast_collection(url: str) -> list[dict[str, Any]]:
     pid, _ = _parse_apple_podcast_ids(url)
     show, episodes = _lookup_itunes_podcast(pid)
-    show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"))
+    show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"), safe_only=True)
     feed_url = str(show.get("feedUrl") or "").strip()
 
     items: list[dict[str, Any]] = []
@@ -407,12 +422,16 @@ def _extract_apple_podcast_collection(url: str) -> list[dict[str, Any]]:
         if not ep_id:
             continue
         duration_ms = ep.get("trackTimeMillis")
-        duration = int(duration_ms // 1000) if isinstance(duration_ms, (int, float)) and duration_ms > 0 else None
+        duration = (
+            int(duration_ms // 1000)
+            if not isinstance(duration_ms, bool) and isinstance(duration_ms, (int, float)) and duration_ms > 0
+            else None
+        )
         items.append({
             "title": clean_text(str(ep.get("trackName") or "")) or f"单集 #{ep_id}",
             "url": f"https://podcasts.apple.com/podcast/id{pid}?i={ep_id}",
             "duration": duration,
-            "thumbnail": upgrade_https(ep.get("artworkUrl600") or ep.get("artworkUrl160")) or show_artwork,
+            "thumbnail": upgrade_https(ep.get("artworkUrl600") or ep.get("artworkUrl160"), safe_only=True) or show_artwork,
             "platform": "apple_podcasts",
             "external_id": str(ep_id),
         })

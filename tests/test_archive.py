@@ -445,3 +445,21 @@ def test_download_audio_direct_http_fast_path_and_fallback(tmp_path, monkeypatch
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10: AudioResp())
     with pytest.raises(VideoSummaryError, match="大小限制"):
         download_audio("https://cdn.example.com/too_big.mp3", tmp_path)
+
+
+def test_netease_lyric_song_skips_video_archive(tmp_path):
+    from unittest.mock import patch
+
+    from core.archive import archive_content
+
+    with patch("core.archive.build_ytdlp_download_command") as mock_ytdlp_cmd:
+        res = archive_content(
+            "https://music.163.com/song?id=1",
+            "netease",
+            "netease_song_1",
+            content_type="video",
+            images=None,
+            archive_base_dir=tmp_path,
+        )
+    mock_ytdlp_cmd.assert_not_called()
+    assert res["files"] == []

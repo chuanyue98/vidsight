@@ -186,12 +186,14 @@ def _blocks_plain_text(blocks: list[dict[str, Any]]) -> str:
 
 def _extract_direct_image(url: str) -> ContentItem:
     post_id = urllib.parse.urlparse(url).path.strip("/").split("/")[-1] or "image"
+    title = f"Reddit Image {post_id}"
     ocr_text = _maybe_ocr([url], referer="https://www.reddit.com/")
     blocks: list[dict[str, Any]] = [{"type": "image", "src": url}]
     if ocr_text:
         blocks.append({"type": "ocr_text", "text": ocr_text})
+    transcript_text = ocr_text or title
     info = ContentInfo(
-        title=f"Reddit Image {post_id}",
+        title=title,
         content_type="note",
         external_id=post_id,
         pic=url,
@@ -206,8 +208,8 @@ def _extract_direct_image(url: str) -> ContentItem:
         embed_url=url,
         images=[url],
         blocks=blocks,
-        transcript=[SubtitleLine(start=0, end=0, text=ocr_text)] if ocr_text else None,
-        transcript_source="text" if ocr_text else None,
+        transcript=[SubtitleLine(start=0, end=0, text=transcript_text)],
+        transcript_source="text",
         requires_asr=False,
     )
 
@@ -252,6 +254,8 @@ def _extract_single_image(post: dict[str, Any]) -> str | None:
     dest_url = _upgrade_https(post.get("url_overridden_by_dest") or post.get("url"))
     if dest_url and (_IMAGE_EXT_RE.search(dest_url) or url_has_domain(dest_url, "i.redd.it", "i.imgur.com")):
         return dest_url
+    if post.get("post_hint") != "image":
+        return None
     preview = post.get("preview")
     if isinstance(preview, dict) and isinstance(preview.get("images"), list) and preview["images"]:
         first = preview["images"][0]

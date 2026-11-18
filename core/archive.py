@@ -60,6 +60,7 @@ _DOCUMENT_ONLY_PLATFORMS = frozenset({
     "rss",
     "webpage",
 })
+_NON_VIDEO_ARCHIVE_PLATFORMS = _DOCUMENT_ONLY_PLATFORMS | {"netease", "acfun"}
 
 
 def safe_archive_id(external_id: str) -> str:
@@ -141,7 +142,7 @@ def archive_content(
             ct == "video"
             and not images
             and not is_non_video_douyin
-            and platform_lower not in _DOCUMENT_ONLY_PLATFORMS
+            and platform_lower not in _NON_VIDEO_ARCHIVE_PLATFORMS
         )
         if should_archive_video:
             video_out = archive_dir / "video.mp4"
