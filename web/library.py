@@ -729,7 +729,7 @@ def existing_analysis_records(ids: list[str], db_path: Path) -> dict[str, str]:
 _REUSABLE_FIELDS = ("id", "title", "owner", "platform", "source", "duration")
 
 
-def _is_reusable_summary(raw_summary: str | None) -> bool:
+def _is_reusable_summary(raw_summary: str | None, *, allow_raw: bool = False) -> bool:
     if raw_summary is None or not raw_summary.strip():
         return True
     parsed = _loads_json(raw_summary, None)
@@ -737,14 +737,18 @@ def _is_reusable_summary(raw_summary: str | None) -> bool:
         return False
     if "raw" in parsed:
         return False
+    if parsed.get("mode") == "raw":
+        return allow_raw
     if "overview" in parsed and not str(parsed.get("overview") or "").strip():
         return False
     return True
 
 
-def find_reusable_analysis(url: str, db_path: Path) -> dict[str, Any] | None:
+def find_reusable_analysis(
+    url: str, db_path: Path, *, allow_raw: bool = False
+) -> dict[str, Any] | None:
     """Return the saved record matching ``url`` (exact or trailing-slash variant),
-    skipping failed fallback summaries so retries are not stuck on cached errors."""
+    skipping failed fallback summaries (and raw extractions unless ``allow_raw=True``)."""
     url = url.strip()
     if not url.startswith(("http://", "https://")):
         return None
@@ -764,9 +768,14 @@ def find_reusable_analysis(url: str, db_path: Path) -> dict[str, Any] | None:
             candidates,
         ).fetchall()
     for row in rows:
-        if _is_reusable_summary(row["summary"]):
+        if _is_reusable_summary(row["summary"], allow_raw=allow_raw):
             return {k: row[k] for k in _REUSABLE_FIELDS}
     return None
+
+
+def find_existing_record_by_url(url: str, db_path: Path) -> dict[str, Any] | None:
+    """Return any valid saved record matching ``url`` (including ``mode == "raw"``)."""
+    return find_reusable_analysis(url, db_path, allow_raw=True)
 
 
 def find_reusable_local_analysis(entry_id: str, db_path: Path) -> dict[str, Any] | None:
@@ -1016,7 +1025,11 @@ def _first_usable_image(
 
 def _row_to_item(r: sqlite3.Row, archive_dir: Path | None = None) -> dict[str, Any]:
     summary_data = _loads_json(r["summary"], {})
+    if not isinstance(summary_data, dict):
+        summary_data = {}
     images_data = _loads_json(r["images_json"], [])
+    if not isinstance(images_data, list):
+        images_data = []
     platform = r["platform"] or infer_platform(r["source_url"], r["source"])
     pic = r["pic"]
     if _pic_file_missing(pic, archive_dir):
@@ -1172,12 +1185,24 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
             raise AnalysisNotFound(id)
 
         summary_data = _loads_json(row["summary"], {})
+        if not isinstance(summary_data, dict):
+            summary_data = {}
         lines_data = _loads_json(row["lines_json"], [])
+        if not isinstance(lines_data, list):
+            lines_data = []
         archive_data = _loads_json(row["archive_json"], None)
         blocks_data = _loads_json(row["blocks_json"], [])
+        if not isinstance(blocks_data, list):
+            blocks_data = []
         images_data = _loads_json(row["images_json"], [])
-        block_images = [b["src"] for b in blocks_data if b.get("type") == "image" and b.get("src")]
-        images_data = list(dict.fromkeys([*(images_data or []), *block_images]))
+        if not isinstance(images_data, list):
+            images_data = []
+        block_images = [
+            b["src"]
+            for b in blocks_data
+            if isinstance(b, dict) and b.get("type") == "image" and b.get("src")
+        ]
+        images_data = list(dict.fromkeys([*images_data, *block_images]))
         platform = row["platform"] or infer_platform(row["source_url"], row["source"])
         pic = row["pic"]
         if _pic_file_missing(pic, archive_dir):
@@ -1240,6 +1265,32 @@ def update_analysis_transcript(
             WHERE id = ?
             """,
             (plain_text, timestamped_text, json.dumps(lines, ensure_ascii=False), analysis_id),
+        )
+
+
+def update_analysis_blocks_and_transcript(
+    analysis_id: str,
+    plain_text: str,
+    timestamped_text: str,
+    lines: list[dict],
+    blocks: list[dict] | None,
+    db_path: Path,
+) -> None:
+    """Atomically update transcript text/lines and content blocks for a record."""
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE analyses
+            SET plain_text = ?, timestamped_text = ?, lines_json = ?, blocks_json = ?
+            WHERE id = ?
+            """,
+            (
+                plain_text,
+                timestamped_text,
+                json.dumps(lines, ensure_ascii=False),
+                json.dumps(blocks, ensure_ascii=False) if blocks is not None else None,
+                analysis_id,
+            ),
         )
 
 

@@ -53,6 +53,11 @@ Useful optional fields on the request body:
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `use_llm` | `true` | `false` skips server-side summarization; see Summarization Modes below |
+| `model` | server default | LLM model identifier (e.g. `deepseek-chat`, `gpt-4o`, `gemini-2.5-flash`) |
+| `model_modality` | `"auto"` | `"auto"`, `"text"`, `"vision"`, or `"video"` — controls multimodal image/keyframe/native-video understanding (with `allow_asr: false`, vision/video models can summarize without ASR) |
+| `allow_asr` | `true` | `false` disables Whisper/cloud ASR; multimodal models with a valid API key can still analyze media directly |
+| `enable_ocr` | `true` | `false` skips automatic OCR on images during extraction |
+| `extract_only` | `false` | `true` extracts raw platform content (`mode: "raw"`) and saves it without running ASR or LLM |
 | `custom_prompt` | `""` | Extra instructions merged into the summarization prompt |
 | `asr_model` | server default | Faster-Whisper model size for local transcription (e.g. `small`, `medium`, `large-v3-turbo`, `turbo`) |
 | `asr_language` | server default | Transcription language hint |
@@ -110,6 +115,53 @@ Fetch the finalized summary or transcript using the returned `record_id`. It is 
 
 ---
 
+## Workflow 1B: Raw Extraction & On-Demand Perception / Summarization
+
+When you want to inspect raw platform metadata, native subtitles/text, image URLs, and direct media links first — without running ASR or LLM — use the decoupled endpoints:
+
+### 1. Extract Raw Content
+
+```bash
+curl -s -X POST "$VIDSIGHT_BASE_URL/api/agent/extract" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
+  -d '{
+    "url": "https://www.xiaohongshu.com/explore/abc123",
+    "include_ocr": false,
+    "save_to_library": true,
+    "allow_archive": false,
+    "force": false
+  }'
+```
+
+Returns `{"extracted": { ... }, "saved_id": "xiaohongshu:abc123", "reused": false, "record": { ... }}` (`extracted` contains `platform`, `source_url`, `media_url`, `embed_url`, `info`, `images`, `blocks`, `native_transcript`, and `capabilities_needed`). When `save_to_library: true`, the record is stored with `summary.mode = "raw"` (subsequent `POST /api/agent/analyze` calls with `force: false` will still run full AI summarization instead of skipping on the raw placeholder, and `extract` with `force: false` will not overwrite an existing AI summary).
+
+### 2. Run On-Demand OCR on a Stored Record
+
+```bash
+curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/xiaohongshu:abc123/ocr" \
+  -H "Content-Type: application/json" \
+  -d '{"max_images": 10}'
+```
+
+Runs OCR on the record's images and idempotently updates `blocks` and `transcript` in the library.
+
+### 3. Summarize or Re-Summarize a Stored Record (Text or Multimodal)
+
+```bash
+curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/xiaohongshu:abc123/resummarize" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-4o",
+    "model_modality": "vision",
+    "api_key": "$LLM_API_KEY"
+  }'
+```
+
+Generates (or regenerates) the structured summary over the record's stored transcript and/or multimodal inputs (note images, archived video keyframes, or native video/audio depending on `model` / `model_modality`), and persists `summary` (including `input_modalities` when media inputs were used).
+
+---
+
 ## Workflow 2: Search the Content Library
 
 When asked what is already in the library, or to find previously analyzed content:
@@ -132,7 +184,7 @@ curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/bilibili:BV1xx411c7Xz/ask" \
   -d '{"question": "作者对开源模型的核心观点是什么？"}'
 ```
 
-Returns `{"answer": "...", "truncated": false}`. `truncated` is `true` when the transcript was too long for the model's input limit and its tail was dropped, so the answer may be based on incomplete content. Requires an LLM key on the server (or `api_key` in the body). Optional `history` field carries prior Q&A turns as `[{"role": "user", "content": "..."}, ...]`; only the last 6 are used.
+Returns `{"answer": "...", "truncated": false}`. `truncated` is `true` when the transcript was too long for the model's input limit and its tail was dropped, so the answer may be based on incomplete content. Requires an LLM key on the server (or `api_key` in the body). Optional `history` field carries prior Q&A turns as `[{"role": "user", "content": "..."}, ...]`; only the last 6 are used. Pass `"model"` / `"model_modality"` (e.g. `"vision"` or `"video"`) to answer questions about image-only or archived video records even when no transcript text is stored.
 
 Alternatively, fetch the transcript with `export/text` and answer in your own context — preferable when the question spans multiple records.
 

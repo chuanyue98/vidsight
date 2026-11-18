@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import inspect
 import io
-import json
 import logging
 import os
 import re
@@ -36,6 +36,7 @@ if _ROOT_ENV_FILE.is_file():
 
 import httpx
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -54,15 +55,18 @@ from core import (
     transcript_lines_to_timestamped_text,
 )
 from core.export import to_markdown, to_srt, to_text, to_vtt
+from core.llm_capabilities import resolve_model_capabilities
+from core.perception import prepare_vision_image_inputs, sample_video_keyframes
 from platforms import resolve_content
-from platforms.base import ContentInfo
 from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
 from web.agent import UploadTooLargeError, job_manager, max_upload_bytes, stream_upload_to_tempfile
 from web.agent import router as agent_router
 from web.analysis import (
+    _AUDIO_ONLY_SUFFIXES,
     AnalysisDependencies,
     AnalysisService,
+    ResummarizeInputError,
     sse_message,
     sweep_stale_asr_temp_dirs,
 )
@@ -130,14 +134,18 @@ from web.schemas import (
     AskRequest,
     BatchExportRequest,
     DeleteRequest,
+    ExtractRequest,
+    ModalityMode,
     ModelInstallRequest,
     ModelListRequest,
     ModelRemoveRequest,
+    OcrRecordRequest,
     PlaylistResolveRequest,
     ProofreadRequest,
     ReanalyzeRequest,
     RewriteCommitRequest,
     RewriteRequest,
+    SummarizeRecordRequest,
     SyncRequest,
     analyze_request_from_form,
 )
@@ -279,6 +287,15 @@ async def prepare_video_content_stream(
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+@app.post("/api/extract")
+async def extract_content(req: ExtractRequest, background_tasks: BackgroundTasks):
+    service = build_analysis_service()
+    try:
+        return await service.extract_only_url(req, background_tasks)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/transcript/extract")
 async def transcript_extract(http_request: Request, config: AnalyzeRequest):
     service = build_analysis_service()
@@ -342,52 +359,66 @@ async def get_config() -> dict[str, Any]:
     }
 
 
+@app.post("/api/analyses/{id}/ocr")
+async def ocr_record_endpoint(
+    id: str,
+    body: OcrRecordRequest = Body(default_factory=OcrRecordRequest),
+):
+    service = build_analysis_service()
+    try:
+        return await service.ocr_record(id, body)
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/analyses/{id}/resummarize")
 async def resummarize(
     id: str,
     api_key: str = "",
     model: str = DEFAULT_MODEL,
     temperature: float = 0.2,
+    model_modality: ModalityMode = "auto",
+    body: SummarizeRecordRequest | None = Body(default=None),
 ):
     try:
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 
-    lines_json = row.get("lines_json")
-    if not lines_json:
-        raise HTTPException(
-            status_code=400,
-            detail="该记录没有可重新总结的字幕内容",
-        )
-    lines_data = json.loads(lines_json)
-    lines = [SubtitleLine(**l) for l in lines_data]
-
-    info = ContentInfo(
-        title=row["title"],
-        owner=row["owner"],
-        description=row["description"],
-        pic=row["pic"],
-        duration=row["duration"],
-        external_id=row["id"],
-    )
-    config = AnalyzeRequest(url=row["source_url"], api_key=api_key, model=model, temperature=temperature)
+    base = body.model_dump() if body is not None else SummarizeRecordRequest().model_dump()
+    provided = body.model_fields_set if body is not None else set()
+    if api_key and "api_key" not in provided:
+        base["api_key"] = api_key
+    if model != DEFAULT_MODEL and "model" not in provided:
+        base["model"] = model
+    if temperature != 0.2 and "temperature" not in provided:
+        base["temperature"] = temperature
+    if model_modality != "auto" and "model_modality" not in provided:
+        base["model_modality"] = model_modality
 
     try:
-        if config.effective_api_key():
-            plain_text = transcript_lines_to_text(lines)
-            summary = await run_in_threadpool(summarize_with_llm, info, plain_text, config)
-            mode = "llm"
-        else:
-            summary = await run_in_threadpool(summarize_locally, info, lines)
-            mode = "local"
+        config = AnalyzeRequest(url=row.get("source_url") or "", **base)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+    service = build_analysis_service()
+    try:
+        summary, persisted_summary = await service.resummarize_record(
+            id, config, persist=False
+        )
+    except AnalysisNotFound:
+        raise HTTPException(status_code=404, detail="未找到该分析记录")
+    except ResummarizeInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except VideoSummaryError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
     await run_in_threadpool(
         repo_update_analysis_summary,
         id,
-        {**summary, "mode": mode, "llm_model": config.model if mode == "llm" else None},
+        persisted_summary,
         DB_PATH,
     )
     return {"status": "ok", "summary": summary}
@@ -448,15 +479,60 @@ async def ask_question(id: str, request: AskRequest):
     except AnalysisNotFound:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 
+    video = data.get("video") or {}
     context = (data.get("transcript") or {}).get("plain_text") or ""
-    if not context.strip():
-        raise HTTPException(status_code=400, detail="该记录没有可用于问答的文本内容")
-    title = (data.get("video") or {}).get("title") or ""
+    title = video.get("title") or ""
+
+    caps = resolve_model_capabilities(request.model, request.model_modality)
+    media_inputs: list[dict[str, Any]] = []
+    if caps.supports_images:
+        images = list(video.get("images") or [])
+        if images:
+            media_inputs = await run_in_threadpool(
+                prepare_vision_image_inputs,
+                images,
+                referer=video.get("source_url") or None,
+                archive_dir=ARCHIVE_DIR,
+            )
+        if not context.strip():
+            service = build_analysis_service()
+            archived_media = await run_in_threadpool(service._find_archived_media, id)
+            if (
+                archived_media is not None
+                and archived_media.suffix.lower() not in _AUDIO_ONLY_SUFFIXES
+            ):
+                media_inputs.extend(
+                    await run_in_threadpool(sample_video_keyframes, archived_media)
+                )
+
+    if not context.strip() and not media_inputs:
+        raise HTTPException(status_code=400, detail="该记录没有可用于问答的文本内容或图像媒体")
+
+    def _invoke_answer() -> tuple[str, bool]:
+        if not media_inputs:
+            return answer_question(title, context, question, request.history, request)
+        try:
+            params = inspect.signature(answer_question).parameters
+            accepts_media = "media_inputs" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_media = False
+        if accepts_media:
+            return answer_question(
+                title,
+                context,
+                question,
+                request.history,
+                request,
+                media_inputs=media_inputs,
+            )
+        if context.strip():
+            return answer_question(title, context, question, request.history, request)
+        raise VideoSummaryError("当前问答接口不支持无文本的多模态媒体输入")
 
     try:
-        answer, truncated = await run_in_threadpool(
-            answer_question, title, context, question, request.history, request
-        )
+        answer, truncated = await run_in_threadpool(_invoke_answer)
     except VideoSummaryError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return {"answer": answer, "truncated": truncated}
@@ -647,6 +723,7 @@ async def analyze_local(
     api_base: str = Form(DEFAULT_API_BASE),
     api_key: str = Form(""),
     model: str = Form(DEFAULT_MODEL),
+    model_modality: str = Form("auto"),
     temperature: float = Form(0.2),
     max_tokens: int = Form(4096),
     max_input_chars: int = Form(DEFAULT_MAX_INPUT_CHARS),
@@ -655,6 +732,7 @@ async def analyze_local(
     custom_prompt: str = Form(""),
     key_point_count: int = Form(0),
     show_emoji: bool = Form(False),
+    allow_asr: bool = Form(True),
     asr_model: str = Form(DEFAULT_ASR_MODEL),
     asr_language: str = Form(DEFAULT_ASR_LANGUAGE),
     asr_backend: str = Form(DEFAULT_ASR_BACKEND),
@@ -691,6 +769,7 @@ async def analyze_local(
         api_base=api_base,
         api_key=api_key,
         model=model,
+        model_modality=model_modality,
         temperature=temperature,
         max_tokens=max_tokens,
         max_input_chars=max_input_chars,
@@ -699,6 +778,7 @@ async def analyze_local(
         custom_prompt=custom_prompt,
         key_point_count=key_point_count,
         show_emoji=show_emoji,
+        allow_asr=allow_asr,
         asr_model=asr_model,
         asr_language=asr_language,
         asr_backend=asr_backend,
