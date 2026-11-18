@@ -113,7 +113,7 @@ def openai_chat_completion(
     api_base: str,
     api_key: str,
     model: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
     max_tokens: int | None,
     timeout: float = 60.0,
@@ -229,8 +229,20 @@ def openai_chat_completion(
     # A 200 response can still carry an error/usage-only body without choices;
     # surface it as a typed error instead of letting KeyError/IndexError escape.
     try:
-        content = res["choices"][0]["message"]["content"]
-        if not isinstance(content, str) or not content.strip():
+        raw_content = res["choices"][0]["message"]["content"]
+        if isinstance(raw_content, list):
+            parts: list[str] = []
+            for item in raw_content:
+                if isinstance(item, str):
+                    parts.append(item)
+                elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+            content = "".join(parts)
+        elif isinstance(raw_content, str):
+            content = raw_content
+        else:
+            raise ValueError("missing text content")
+        if not content.strip():
             raise ValueError("missing text content")
         return content
     except (KeyError, IndexError, TypeError, ValueError) as exc:
@@ -249,7 +261,7 @@ def call_llm(
     api_base: str = "",
     api_key: str = "",
     model: str = "",
-    messages: list[dict[str, str]] | None = None,
+    messages: list[dict[str, Any]] | None = None,
     temperature: float = 0.3,
     max_tokens: int | None = None,
     timeout: float = 60.0,
@@ -329,10 +341,47 @@ def is_document(info: ContentInfo) -> bool:
     return (info.content_type or "video") in DOCUMENT_TYPES
 
 
+def _build_user_message_content(
+    prompt_text: str,
+    media_inputs: list[dict[str, Any]] | None = None,
+) -> str | list[dict[str, Any]]:
+    """Build OpenAI chat ``content``: plain string for text-only, content list for multimodal."""
+    if not media_inputs:
+        return prompt_text
+    return [{"type": "text", "text": prompt_text}, *media_inputs]
+
+
+def _detect_input_modalities(
+    transcript_text: str,
+    media_inputs: list[dict[str, Any]] | None,
+) -> list[str]:
+    """Record unique input modalities in order of appearance."""
+    modalities: list[str] = []
+    if (transcript_text or "").strip():
+        modalities.append("text")
+    seen = set(modalities)
+    for item in media_inputs or []:
+        if not isinstance(item, dict):
+            continue
+        item_type = str(item.get("type") or "").strip().lower()
+        if item_type == "image_url" and "image" not in seen:
+            modalities.append("image")
+            seen.add("image")
+        elif item_type == "video_url" and "video" not in seen:
+            modalities.append("video")
+            seen.add("video")
+        elif item_type == "input_audio" and "audio" not in seen:
+            modalities.append("audio")
+            seen.add("audio")
+    return modalities
+
+
 def _summarize_long(
     info: ContentInfo,
     chunks: list[str],
     config: AnalyzeRequest,
+    *,
+    media_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Map-reduce for transcripts longer than ``max_input_chars``.
 
@@ -350,8 +399,17 @@ def _summarize_long(
     partials: list[dict[str, Any]] = [None] * len(chunks)  # type: ignore
 
     def _worker(idx: int, chunk: str) -> tuple[int, dict[str, Any]]:
-        prompt, kind_label = _build_summary_prompt(info, chunk, config)
-        res = _call_llm_and_parse(prompt, kind_label, config, info)
+        # Attach media inputs only to the first chunk to avoid redundant token/payload cost.
+        if media_inputs and idx == 0:
+            prompt, kind_label = _build_summary_prompt(
+                info, chunk, config, has_media_inputs=True
+            )
+            res = _call_llm_and_parse(
+                prompt, kind_label, config, info, media_inputs=media_inputs
+            )
+        else:
+            prompt, kind_label = _build_summary_prompt(info, chunk, config)
+            res = _call_llm_and_parse(prompt, kind_label, config, info)
         return idx, res
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -428,10 +486,22 @@ def _build_summary_prompt(
     info: ContentInfo,
     full_transcript: str,
     config: AnalyzeRequest,
+    has_media_inputs: bool = False,
 ) -> tuple[str, str]:
     additional_req = f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
     count_text = f"{config.key_point_count} 个" if config.key_point_count > 0 else "5-10 个"
     emoji_rule = "每条要点中加入一个贴切的 emoji。" if config.show_emoji else ""
+    has_text = bool((full_transcript or "").strip())
+    effective_transcript = (
+        "（无文本/字幕内容，请直接根据附带的图片或视频画面理解并生成结构化总结）"
+        if (not has_text and has_media_inputs)
+        else full_transcript
+    )
+    media_note = (
+        "你还将直接看到附带的图片/视频画面，请结合画面中的文字、图表与视觉信息进行总结，但只依据实际看到/读到的内容，不要编造。\n"
+        if has_media_inputs
+        else ""
+    )
 
     if is_document(info):
         kind_label = "图文内容"
@@ -439,9 +509,9 @@ def _build_summary_prompt(
 标题：{info.title}
 作者：{info.author or info.owner or "未知"}
 描述：{info.description or "无"}
-
+{media_note}
 正文内容：
-{full_transcript}
+{effective_transcript}
 
 请严格按以下 JSON 格式输出，不要包含任何额外文字：
 {{
@@ -466,7 +536,7 @@ def _build_summary_prompt(
         kind_label = "音频/播客" if is_audio else "视频"
         media_word = "音频/播客" if is_audio else "视频"
         title_label = "音频标题" if is_audio else "视频标题"
-        has_timestamps = bool(TIMESTAMP_MARK_RE.search(full_transcript))
+        has_timestamps = bool(TIMESTAMP_MARK_RE.search(effective_transcript))
         if has_timestamps:
             timestamp_note = f"转写内容中的 [mm:ss] 标记表示该句在{media_word}中的开始时间。\n"
             key_points_example = '"[02:35] 核心要点1", "[08:12] 核心要点2", ...'
@@ -482,21 +552,29 @@ def _build_summary_prompt(
             chapter_rule = (
                 "`chapter_outline` 按内容划分章节；转写中没有时间戳，"
                 "`timestamp` 一律留空字符串，不要编造时间。"
+                if has_text
+                else "`chapter_outline` 按内容划分章节；`timestamp` 一律留空字符串，不要编造时间。"
             )
+        chapter_ts_example = "mm:ss" if has_timestamps else ""
+        asr_rule = (
+            "\n7. 转写来自语音识别，可能包含错别字或断句错误，请在总结中自行纠正，无需说明。"
+            if has_text
+            else ""
+        )
         merged_prompt = f"""请为以下{media_word}内容生成结构化总结。
 {title_label}：{info.title}
 作者：{info.author or info.owner or "未知"}
 描述：{info.description or "无"}
-{timestamp_note}
+{timestamp_note}{media_note}
 转写内容：
-{full_transcript}
+{effective_transcript}
 
 请严格按以下 JSON 格式输出，不要包含任何额外文字：
 {{
   "title": "{title_label}",
   "overview": "500字以内的核心内容综述",
   "key_points": [{key_points_example}],
-  "chapter_outline": [{{ "timestamp": "mm:ss", "title": "章节标题", "summary": "章节简述" }}, ...],
+  "chapter_outline": [{{ "timestamp": "{chapter_ts_example}", "title": "章节标题", "summary": "章节简述" }}, ...],
   "keywords": ["关键词1", "关键词2", ...],
   "action_items": ["待办事项或建议1", ...]
 }}
@@ -507,8 +585,7 @@ def _build_summary_prompt(
 3. {key_point_rule}
 4. {chapter_rule}
 5. `keywords` 提供 5-8 个标签。
-6. `action_items` 基于{media_word}内容给出 3-5 条实际操作建议或深入思考。
-7. 转写来自语音识别，可能包含错别字或断句错误，请在总结中自行纠正，无需说明。{additional_req}
+6. `action_items` 基于{media_word}内容给出 3-5 条实际操作建议或深入思考。{asr_rule}{additional_req}
 """
     return merged_prompt, kind_label
 
@@ -518,7 +595,9 @@ def _call_llm_and_parse(
     kind_label: str,
     config: AnalyzeRequest,
     info: ContentInfo,
+    media_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    user_content = _build_user_message_content(merged_prompt, media_inputs)
     content = call_llm(
         api_base=config.api_base,
         api_key=config.effective_api_key(),
@@ -528,7 +607,7 @@ def _call_llm_and_parse(
                 "role": "system",
                 "content": f"你是一个严谨的中文{kind_label}总结助手。只输出严格 JSON。",
             },
-            {"role": "user", "content": merged_prompt},
+            {"role": "user", "content": user_content},
         ],
         temperature=config.temperature,
         max_tokens=config.max_tokens,
@@ -564,7 +643,20 @@ def summarize_with_llm(
     info: ContentInfo,
     transcript_text: str,
     config: AnalyzeRequest,
+    *,
+    media_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    if not (transcript_text or "").strip() and media_inputs:
+        merged_prompt, kind_label = _build_summary_prompt(
+            info, "", config, has_media_inputs=True
+        )
+        result = _call_llm_and_parse(
+            merged_prompt, kind_label, config, info, media_inputs=media_inputs
+        )
+        result["truncated_input"] = False
+        result["input_modalities"] = _detect_input_modalities(transcript_text, media_inputs)
+        return result
+
     chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
     truncated_input = len(chunks) > MAX_SUMMARY_CHUNKS
     if truncated_input:
@@ -576,13 +668,26 @@ def summarize_with_llm(
         chunks = chunks[:MAX_SUMMARY_CHUNKS]
     joined = "\n\n".join(chunks)
     if len(joined) <= config.max_input_chars:
-        merged_prompt, kind_label = _build_summary_prompt(info, joined, config)
-        result = _call_llm_and_parse(merged_prompt, kind_label, config, info)
+        if media_inputs:
+            merged_prompt, kind_label = _build_summary_prompt(
+                info, joined, config, has_media_inputs=True
+            )
+            result = _call_llm_and_parse(
+                merged_prompt, kind_label, config, info, media_inputs=media_inputs
+            )
+        else:
+            merged_prompt, kind_label = _build_summary_prompt(info, joined, config)
+            result = _call_llm_and_parse(merged_prompt, kind_label, config, info)
     else:
-        result = _summarize_long(info, chunks, config)
+        if media_inputs:
+            result = _summarize_long(info, chunks, config, media_inputs=media_inputs)
+        else:
+            result = _summarize_long(info, chunks, config)
     # Surfaced to the UI so an extremely long transcript reads as "summary covers
     # the first N chars" instead of silently answering as if nothing was dropped.
     result["truncated_input"] = truncated_input
+    if media_inputs:
+        result["input_modalities"] = _detect_input_modalities(transcript_text, media_inputs)
     return result
 
 
@@ -592,6 +697,8 @@ def answer_question(
     question: str,
     history: list[dict[str, str]],
     config: Any,
+    *,
+    media_inputs: list[dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
     """Answer a question grounded ONLY in a single record's transcript/body.
 
@@ -606,14 +713,33 @@ def answer_question(
     full_text = transcript_text or ""
     truncated = len(full_text) > config.max_input_chars
     context = full_text[: config.max_input_chars]
-    system = (
-        "你是一个严谨的内容问答助手。只能依据用户提供的内容回答问题；"
-        "如果内容中没有相关信息，请明确说明无法从内容中找到答案，不要编造。"
-        "回答使用简洁的中文。"
-    )
-    messages: list[dict[str, str]] = [
+    if media_inputs:
+        system = (
+            "你是一个严谨的内容问答助手。只能依据用户提供的文本与附带的图片/视频画面回答问题；"
+            "如果内容中没有相关信息，请明确说明无法从内容中找到答案，不要编造。"
+            "回答使用简洁的中文。"
+        )
+        if context.strip():
+            context_prompt = (
+                f"以下是《{title or '该内容'}》的转写/正文内容（附带媒体画面）：\n\n{context}"
+            )
+        else:
+            context_prompt = (
+                f"以下是《{title or '该内容'}》附带的图片/视频媒体内容"
+                "（无文本/字幕内容），请结合画面回答问题。"
+            )
+    else:
+        system = (
+            "你是一个严谨的内容问答助手。只能依据用户提供的内容回答问题；"
+            "如果内容中没有相关信息，请明确说明无法从内容中找到答案，不要编造。"
+            "回答使用简洁的中文。"
+        )
+        context_prompt = f"以下是《{title or '该内容'}》的转写/正文内容：\n\n{context}"
+
+    user_context_content = _build_user_message_content(context_prompt, media_inputs)
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
-        {"role": "user", "content": f"以下是《{title or '该内容'}》的转写/正文内容：\n\n{context}"},
+        {"role": "user", "content": user_context_content},
     ]
     # Carry a short conversation tail so follow-up questions keep context.
     for turn in (history or [])[-6:]:

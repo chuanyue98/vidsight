@@ -8,6 +8,8 @@ from typing import Any, Literal
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+ModalityMode = Literal["auto", "text", "vision", "video"]
+
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_ASR_MODEL = "base"
@@ -83,6 +85,7 @@ class AnalyzeRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
+    model_modality: ModalityMode = "auto"
     temperature: float = Field(0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(4096, ge=1, le=32768)
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
@@ -96,7 +99,9 @@ class AnalyzeRequest(BaseModel):
     work_dir: str = ""
     keep_files: bool = False
     allow_asr: bool = True
+    enable_ocr: bool = True
     allow_archive: bool = False
+    extract_only: bool = False
     custom_prompt: str = ""
     zhihu_cookies: str = ""
     force_asr: bool = False
@@ -186,6 +191,7 @@ class AskRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
+    model_modality: ModalityMode = "auto"
     temperature: float = Field(0.3, ge=0.0, le=2.0)
     max_tokens: int = Field(2048, ge=1, le=32768)
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
@@ -317,6 +323,7 @@ class ReanalyzeRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
     api_key: str = ""
     model: str = DEFAULT_MODEL
+    model_modality: ModalityMode = "auto"
     temperature: float = Field(0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(4096, ge=1, le=32768)
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
@@ -328,7 +335,9 @@ class ReanalyzeRequest(BaseModel):
     asr_api_base: str = DEFAULT_ASR_API_BASE
     asr_api_key: str = ""
     allow_asr: bool = True
+    enable_ocr: bool = True
     allow_archive: bool = False
+    extract_only: bool = False
     custom_prompt: str = ""
     zhihu_cookies: str = ""
     force_asr: bool = False
@@ -377,3 +386,55 @@ class ModelInstallRequest(BaseModel):
 
 class ModelRemoveRequest(BaseModel):
     model_id: str
+
+
+class ExtractRequest(BaseModel):
+    """Extract raw platform content without running LLM summarization."""
+
+    url: str
+    zhihu_cookies: str = ""
+    include_ocr: bool = False
+    save_to_library: bool = False
+    allow_archive: bool = False
+    force: bool = False
+
+
+class SummarizeRecordRequest(BaseModel):
+    """Run on-demand LLM summarization over an already extracted/stored record."""
+
+    use_llm: bool = True
+    api_base: str = DEFAULT_API_BASE
+    api_key: str = ""
+    model: str = DEFAULT_MODEL
+    model_modality: ModalityMode = "auto"
+    temperature: float = Field(0.2, ge=0.0, le=2.0)
+    max_tokens: int = Field(4096, ge=1, le=32768)
+    max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
+    chunk_chars: int = Field(DEFAULT_CHUNK_CHARS, ge=10, le=50000)
+    request_timeout: float = Field(60.0, ge=1.0, le=600.0)
+    custom_prompt: str = ""
+    key_point_count: int = 0
+    show_emoji: bool = False
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("model cannot be empty")
+        return s
+
+    @field_validator("api_base")
+    @classmethod
+    def _validate_api_base(cls, v: str) -> str:
+        return validate_api_base(v)
+
+    def effective_api_key(self) -> str:
+        return resolve_api_key(self.api_key, self.api_base)
+
+
+class OcrRecordRequest(BaseModel):
+    """Run on-demand OCR over images of a stored record."""
+
+    zhihu_cookies: str = ""
+    max_images: int = Field(10, ge=1, le=30)
