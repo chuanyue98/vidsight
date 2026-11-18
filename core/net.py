@@ -24,12 +24,15 @@ from core.models import VideoSummaryError
 from core.textproc import normalize_url
 
 _ALLOWED_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"})
+_DIRECT_AUDIO_SUFFIXES = frozenset({".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac"})
 _NON_VIDEO_SUFFIXES = frozenset({".xml", ".json", ".part", ".ytdl", ".srt", ".vtt", ".ass", ".jpg", ".jpeg", ".png", ".webp"})
+_ORIG_URLOPEN = urllib.request.urlopen
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
 MAX_TEXT_FETCH_BYTES = 10 * 1024 * 1024  # 10MB limit for HTML/text fetch
+MAX_AUDIO_DOWNLOAD_BYTES = 512 * 1024 * 1024  # 512MB safety cap for direct audio downloads
 
 # Media downloads run in executor threads; before these limits a hung
 # yt-dlp (dead CDN, stalled socket) occupied its thread forever. The
@@ -39,18 +42,34 @@ MAX_TEXT_FETCH_BYTES = 10 * 1024 * 1024  # 10MB limit for HTML/text fetch
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 1800.0
 DEFAULT_STALL_TIMEOUT_SECONDS = 900.0
 
-
-def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
-    args = ["--user-agent", user_agent]
-    if url_has_domain(url, "bilibili.com", "b23.tv"):
-        args.extend(["--add-header", "Referer:https://www.bilibili.com/"])
+_PLATFORM_REFERERS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("bilibili.com", "b23.tv"), "https://www.bilibili.com/"),
     # douyinvod.com is the CDN host on signed play_addr URLs; it does not
     # contain the substring "douyin.com", so it needs naming here explicitly or
     # the media download goes out with no Referer at all.
-    elif url_has_domain(url, "douyin.com", "douyinvod.com"):
-        args.extend(["--add-header", "Referer:https://www.douyin.com/"])
-    elif url_has_domain(url, "x.com", "twitter.com"):
-        args.extend(["--add-header", "Referer:https://x.com/"])
+    (("douyin.com", "douyinvod.com"), "https://www.douyin.com/"),
+    (("x.com", "twitter.com"), "https://x.com/"),
+    (("weibo.com", "weibo.cn", "weibocdn.com"), "https://weibo.com/"),
+    (("xiaohongshu.com", "xhscdn.com"), "https://www.xiaohongshu.com/"),
+    (("xiaoyuzhoufm.com",), "https://www.xiaoyuzhoufm.com/"),
+    (("kuaishou.com",), "https://www.kuaishou.com/"),
+    (("instagram.com",), "https://www.instagram.com/"),
+    (("tiktok.com",), "https://www.tiktok.com/"),
+)
+
+
+def _referer_for_url(url: str) -> str | None:
+    for domains, referer in _PLATFORM_REFERERS:
+        if url_has_domain(url, *domains):
+            return referer
+    return None
+
+
+def ytdlp_request_args(url: str, user_agent: str = USER_AGENT) -> list[str]:
+    args = ["--user-agent", user_agent]
+    referer = _referer_for_url(url)
+    if referer:
+        args.extend(["--add-header", f"Referer:{referer}"])
     return args
 
 
@@ -165,6 +184,43 @@ def check_url_safety(url: str) -> None:
     host = parsed.hostname
     if host and is_private_or_local_host(host):
         raise VideoSummaryError(f"禁止访问本地或私有内网地址: {host}")
+
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate redirect targets for SSRF before connecting and strip sensitive headers cross-host."""
+
+    def __init__(self, origin_host: str) -> None:
+        super().__init__()
+        self._origin_host = origin_host.lower()
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        check_url_safety(newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            new_host = (urllib.parse.urlparse(newurl).hostname or "").lower()
+            if new_host != self._origin_host:
+                for hdr_dict in (redirected.headers, redirected.unredirected_hdrs):
+                    for key in list(hdr_dict.keys()):
+                        if key.lower() in ("cookie", "authorization"):
+                            hdr_dict.pop(key, None)
+        return redirected
+
+
+def safe_urlopen(request: urllib.request.Request, timeout: float = 20) -> Any:
+    """Open *request* with pre-redirect SSRF validation when urlopen is unpatched."""
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    origin_host = urllib.parse.urlparse(request.full_url).hostname or ""
+    opener = urllib.request.build_opener(SafeRedirectHandler(origin_host))
+    return opener.open(request, timeout=timeout)
 
 
 def decode_text_bytes(data: bytes, charset: str | None = "utf-8") -> str:
@@ -394,6 +450,85 @@ def run_command_with_progress(
         raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
 
 
+def _try_direct_audio_download(
+    url: str,
+    work_dir: Path,
+    progress_callback: Callable[[float, float], None] | None = None,
+) -> Path | None:
+    """Fast path for direct audio URLs; returns None to let callers fall back to yt-dlp."""
+    suffix = Path(urllib.parse.urlparse(url).path).suffix.lower()
+    if suffix not in _DIRECT_AUDIO_SUFFIXES:
+        return None
+
+    headers: dict[str, str] = {"User-Agent": USER_AGENT}
+    referer = _referer_for_url(url)
+    if referer:
+        headers["Referer"] = referer
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    dest = work_dir / f"audio{suffix}"
+    partial: Path | None = None
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with safe_urlopen(req, timeout=10) as response:
+            geturl = getattr(response, "geturl", None)
+            raw_final = geturl() if callable(geturl) else url
+            final_url = raw_final if isinstance(raw_final, str) and raw_final else url
+            # Never pass an SSRF-unsafe redirect target to the yt-dlp fallback.
+            check_url_safety(final_url)
+
+            resp_headers = getattr(response, "headers", None)
+            content_type = ""
+            total_bytes = 0.0
+            get_hdr = getattr(resp_headers, "get", None)
+            if callable(get_hdr):
+                raw_ct = get_hdr("Content-Type") or get_hdr("content-type") or ""
+                if isinstance(raw_ct, str):
+                    content_type = raw_ct.lower().split(";", 1)[0].strip()
+                raw_len = get_hdr("Content-Length") or get_hdr("content-length") or ""
+                if isinstance(raw_len, (str, int)):
+                    try:
+                        total_bytes = float(raw_len)
+                    except ValueError:
+                        total_bytes = 0.0
+            if content_type.startswith("text/") or content_type in (
+                "application/json",
+                "application/xhtml+xml",
+            ):
+                return None
+            if total_bytes > MAX_AUDIO_DOWNLOAD_BYTES:
+                raise VideoSummaryError(
+                    f"音频文件超过 {MAX_AUDIO_DOWNLOAD_BYTES // 1024 // 1024}MB 大小限制: {url}"
+                )
+
+            with tempfile.NamedTemporaryFile(
+                dir=work_dir, prefix=".audio.", suffix=".part", delete=False
+            ) as handle:
+                partial = Path(handle.name)
+                downloaded = 0
+                while chunk := response.read(_DOWNLOAD_CHUNK):
+                    downloaded += len(chunk)
+                    if downloaded > MAX_AUDIO_DOWNLOAD_BYTES:
+                        raise VideoSummaryError(
+                            f"音频文件超过 {MAX_AUDIO_DOWNLOAD_BYTES // 1024 // 1024}MB 大小限制: {url}"
+                        )
+                    handle.write(chunk)
+                    if progress_callback is not None and total_bytes > 0:
+                        progress_callback(float(downloaded), total_bytes)
+
+            if downloaded <= 0:
+                return None
+            partial.replace(dest)
+            return dest
+    except VideoSummaryError:
+        raise
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError):
+        return None
+    finally:
+        if partial is not None:
+            partial.unlink(missing_ok=True)
+
+
 def download_audio(
     url: str,
     work_dir: Path,
@@ -403,6 +538,9 @@ def download_audio(
         raise VideoSummaryError("URL 不能为空")
     url = normalize_url(url)
     check_url_safety(url)
+    direct = _try_direct_audio_download(url, work_dir, progress_callback=progress_callback)
+    if direct is not None:
+        return direct
     output_template = str(work_dir / "audio.%(ext)s")
     command = build_ytdlp_download_command(
         url,

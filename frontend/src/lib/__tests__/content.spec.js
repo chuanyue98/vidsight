@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   renderInlineMarkdown, escapeHtml, formatDuration, formatDate,
-  platformLabel, contentTypeLabel, isDocument, isDocumentItem,
+  platformLabel, contentTypeLabel, computeCategory, isDocument, isDocumentItem,
   firstImage, displayTitle, extractFirstUrl, isCollectionUrl,
 } from "../content.js";
 
@@ -140,18 +140,24 @@ describe("platformLabel", () => {
     expect(platformLabel({ source: "bilibili" })).toBe("B站");
   });
 
-  it("returns label for youtube and netease", () => {
+  it("returns label for youtube, netease, and new CN/global platforms (case-insensitive)", () => {
     expect(platformLabel({ platform: "youtube" })).toBe("YouTube");
     expect(platformLabel({ platform: "Youtube" })).toBe("YouTube");
     expect(platformLabel({ platform: "netease" })).toBe("网易云");
+    expect(platformLabel({ platform: "weibo" })).toBe("微博");
+    expect(platformLabel({ platform: "xiaoyuzhou" })).toBe("小宇宙");
+    expect(platformLabel({ platform: "github" })).toBe("GitHub");
+    expect(platformLabel({ platform: "reddit" })).toBe("Reddit");
+    expect(platformLabel({ platform: "dailymotion" })).toBe("Dailymotion");
+    expect(platformLabel({ platform: "Vimeo" })).toBe("Vimeo");
   });
 
   it("returns platform value as fallback if not in labels", () => {
-    expect(platformLabel({ platform: "dailymotion" })).toBe("dailymotion");
+    expect(platformLabel({ platform: "unknown_platform_xyz" })).toBe("unknown_platform_xyz");
   });
 
   it("returns source value as fallback if platform not in labels", () => {
-    expect(platformLabel({ source: "vimeo" })).toBe("vimeo");
+    expect(platformLabel({ source: "unknown_source_xyz" })).toBe("unknown_source_xyz");
   });
 
   it("returns 未知 when nothing matches", () => {
@@ -164,12 +170,23 @@ describe("contentTypeLabel", () => {
   it("returns label for known types", () => {
     expect(contentTypeLabel({ content_type: "article" })).toBe("文章");
     expect(contentTypeLabel({ content_type: "video" })).toBe("视频");
+    expect(contentTypeLabel({ content_type: "audio" })).toBe("音频");
   });
 
   it("returns 视频 for unknown types", () => {
     expect(contentTypeLabel({ content_type: "podcast" })).toBe("视频");
     expect(contentTypeLabel({})).toBe("视频");
     expect(contentTypeLabel(null)).toBe("视频");
+  });
+});
+
+describe("computeCategory", () => {
+  it("computes audio and multi-platform categories", () => {
+    expect(computeCategory("xiaoyuzhou", "audio", "")).toBe("小宇宙音频");
+    expect(computeCategory("netease", "audio", "")).toBe("网易云音乐");
+    expect(computeCategory("netease", "video", "")).toBe("网易云音乐");
+    expect(computeCategory("github", "article", "")).toBe("GitHub文章");
+    expect(computeCategory("Youtube", "video", "")).toBe("YouTube视频");
   });
 });
 
@@ -246,6 +263,16 @@ describe("isCollectionUrl", () => {
     // 从主页复制的单条笔记链接：/user/profile/{userId}/{noteId}
     expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/6959e9a3000000000300d3d9/6a7b08d400000000280091d8?xsec_token=abc")).toBe(false);
     expect(isCollectionUrl("https://www.xiaohongshu.com/user/profile/abc/def/extra")).toBe(false);
+  });
+
+  it("detects xiaoyuzhou podcasts, apple podcast shows, and RSS feeds", () => {
+    expect(isCollectionUrl("https://www.xiaoyuzhoufm.com/podcast/6022a1b2")).toBe(true);
+    expect(isCollectionUrl("https://www.xiaoyuzhoufm.com/episode/ep123")).toBe(false);
+    expect(isCollectionUrl("https://podcasts.apple.com/us/podcast/show/id123456")).toBe(true);
+    expect(isCollectionUrl("https://podcasts.apple.com/us/podcast/show/id123456?i=10001")).toBe(false);
+    expect(isCollectionUrl("https://example.com/feed.xml")).toBe(true);
+    expect(isCollectionUrl("https://example.com/blog/rss")).toBe(true);
+    expect(isCollectionUrl("https://example.com/blog/post-1")).toBe(false);
   });
 
   it("rejects single-video and other URLs", () => {

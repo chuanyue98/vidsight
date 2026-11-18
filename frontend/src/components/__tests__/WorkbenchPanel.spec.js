@@ -7,6 +7,8 @@ vi.mock("../../lib/ui.js", () => ({
   notify: vi.fn(),
   copyToClipboard: vi.fn(),
   confirmDialog: vi.fn(() => Promise.resolve(true)),
+  openUrl: vi.fn(),
+  notifyImageLoadFailed: vi.fn(),
 }));
 vi.mock("../../lib/api.js", () => ({
   syncAnalysis: vi.fn(),
@@ -19,7 +21,7 @@ vi.mock("../../lib/api.js", () => ({
 }));
 vi.mock("../../lib/debug.js", () => ({ debugLog: vi.fn() }));
 
-import { notify, copyToClipboard, confirmDialog } from "../../lib/ui.js";
+import { notify, copyToClipboard, confirmDialog, openUrl } from "../../lib/ui.js";
 import { syncAnalysis, getAnalysisConfig, proofreadSubtitles, deleteAnalyses } from "../../lib/api.js";
 import { debugLog } from "../../lib/debug.js";
 
@@ -381,6 +383,99 @@ describe("WorkbenchPanel", () => {
     wrapper.vm.handlePlayerMessage({ origin: new URL(iframe.src).origin, source: iframe.contentWindow, data });
     await flushPromises();
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
+  });
+
+  it("renders audio player card with cover and <audio> for archived or remote audio", async () => {
+    const data = makeData({
+      video: {
+        ...VIDEO_BASE,
+        platform: "xiaoyuzhou",
+        content_type: "audio",
+        pic: "https://cdn.example.com/cover.jpg",
+        media_url: "https://media.xyzcdn.net/ep1.mp3",
+        source_url: "https://www.xiaoyuzhoufm.com/episode/1",
+        embed_url: "https://www.xiaoyuzhoufm.com/episode/1",
+      },
+    });
+    const wrapper = mountPanel({ videoId: "v1", data });
+    expect(wrapper.get("#wb-player-wrap").classes()).toContain("is-audio");
+    const audio = wrapper.get("#local-audio");
+    expect(audio.attributes("src")).toBe("https://media.xyzcdn.net/ep1.mp3");
+    expect(wrapper.get(".vs-audio-cover").attributes("src")).toBe("https://cdn.example.com/cover.jpg");
+
+    // Archived audio path takes precedence over remote media_url
+    await wrapper.setProps({
+      data: makeData({
+        video: data.video,
+        archive: { files: [{ type: "audio", path: "/static/archives/ep1/audio.mp3" }] },
+      }),
+    });
+    expect(wrapper.get("#local-audio").attributes("src")).toBe("/static/archives/ep1/audio.mp3");
+  });
+
+  it("renders direct <video> for direct .mp4 media_url and preview card for non-embeddable external video", async () => {
+    const directData = makeData({
+      video: {
+        ...VIDEO_BASE,
+        platform: "weibo",
+        content_type: "video",
+        media_url: "https://f.video.weibocdn.com/clip.mp4",
+        source_url: "https://weibo.com/tv/show/1",
+        embed_url: "https://weibo.com/tv/show/1",
+      },
+    });
+    const wDirect = mountPanel({ videoId: "v1", data: directData });
+    expect(wDirect.get("#local-video").attributes("src")).toBe("https://f.video.weibocdn.com/clip.mp4");
+
+    const externalData = makeData({
+      video: {
+        ...VIDEO_BASE,
+        platform: "instagram",
+        content_type: "video",
+        pic: "https://cdn.example.com/ig.jpg",
+        media_url: "https://www.instagram.com/reel/abc/",
+        source_url: "https://www.instagram.com/reel/abc/",
+        embed_url: "https://www.instagram.com/reel/abc/",
+      },
+    });
+    const wExt = mountPanel({ videoId: "v2", data: externalData });
+    expect(wExt.find("#wb-player").exists()).toBe(false);
+    expect(wExt.find("#wb-external-player-container").exists()).toBe(true);
+    expect(wExt.text()).toContain("本地归档");
+    await wExt.get("#btn-wb-open-external").trigger("click");
+    expect(openUrl).toHaveBeenCalledWith("https://www.instagram.com/reel/abc/");
+
+    // Lookalike/spoofed embed URLs must NOT render as iframes
+    for (const spoofed of [
+      "https://evil.com/?r=youtube.com/embed",
+      "https://player.bilibili.com.evil.com/x.html",
+    ]) {
+      const wSpoof = mountPanel({
+        videoId: "v-spoof",
+        data: makeData({
+          video: { ...VIDEO_BASE, embed_url: spoofed, source_url: "https://evil.com/video" },
+        }),
+      });
+      expect(wSpoof.find("#wb-player").exists()).toBe(false);
+      expect(wSpoof.find("#wb-external-player-container").exists()).toBe(true);
+    }
+
+    // Audio record with embeddable outchain player and page media_url uses iframe instead of empty <audio>
+    const wAudioEmbed = mountPanel({
+      videoId: "v-aud-embed",
+      data: makeData({
+        video: {
+          ...VIDEO_BASE,
+          platform: "netease",
+          content_type: "audio",
+          source_url: "https://music.163.com/program?id=1",
+          media_url: "https://music.163.com/program/1",
+          embed_url: "https://music.163.com/outchain/player?type=2&id=1",
+        },
+      }),
+    });
+    expect(wAudioEmbed.find("#wb-player").exists()).toBe(true);
+    expect(wAudioEmbed.find("#local-audio").exists()).toBe(false);
   });
 
 });

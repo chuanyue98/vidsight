@@ -14,6 +14,7 @@ from core.models import VideoSummaryError
 from core.net import (
     MAX_IMAGE_DOWNLOAD_BYTES,
     build_ytdlp_download_command,
+    download_audio,
     run_command,
     sanitize_image_suffix,
     should_write_danmaku,
@@ -22,6 +23,43 @@ from core.net import (
 from core.textproc import normalize_url
 
 logger = logging.getLogger(__name__)
+
+_AUDIO_ARCHIVE_SUFFIXES = frozenset({".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac", ".webm"})
+_DOCUMENT_ONLY_PLATFORMS = frozenset({
+    "zhihu",
+    "weixin",
+    "sspai",
+    "juejin",
+    "csdn",
+    "cnblogs",
+    "oschina",
+    "segmentfault",
+    "infoq",
+    "36kr",
+    "huxiu",
+    "thepaper",
+    "toutiao",
+    "v2ex",
+    "douban",
+    "tieba",
+    "hupu",
+    "github",
+    "hackernews",
+    "substack",
+    "medium",
+    "devto",
+    "hashnode",
+    "telegraph",
+    "wikipedia",
+    "stackoverflow",
+    "arxiv",
+    "huggingface",
+    "discourse",
+    "pixiv",
+    "artstation",
+    "rss",
+    "webpage",
+})
 
 
 def safe_archive_id(external_id: str) -> str:
@@ -54,8 +92,9 @@ def archive_content(
     archive_base_dir: Path | None = None,
     existing_video: Path | None = None,
     content_type: str = "video",
+    media_url: str | None = None,
 ) -> dict[str, Any]:
-    """Archive original content (video, danmaku, images)."""
+    """Archive original content (video, audio, danmaku, images)."""
     url = normalize_url(url)
     # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
     safe_id = safe_archive_id(external_id)
@@ -65,41 +104,72 @@ def archive_content(
     archive_dir.mkdir(parents=True, exist_ok=True)
     results = {"files": [], "platform": platform}
 
-    # 1. 下载/归档视频 (已下载的 existing_video 总是归档；视频类容按平台归档)
+    # 1. 下载/归档音频或视频 (已下载的 existing_video 总是归档；支持所有视频/音频平台)
     platform_lower = (platform or "").strip().lower()
+    ct = (content_type or "video").strip().lower()
     has_existing_video = bool(existing_video and existing_video.exists())
-    is_non_video_douyin = platform_lower == "douyin" and (content_type != "video" or bool(images))
-    should_archive_video = has_existing_video or (
-        platform_lower in ("bilibili", "douyin", "ytdlp", "yt-dlp", "youtube")
-        and content_type == "video"
-        and not is_non_video_douyin
-    )
-    if should_archive_video:
-        video_out = archive_dir / "video.mp4"
-        if not video_out.exists():
-            if has_existing_video:
-                shutil.copy2(existing_video, video_out)
-                # If there are subtitles/danmaku in the existing dir, copy them too
-                existing_dir = existing_video.parent
-                for subs in existing_dir.glob("*.danmaku.xml"):
-                    shutil.copy2(subs, archive_dir / subs.name)
-            else:
-                command = build_ytdlp_download_command(
-                    url,
-                    output_template=str(video_out),
-                    format_selector="bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
-                    write_danmaku=should_write_danmaku(url),
-                )
-                run_command(command, "归档视频失败")
 
-        if video_out.exists():
-            results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
-            # 检查弹幕 (包括首次归档和已归档重入)
-            danmaku_candidates = sorted(archive_dir.glob("*.danmaku.xml")) or sorted(archive_dir.glob("*.xml"))
-            if danmaku_candidates:
-                results["files"].append(
-                    {"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_candidates[0].name}"}
-                )
+    if ct == "audio":
+        existing_archived = sorted(
+            p for p in archive_dir.glob("audio.*")
+            if p.is_file() and p.suffix.lower() in _AUDIO_ARCHIVE_SUFFIXES
+        )
+        if existing_archived:
+            audio_out = existing_archived[0]
+        elif has_existing_video:
+            assert existing_video is not None
+            ext = existing_video.suffix.lower()
+            if ext not in _AUDIO_ARCHIVE_SUFFIXES:
+                ext = ".m4a"
+            audio_out = archive_dir / f"audio{ext}"
+            shutil.copy2(existing_video, audio_out)
+        else:
+            downloaded = download_audio(media_url or url, archive_dir)
+            ext = downloaded.suffix.lower()
+            if ext not in _AUDIO_ARCHIVE_SUFFIXES:
+                ext = ".m4a"
+            audio_out = archive_dir / f"audio{ext}"
+            if downloaded.resolve() != audio_out.resolve():
+                downloaded.replace(audio_out)
+        if audio_out.exists():
+            results["files"].append(
+                {"type": "audio", "path": f"/static/archives/{safe_id}/{audio_out.name}"}
+            )
+    else:
+        is_non_video_douyin = platform_lower == "douyin" and (ct != "video" or bool(images))
+        should_archive_video = has_existing_video or (
+            ct == "video"
+            and not images
+            and not is_non_video_douyin
+            and platform_lower not in _DOCUMENT_ONLY_PLATFORMS
+        )
+        if should_archive_video:
+            video_out = archive_dir / "video.mp4"
+            if not video_out.exists():
+                if has_existing_video:
+                    assert existing_video is not None
+                    shutil.copy2(existing_video, video_out)
+                    # If there are subtitles/danmaku in the existing dir, copy them too
+                    existing_dir = existing_video.parent
+                    for subs in existing_dir.glob("*.danmaku.xml"):
+                        shutil.copy2(subs, archive_dir / subs.name)
+                else:
+                    command = build_ytdlp_download_command(
+                        url,
+                        output_template=str(video_out),
+                        format_selector="bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
+                        write_danmaku=should_write_danmaku(url),
+                    )
+                    run_command(command, "归档视频失败")
+
+            if video_out.exists():
+                results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
+                # 检查弹幕 (包括首次归档和已归档重入)
+                danmaku_candidates = sorted(archive_dir.glob("*.danmaku.xml")) or sorted(archive_dir.glob("*.xml"))
+                if danmaku_candidates:
+                    results["files"].append(
+                        {"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_candidates[0].name}"}
+                    )
 
     # 2. 下载图片 (小红书/知乎 etc)
     # image_map keeps an explicit original-URL -> local-path mapping so callers can

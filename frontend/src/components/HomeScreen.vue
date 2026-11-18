@@ -156,9 +156,9 @@ function onFileChange() {
       </button>
     </div>
     <span class="vs-eyebrow">新建解析</span>
-    <h1>把任意视频，<br>变成可检索的知识。</h1>
+    <h1>把任意内容，<br>变成可检索的知识。</h1>
     <p class="lead">
-      粘贴 B站 / YouTube / 抖音 / 小红书 链接，或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。
+      粘贴任意平台链接（视频 / 播客 / 文章 / 社媒动态，支持 B站、YouTube、抖音、小红书、微博、小宇宙、GitHub 等），或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。
     </p>
 
     <div
@@ -175,7 +175,7 @@ function onFileChange() {
         ref="urlInputRef"
         v-model="url"
         type="text"
-        placeholder="粘贴视频链接；抖音用户主页 / 知乎收藏夹 / 小红书主页链接自动识别为列表"
+        placeholder="粘贴视频、播客、文章或社媒链接；用户主页 / 收藏夹 / 播客主页 / RSS 自动识别为列表"
         spellcheck="false"
         @focus="urlFocused = true"
         @blur="urlFocused = false"
