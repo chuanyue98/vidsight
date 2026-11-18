@@ -28,6 +28,7 @@ from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
 from ..htmlblocks import blocks_to_sections, html_to_blocks
 from ..media_helpers import extract_meta_content, upgrade_https
+from ..options import is_ocr_enabled
 from . import ytdlp
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,8 @@ def _resolve_redirects(url: str, headers: dict[str, str], max_hops: int = 5) -> 
 
 
 def _maybe_ocr(images: list[str], *, referer: str | None = None) -> str:
+    if not is_ocr_enabled():
+        return ""
     if not images:
         return ""
     targets = images[:MAX_OCR_IMAGES]

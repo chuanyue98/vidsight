@@ -640,6 +640,11 @@ def maybe_ocr_images(
     headers: dict[str, str] | None = None,
 ) -> str:
     """Download up to *max_images* safely and run OCR, returning '' on any failure."""
+    from .options import is_ocr_enabled
+
+    if not is_ocr_enabled():
+        return ""
+
     if not images or max_images <= 0:
         return ""
 

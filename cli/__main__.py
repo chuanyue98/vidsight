@@ -9,6 +9,7 @@ usage: vidsight <command> [options]
 Commands:
   summarize    Summarize a supported video link or transcript
   transcribe   Extract transcript or generate ASR subtitles for video/audio without LLM
+  extract      Extract raw platform content (no ASR, no LLM)
   search       Search analyses via FTS5 trigram full-text search in library.db
   list         List stored video and audio analyses from library.db
   export       Export a stored analysis to Markdown, SRT, WebVTT, or Text format
@@ -19,6 +20,7 @@ Commands:
 Examples:
   vidsight summarize 'https://www.bilibili.com/video/BV...'
   vidsight summarize local_meeting.mp3
+  vidsight extract 'https://www.xiaohongshu.com/explore/abc123' --format json
   vidsight transcribe lecture.mp4 --format srt -o lecture.srt
   vidsight list
   vidsight search "machine learning"
@@ -70,6 +72,11 @@ def models_main(argv: list[str] | None = None) -> int:
     return _main(argv)
 
 
+def extract_main(argv: list[str] | None = None) -> int:
+    from cli.extract_cmd import main as _main
+    return _main(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {"-h", "--help", "help", "--"}:
@@ -86,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         "ask": ask_main,
         "download": download_main,
         "models": models_main,
+        "extract": extract_main,
     }
     handler = dispatch.get(command)
     if handler is not None:
