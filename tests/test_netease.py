@@ -189,3 +189,158 @@ def test_parse_lrc_single_timestamp():
     assert len(lines) == 1
     assert lines[0].start == pytest.approx(90.5)
     assert lines[0].end == pytest.approx(90.5)
+
+
+def test_resolve_program_id_variants():
+    assert netease.resolve_program_id("https://music.163.com/program?id=2519081234") == "2519081234"
+    assert netease.resolve_program_id("https://music.163.com/#/program?id=2519081234") == "2519081234"
+    assert netease.resolve_program_id("https://music.163.com/program/2519081234") == "2519081234"
+    assert netease.resolve_program_id("https://music.163.com/dj?id=998877") == "998877"
+    assert netease.resolve_program_id("https://music.163.com/song?id=123") is None
+
+
+def test_extract_dj_program_without_lyric_requires_asr(monkeypatch):
+    import json
+
+    def fake_fetch(url, headers=None):
+        if "dj/program/detail" in url:
+            return json.dumps({
+                "code": 200,
+                "program": {
+                    "id": 251908,
+                    "name": "播客第 10 期",
+                    "description": "本期聊聊工程实践",
+                    "coverUrl": "http://p1.music.126.net/cover.jpg",
+                    "duration": 612000,
+                    "mainTrackId": 998811,
+                    "dj": {"nickname": "主播A", "avatarUrl": "http://p1.music.126.net/ava.jpg"},
+                    "radio": {"name": "技术电台"},
+                },
+            })
+        if "song/enhance/player/url" in url:
+            return json.dumps({
+                "code": 200,
+                "data": [{"id": 998811, "url": "http://m7.music.126.net/track.mp3"}],
+            })
+        if "song/lyric" in url:
+            return json.dumps({"lrc": {"lyric": ""}})
+        raise AssertionError(f"unexpected url: {url}")
+
+    monkeypatch.setattr(netease, "fetch_text", fake_fetch)
+    item = netease.extract("https://music.163.com/program?id=251908")
+    assert item.platform == "netease"
+    assert item.info.content_type == "audio"
+    assert item.info.external_id == "251908"
+    assert item.info.title == "播客第 10 期"
+    assert item.info.author == "主播A"
+    assert item.info.owner == "技术电台"
+    assert item.info.duration == 612
+    assert item.info.pic == "https://p1.music.126.net/cover.jpg"
+    assert item.media_url == "https://m7.music.126.net/track.mp3"
+    assert item.requires_asr is True
+    assert item.transcript is None
+
+
+def test_extract_dj_program_with_lyric_skips_asr(monkeypatch):
+    import json
+
+    def fake_fetch(url, headers=None):
+        if "dj/program/detail" in url:
+            return json.dumps({
+                "code": 200,
+                "program": {
+                    "id": 777,
+                    "name": "有歌词的电台",
+                    "mainTrackId": 888,
+                    "duration": 100000,
+                },
+            })
+        if "song/enhance/player/url" in url:
+            return json.dumps({"data": []})
+        if "song/lyric" in url:
+            return json.dumps({"lrc": {"lyric": "[00:02.00]欢迎收听"}})
+        return "{}"
+
+    monkeypatch.setattr(netease, "fetch_text", fake_fetch)
+    item = netease.extract("https://music.163.com/dj/777")
+    assert item.info.content_type == "audio"
+    assert item.media_url == "https://music.163.com/song?id=888"
+    assert item.requires_asr is False
+    assert item.transcript_source == "lyric"
+    assert item.transcript[0].text == "欢迎收听"
+
+
+def test_extract_163cn_redirect_to_program(monkeypatch):
+    import json
+
+    monkeypatch.setattr(netease, "follow_redirect", lambda u: "https://music.163.com/program/555")
+
+    def fake_fetch(url, headers=None):
+        if "dj/program/detail" in url:
+            return json.dumps({"program": {"id": 555, "name": "短链播客", "mainTrackId": 666}})
+        if "song/enhance/player/url" in url:
+            return json.dumps({"data": [{"url": "https://m8.music.126.net/555.mp3"}]})
+        return json.dumps({"lrc": {"lyric": ""}})
+
+    monkeypatch.setattr(netease, "fetch_text", fake_fetch)
+    item = netease.extract("https://163cn.tv/xyz")
+    assert item.info.content_type == "audio"
+    assert item.info.external_id == "555"
+    assert item.media_url == "https://m8.music.126.net/555.mp3"
+
+
+def test_extract_song_without_lyric_falls_back_to_audio_asr(monkeypatch):
+    import json
+
+    def fake_fetch(url, headers=None):
+        if "song/detail" in url:
+            return json.dumps({"songs": [{"name": "纯音乐", "artists": [{"name": "作者"}], "album": {}, "duration": 90000}]})
+        if "song/lyric" in url:
+            return json.dumps({"lrc": {"lyric": ""}})
+        if "song/enhance/player/url" in url:
+            return json.dumps({"data": [{"url": "https://m7.music.126.net/inst.mp3"}]})
+        return "{}"
+
+    monkeypatch.setattr(netease, "fetch_text", fake_fetch)
+    item = netease.extract("https://music.163.com/song?id=321")
+    assert item.info.content_type == "audio"
+    assert item.media_url == "https://m7.music.126.net/inst.mp3"
+    assert item.requires_asr is True
+
+
+def test_fetch_player_audio_url_ssrf_rejected(monkeypatch):
+    import json
+
+    monkeypatch.setattr(
+        netease,
+        "fetch_text",
+        lambda url, headers=None: json.dumps({"data": [{"url": "http://127.0.0.1/evil.mp3"}]}),
+    )
+    with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+        netease.fetch_player_audio_url("123")
+
+
+def test_follow_redirect_blocks_private_and_off_domain_targets(monkeypatch):
+    import http.client
+    import urllib.request
+
+    handler = netease._SafeRedirectHandler()
+    req = urllib.request.Request("https://163cn.tv/abc")
+    with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+        handler.redirect_request(
+            req, None, 302, "Found", http.client.HTTPMessage(), "http://127.0.0.1/secret"
+        )
+
+    class _MockResp:
+        def geturl(self):
+            return "https://evil.example/song?id=1"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(netease.urllib.request, "urlopen", lambda req, timeout=15: _MockResp())
+    with pytest.raises(VideoSummaryError, match="不是有效的网易云音乐地址"):
+        netease.follow_redirect("https://163cn.tv/abc")

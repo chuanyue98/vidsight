@@ -65,3 +65,281 @@ def test_get_info_extracts_owner_pic(monkeypatch):
     info = bilibili.get_bilibili_info("BV1xx", None)
     assert info.owner == "UP主名"
     assert info.owner_pic == "https://example.com/face.jpg"
+
+
+def test_match_extended_url_shapes():
+    assert bilibili.match("https://www.bilibili.com/read/cv123456")
+    assert bilibili.match("https://www.bilibili.com/read/mobile/123456")
+    assert bilibili.match("https://www.bilibili.com/opus/987654321")
+    assert bilibili.match("https://t.bilibili.com/987654321")
+    assert bilibili.match("https://www.bilibili.com/audio/au5566")
+    assert bilibili.match("https://www.bilibili.com/bangumi/play/ep12345")
+    assert bilibili.match("https://www.bilibili.com/bangumi/play/ss67890")
+    assert not bilibili.match("https://t.bilibili.com/")
+    assert not bilibili.match("https://live.bilibili.com/123")
+    assert not bilibili.match("https://attacker.com/t.bilibili.com/123")
+
+
+def test_extract_column_from_initial_state(monkeypatch):
+    import json
+
+    state = {
+        "readInfo": {
+            "title": "专栏标题",
+            "summary": "文章摘要",
+            "banner_url": "http://i0.hdslb.com/banner.jpg",
+            "author": {"name": "作者甲", "face": "http://i0.hdslb.com/face.jpg"},
+            "content": "<h2>小节</h2><p>专栏正文内容。</p><img src=\"http://i0.hdslb.com/img.png\">",
+        }
+    }
+    html_doc = f"<script>window.__INITIAL_STATE__ = {json.dumps(state)};</script>"
+    monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: html_doc)
+
+    item = bilibili.extract("https://www.bilibili.com/read/cv12345")
+    assert item.platform == "bilibili"
+    assert item.info.content_type == "article"
+    assert item.info.external_id == "cv12345"
+    assert item.info.title == "专栏标题"
+    assert item.info.author == "作者甲"
+    assert item.info.pic == "https://i0.hdslb.com/banner.jpg"
+    assert item.info.owner_pic == "https://i0.hdslb.com/face.jpg"
+    assert item.images == ["https://i0.hdslb.com/img.png"]
+    assert "专栏正文内容" in item.transcript[0].text
+    assert item.requires_asr is False
+
+
+def test_extract_column_mobile_html_fallback(monkeypatch):
+    html_doc = (
+        "<html><head><title>移动端专栏</title></head>"
+        "<body><div id=\"read-article-holder\"><p>HTML 回退正文</p></div></body></html>"
+    )
+    monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: html_doc)
+
+    item = bilibili.extract("https://www.bilibili.com/read/mobile/7788")
+    assert item.info.content_type == "article"
+    assert item.info.external_id == "cv7788"
+    assert "HTML 回退正文" in item.transcript[0].text
+
+
+def test_extract_dynamic_opus_with_images_triggers_ocr(monkeypatch):
+    import json
+
+    payload = {
+        "code": 0,
+        "data": {
+            "item": {
+                "id_str": "987654",
+                "modules": {
+                    "module_author": {"name": "动态作者", "face": "http://i0.hdslb.com/a.jpg"},
+                    "module_dynamic": {
+                        "major": {
+                            "opus": {
+                                "title": "动态标题",
+                                "summary": {"text": "短配文"},
+                                "pics": [{"url": "http://i0.hdslb.com/p1.jpg"}],
+                            }
+                        }
+                    },
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: json.dumps(payload))
+    monkeypatch.setattr(bilibili, "_ocr_image_urls", lambda imgs, referer: "图片里的文字")
+
+    item = bilibili.extract("https://t.bilibili.com/987654")
+    assert item.platform == "bilibili"
+    assert item.info.content_type == "note"
+    assert item.info.title == "动态标题"
+    assert item.images == ["https://i0.hdslb.com/p1.jpg"]
+    assert any(b.get("type") == "ocr_text" and b.get("text") == "图片里的文字" for b in item.blocks)
+    assert "图片里的文字" in item.transcript[0].text
+
+
+def test_extract_dynamic_text_only_post(monkeypatch):
+    import json
+
+    payload = {
+        "code": 0,
+        "data": {
+            "item": {
+                "id_str": "112233",
+                "modules": {
+                    "module_author": {"name": "作者乙"},
+                    "module_dynamic": {"desc": {"text": "纯文本动态内容很长" * 20}},
+                },
+                "orig": {
+                    "modules": {
+                        "module_author": {"name": "原作者"},
+                        "module_dynamic": {"desc": {"text": "被转发内容"}},
+                    }
+                },
+            }
+        },
+    }
+    monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: json.dumps(payload))
+
+    item = bilibili.extract("https://www.bilibili.com/opus/112233")
+    assert item.info.content_type == "post"
+    assert item.images is None
+    assert "被转发内容" in item.transcript[0].text
+
+
+def test_extract_audio_with_and_without_lyric(monkeypatch):
+    import json
+
+    def fake_fetch_no_lyric(url, **kw):
+        if "song/info" in url:
+            return json.dumps({
+                "code": 0,
+                "data": {"title": "有声节目", "author": "主播", "cover": "http://i0.hdslb.com/c.jpg", "duration": 300, "lyric": ""},
+            })
+        if "web/url" in url:
+            return json.dumps({"code": 0, "data": {"cdns": ["https://upos.bilivideo.com/audio.m4a"]}})
+        return "{}"
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_fetch_no_lyric)
+    item = bilibili.extract("https://www.bilibili.com/audio/au5566")
+    assert item.platform == "bilibili"
+    assert item.info.content_type == "audio"
+    assert item.info.external_id == "au5566"
+    assert item.media_url == "https://upos.bilivideo.com/audio.m4a"
+    assert item.requires_asr is True
+
+    def fake_fetch_with_lyric(url, **kw):
+        if "song/info" in url:
+            return json.dumps({
+                "code": 0,
+                "data": {"title": "歌曲", "author": "歌手", "lyric": "https://i0.hdslb.com/lrc.lrc"},
+            })
+        if "web/url" in url:
+            return json.dumps({"code": 0, "data": {"cdns": ["https://upos.bilivideo.com/song.m4a"]}})
+        if "lrc.lrc" in url:
+            return "[00:01.00]第一句歌词\n[00:05.00]第二句歌词"
+        return "{}"
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_fetch_with_lyric)
+    item2 = bilibili.extract("https://www.bilibili.com/audio/au7788")
+    assert item2.requires_asr is False
+    assert item2.transcript_source == "lyric"
+    assert [l.text for l in item2.transcript] == ["第一句歌词", "第二句歌词"]
+
+
+def test_extract_audio_ssrf_rejected(monkeypatch):
+    import json
+
+    def fake_fetch(url, **kw):
+        if "song/info" in url:
+            return json.dumps({"code": 0, "data": {"title": "t", "lyric": "http://127.0.0.1/secret.lrc"}})
+        return json.dumps({"code": 0, "data": {"cdns": ["https://upos.bilivideo.com/a.m4a"]}})
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_fetch)
+    item = bilibili.extract("https://www.bilibili.com/audio/au999")
+    # Private lyric URL is rejected safely, falling back to ASR
+    assert item.requires_asr is True
+
+
+def test_extract_bangumi_delegates_to_ytdlp(monkeypatch):
+    from platforms.base import ContentInfo, ContentItem
+    from platforms.extractors import ytdlp
+
+    called = []
+
+    def fake_ytdlp(url):
+        called.append(url)
+        return ContentItem(
+            platform="BiliBili",
+            info=ContentInfo(title="番剧第1话", external_id="ep123"),
+            source_url=url,
+            media_url=url,
+            requires_asr=True,
+        )
+
+    monkeypatch.setattr(ytdlp, "extract", fake_ytdlp)
+    item = bilibili.extract("https://www.bilibili.com/bangumi/play/ep123")
+    assert called == ["https://www.bilibili.com/bangumi/play/ep123"]
+    assert item.platform == "bilibili"
+    assert item.requires_asr is True
+
+
+def test_b23_resolves_once_to_column_and_rejects_live(monkeypatch):
+    import json
+
+    calls = []
+
+    def fake_resolve(u):
+        calls.append(u)
+        return "https://www.bilibili.com/read/cv999"
+
+    state = {"readInfo": {"title": "短链专栏", "content": "<p>内容</p>"}}
+    monkeypatch.setattr(bilibili, "resolve_b23_short_url", fake_resolve)
+    monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: f"<script>window.__INITIAL_STATE__ = {json.dumps(state)};</script>")
+
+    item = bilibili.extract("https://b23.tv/abc123")
+    assert len(calls) == 1
+    assert item.info.content_type == "article"
+    assert item.info.external_id == "cv999"
+
+    monkeypatch.setattr(bilibili, "resolve_b23_short_url", lambda u: "https://live.bilibili.com/123")
+    with pytest.raises(VideoSummaryError):
+        bilibili.extract("https://b23.tv/live123")
+
+    monkeypatch.setattr(bilibili, "resolve_b23_short_url", lambda u: "https://evil.example/bangumi/play/ep123")
+    with pytest.raises(VideoSummaryError, match="不是有效的 Bilibili 页面"):
+        bilibili.extract("https://b23.tv/evil")
+
+
+def test_extract_dynamic_initial_state_preserves_order_and_headings(monkeypatch):
+    import json
+
+    state = {
+        "detail": {
+            "modules": [
+                {"module_type": "MODULE_TYPE_AUTHOR", "module_author": {"name": "作者S"}},
+                {"module_type": "MODULE_TYPE_TITLE", "module_title": {"text": "SSR 标题"}},
+                {
+                    "module_type": "MODULE_TYPE_CONTENT",
+                    "module_content": {
+                        "paragraphs": [
+                            {"para_type": 3, "text": {"nodes": [{"word": {"words": "小节标题"}}]}},
+                            {"para_type": 2, "pic": {"pics": [{"url": "http://i0.hdslb.com/inline.jpg"}]}},
+                            {"para_type": 1, "text": {"nodes": [{"word": {"words": "最后段落"}}]}},
+                        ]
+                    },
+                },
+            ]
+        }
+    }
+
+    def fake_fetch(url, **kw):
+        if "web-dynamic" in url:
+            return json.dumps({"code": -1})
+        return f"<script>window.__INITIAL_STATE__ = {json.dumps(state)};</script>"
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_fetch)
+    monkeypatch.setattr(bilibili, "_ocr_image_urls", lambda imgs, referer: "")
+
+    item = bilibili.extract("https://www.bilibili.com/opus/777")
+    assert item.info.content_type == "note"
+    assert item.blocks[0] == {"type": "heading", "level": 2, "text": "小节标题"}
+    assert item.blocks[1] == {"type": "image", "src": "https://i0.hdslb.com/inline.jpg"}
+    assert item.blocks[2] == {"type": "text", "text": "最后段落"}
+
+
+def test_safe_redirect_strips_cookie_off_domain():
+    import http.client
+    import urllib.request
+
+    handler = bilibili._SafeRedirectHandler()
+    req = urllib.request.Request(
+        "https://www.bilibili.com/audio/au1",
+        headers={"Cookie": "SESSDATA=secret"},
+    )
+    redirected = handler.redirect_request(
+        req, None, 302, "Found", http.client.HTTPMessage(), "https://cdn.example.com/lrc.lrc"
+    )
+    assert "Cookie" not in redirected.headers
+    with pytest.raises(VideoSummaryError, match="禁止访问本地或私有内网地址"):
+        handler.redirect_request(
+            req, None, 302, "Found", http.client.HTTPMessage(), "http://127.0.0.1/secret"
+        )

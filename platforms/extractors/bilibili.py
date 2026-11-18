@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
 
 from core import (
     USER_AGENT,
@@ -16,9 +21,39 @@ from core import (
     fetch_text,
     normalize_url,
 )
-from core.net import check_url_safety
+from core.net import (
+    MAX_TEXT_FETCH_BYTES,
+    check_url_safety,
+    decode_text_bytes,
+    download_images_concurrent,
+    read_limited_response_bytes,
+)
+from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
+from ..cookies import cookie_header
+from ..htmlblocks import (
+    blocks_to_sections,
+    blocks_to_text,
+    html_to_blocks,
+    images_from_blocks,
+)
+from . import extract_script_json
+
+logger = logging.getLogger(__name__)
+
+MAX_OCR_IMAGES = 10
+_LRC_TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_META_TAG_RE = re.compile(r"<meta\b([^>]*)>", re.I)
+_META_KEY_RE = re.compile(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", re.I)
+_META_CONTENT_RE = re.compile(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", re.I)
+_TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+_VOID_TAGS = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+)
+
+
+_ORIG_FETCH_TEXT = fetch_text
 
 
 class _Redirected(Exception):
@@ -31,10 +66,162 @@ class _CaptureRedirect(urllib.request.HTTPRedirectHandler):
         raise _Redirected(newurl)
 
 
-def _fetch_json(url: str, referer: str = "") -> dict:
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        check_url_safety(target)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and not _is_bilibili(target):
+            redirected.headers.pop("Cookie", None)
+            redirected.unredirected_hdrs.pop("Cookie", None)
+        return redirected
+
+
+class _ElementExtractor(HTMLParser):
+    """Extract inner HTML of the first element matching a tag/id/class selector."""
+
+    def __init__(self, *, tag: str | None = None, elem_id: str | None = None, class_name: str | None = None) -> None:
+        super().__init__(convert_charrefs=False)
+        self._target_tag = tag
+        self._target_id = elem_id
+        self._target_class = class_name
+        self._depth = 0
+        self._found = False
+        self._parts: list[str] = []
+
+    def _matches(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
+        if self._target_tag and tag.lower() != self._target_tag:
+            return False
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if self._target_id and attr_map.get("id") != self._target_id:
+            return False
+        if self._target_class:
+            classes = attr_map.get("class", "").split()
+            if self._target_class not in classes:
+                return False
+        return True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if self._depth > 0:
+            self._parts.append(self.get_starttag_text() or f"<{tag}>")
+            if lower not in _VOID_TAGS:
+                self._depth += 1
+            return
+        if not self._found and self._matches(lower, attrs):
+            self._found = True
+            self._depth = 1
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._depth > 0:
+            self._parts.append(self.get_starttag_text() or f"<{tag}/>")
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._depth <= 0 or tag.lower() in _VOID_TAGS:
+            return
+        self._depth -= 1
+        if self._depth > 0:
+            self._parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self._depth > 0:
+            self._parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._depth > 0:
+            self._parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._depth > 0:
+            self._parts.append(f"&#{name};")
+
+    def html(self) -> str:
+        return "".join(self._parts).strip()
+
+
+def _extract_element_html(page_html: str, *, tag: str | None = None, elem_id: str | None = None, class_name: str | None = None) -> str:
+    parser = _ElementExtractor(tag=tag, elem_id=elem_id, class_name=class_name)
+    parser.feed(page_html)
+    parser.close()
+    return parser.html()
+
+
+def _meta_content(page_html: str, name: str) -> str | None:
+    target = name.lower()
+    for match_obj in _META_TAG_RE.finditer(page_html):
+        attrs = match_obj.group(1)
+        key_match = _META_KEY_RE.search(attrs)
+        if not key_match:
+            continue
+        key = (key_match.group(1) or key_match.group(2) or "").strip().lower()
+        if key != target:
+            continue
+        content_match = _META_CONTENT_RE.search(attrs)
+        if content_match:
+            raw = content_match.group(1) if content_match.group(1) is not None else content_match.group(2)
+            return html.unescape(raw or "").strip() or None
+    return None
+
+
+def _cookie_headers(raw_cookies: str | None) -> dict[str, str] | None:
+    cookies = cookie_header("bilibili", raw_cookies)
+    return {"Cookie": cookies} if cookies else None
+
+
+def _safe_fetch_text(
+    url: str,
+    referer: str = "",
+    headers: dict[str, str] | None = None,
+) -> str:
+    check_url_safety(url)
+    if fetch_text is not _ORIG_FETCH_TEXT:
+        if headers:
+            return fetch_text(url, referer=referer, headers=headers)
+        return fetch_text(url, referer=referer)
+
+    all_headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/json,text/plain,*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    if referer:
+        all_headers["Referer"] = referer
+    if headers:
+        all_headers.update(headers)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    request = urllib.request.Request(url, headers=all_headers)
+    try:
+        with opener.open(request, timeout=20) as response:
+            final_url = response.geturl()
+            check_url_safety(final_url)
+            data = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
+            charset = response.headers.get_content_charset() or "utf-8"
+            return decode_text_bytes(data, charset)
+    except VideoSummaryError:
+        raise
+    except urllib.error.HTTPError as exc:
+        raise VideoSummaryError(f"请求失败: HTTP {exc.code} {url}") from exc
+    except urllib.error.URLError as exc:
+        raise VideoSummaryError(f"请求失败: {exc.reason} {url}") from exc
+    except (TimeoutError, OSError) as exc:
+        raise VideoSummaryError(f"请求失败: {exc} {url}") from exc
+
+
+def _fetch_text_optional_cookies(
+    url: str,
+    referer: str = "",
+    raw_cookies: str | None = None,
+) -> str:
+    headers = _cookie_headers(raw_cookies) if _is_bilibili(url) else None
+    return _safe_fetch_text(url, referer=referer, headers=headers)
+
+
+def _fetch_json(url: str, referer: str = "", raw_cookies: str | None = None) -> dict:
     """Fetch a URL and parse JSON, raising VideoSummaryError on decode failure."""
     try:
-        return json.loads(fetch_text(url, referer=referer))
+        headers = _cookie_headers(raw_cookies) if _is_bilibili(url) else None
+        raw = _safe_fetch_text(url, referer=referer, headers=headers)
+        return json.loads(raw)
     except json.JSONDecodeError as exc:
         raise VideoSummaryError(f"Bilibili 接口返回了无效的 JSON 数据: {exc}") from exc
 
@@ -89,10 +276,39 @@ def _is_bilibili(url: str) -> bool:
     return scheme in ("http", "https") and (host == "bilibili.com" or host.endswith(".bilibili.com"))
 
 
-def _upgrade_https(url: str | None) -> str | None:
-    if isinstance(url, str) and url.startswith("http://"):
-        return "https://" + url[len("http://") :]
-    return url
+def _upgrade_https(url: object) -> str | None:
+    if isinstance(url, str):
+        cleaned = url.strip()
+        if cleaned.startswith("//"):
+            return "https:" + cleaned
+        if cleaned.startswith("http://"):
+            return "https://" + cleaned[len("http://") :]
+        return cleaned or None
+    return None
+
+
+def _parse_column_id(url: str) -> str | None:
+    match_obj = re.search(r"/read/(?:cv|mobile/)(\d+)", urllib.parse.urlparse(url).path, re.I)
+    return match_obj.group(1) if match_obj else None
+
+
+def _parse_dynamic_id(url: str) -> str | None:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "t.bilibili.com":
+        match_obj = re.match(r"^/(\d+)", parsed.path)
+        return match_obj.group(1) if match_obj else None
+    match_obj = re.search(r"/opus/(\d+)", parsed.path, re.I)
+    return match_obj.group(1) if match_obj else None
+
+
+def _parse_audio_id(url: str) -> str | None:
+    match_obj = re.search(r"/audio/au(\d+)", urllib.parse.urlparse(url).path, re.I)
+    return match_obj.group(1) if match_obj else None
+
+
+def _is_bangumi_url(url: str) -> bool:
+    return bool(re.search(r"/bangumi/play/(?:ep|ss)\d+", urllib.parse.urlparse(url).path, re.I))
 
 
 def choose_page(pages: list[dict], requested_page: int | None) -> dict:
@@ -128,10 +344,10 @@ def parse_bilibili_url(url: str) -> tuple[str, int | None]:
         except ValueError:
             pass
 
-    match = re.search(r"/video/(BV[a-zA-Z0-9]+|av\d+)", parsed.path, re.I)
-    if not match:
+    match_obj = re.search(r"/video/(BV[a-zA-Z0-9]+|av\d+)", parsed.path, re.I)
+    if not match_obj:
         raise VideoSummaryError("当前只支持形如 https://www.bilibili.com/video/BV... 的链接。")
-    vid = match.group(1)
+    vid = match_obj.group(1)
     canonical_id = ("BV" + vid[2:]) if vid.lower().startswith("bv") else vid.lower()
     return canonical_id, requested_page
 
@@ -244,15 +460,452 @@ def video_embed_url(info: ContentInfo) -> str:
     return f"https://player.bilibili.com/player.html?{query}"
 
 
-def match(url: str) -> bool:
-    if _is_b23(url):
-        return True
-    if _is_bilibili(url):
-        return "/video/" in urllib.parse.urlparse(url).path
-    return False
+def _ocr_image_urls(images: list[str], *, referer: str) -> str:
+    if not images:
+        return ""
+    safe_urls: list[str] = []
+    for img_url in images[:MAX_OCR_IMAGES]:
+        try:
+            check_url_safety(img_url)
+            safe_urls.append(img_url)
+        except VideoSummaryError:
+            continue
+    if not safe_urls:
+        return ""
+    with tempfile.TemporaryDirectory(prefix="vidsight-bili-ocr-") as temp_dir:
+        try:
+            paths = download_images_concurrent(safe_urls, Path(temp_dir), max_workers=4, referer=referer)
+            return ocr_images(paths) if paths else ""
+        except Exception:
+            logger.warning("Bilibili OCR failed", exc_info=True)
+            return ""
 
 
-def extract(url: str) -> ContentItem:
+def _upgrade_block_images(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for block in blocks:
+        if block.get("type") == "image" and isinstance(block.get("src"), str):
+            block["src"] = _upgrade_https(block["src"]) or block["src"]
+    return blocks
+
+
+def _opus_paragraphs_to_blocks(paragraphs: list[Any]) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    for para in paragraphs:
+        if not isinstance(para, dict):
+            continue
+        para_type = para.get("para_type")
+        if para_type == 2:
+            pics = ((para.get("pic") or {}).get("pics")) or []
+            for pic in pics:
+                if isinstance(pic, dict):
+                    src = _upgrade_https(pic.get("url"))
+                    if src:
+                        blocks.append({"type": "image", "src": src})
+            continue
+        nodes = ((para.get("text") or {}).get("nodes")) or []
+        parts: list[str] = []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            word = (node.get("word") or {}).get("words")
+            if isinstance(word, str):
+                parts.append(word)
+            elif isinstance((node.get("rich") or {}).get("text"), str):
+                parts.append(node["rich"]["text"])
+        text = clean_text("".join(parts))
+        if not text:
+            continue
+        if para_type == 3:
+            blocks.append({"type": "heading", "level": 2, "text": text})
+        else:
+            blocks.append({"type": "text", "text": text})
+    return blocks
+
+
+def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
+    canonical_url = f"https://www.bilibili.com/read/cv{cv_id}"
+    page_html = _fetch_text_optional_cookies(
+        canonical_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies
+    )
+
+    state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
+    read_info = state.get("readInfo") if isinstance(state, dict) else None
+    if not isinstance(read_info, dict):
+        read_info = {}
+
+    title = clean_text(str(read_info.get("title") or _meta_content(page_html, "og:title") or ""))
+    if not title:
+        title_match = _TITLE_TAG_RE.search(page_html)
+        title = clean_text(title_match.group(1)) if title_match else f"Bilibili 专栏 cv{cv_id}"
+
+    author_obj = read_info.get("author") if isinstance(read_info.get("author"), dict) else {}
+    author = clean_text(str(author_obj.get("name") or _meta_content(page_html, "author") or "")) or None
+    owner_pic = _upgrade_https(author_obj.get("face"))
+    summary = clean_text(str(read_info.get("summary") or _meta_content(page_html, "og:description") or "")) or None
+    banner = _upgrade_https(
+        read_info.get("banner_url")
+        or ((read_info.get("image_urls") or [None])[0] if isinstance(read_info.get("image_urls"), list) else None)
+        or _meta_content(page_html, "og:image")
+    )
+
+    blocks: list[dict[str, Any]] = []
+    content_html = read_info.get("content")
+    if isinstance(content_html, str) and content_html.strip():
+        blocks = _upgrade_block_images(html_to_blocks(content_html))
+    else:
+        opus_paragraphs = (((read_info.get("opus") or {}).get("content") or {}).get("paragraphs")) or []
+        if isinstance(opus_paragraphs, list) and opus_paragraphs:
+            blocks = _opus_paragraphs_to_blocks(opus_paragraphs)
+
+    if not blocks:
+        body_html = (
+            _extract_element_html(page_html, elem_id="read-article-holder")
+            or _extract_element_html(page_html, class_name="article-holder")
+            or _extract_element_html(page_html, tag="article")
+        )
+        if body_html:
+            blocks = _upgrade_block_images(html_to_blocks(body_html))
+
+    images = images_from_blocks(blocks)
+    content_text = blocks_to_text(blocks)
+    if not content_text and images:
+        ocr_text = _ocr_image_urls(images, referer=canonical_url)
+        if ocr_text:
+            blocks.append({"type": "ocr_text", "text": ocr_text})
+            content_text = ocr_text
+
+    if not blocks or (not content_text and not images):
+        raise VideoSummaryError(f"未能从 Bilibili 专栏 cv{cv_id} 提取到正文内容。")
+
+    sections = blocks_to_sections(blocks)
+    info = ContentInfo(
+        title=title or f"Bilibili 专栏 cv{cv_id}",
+        content_type="article",
+        external_id=f"cv{cv_id}",
+        author=author,
+        owner=author,
+        owner_pic=owner_pic,
+        description=summary,
+        pic=banner or (images[0] if images else None),
+        embed_url=canonical_url,
+        metadata={"cv_id": cv_id, "sections": sections},
+    )
+    return ContentItem(
+        platform="bilibili",
+        info=info,
+        source_url=canonical_url,
+        media_url=canonical_url,
+        embed_url=canonical_url,
+        images=images or None,
+        blocks=blocks,
+        transcript=[SubtitleLine(start=0, end=0, text=content_text or info.title)],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def _extract_dynamic_item_fields(item: dict[str, Any]) -> tuple[str | None, str | None, str, list[str], list[str]]:
+    """Extract (author, owner_pic, title, text_parts, images) from a Bilibili dynamic item."""
+    modules = item.get("modules") if isinstance(item.get("modules"), dict) else {}
+    author_mod = modules.get("module_author") if isinstance(modules.get("module_author"), dict) else {}
+    author = clean_text(str(author_mod.get("name") or "")) or None
+    owner_pic = _upgrade_https(author_mod.get("face"))
+
+    dyn_mod = modules.get("module_dynamic") if isinstance(modules.get("module_dynamic"), dict) else {}
+    major = dyn_mod.get("major") if isinstance(dyn_mod.get("major"), dict) else {}
+    desc = dyn_mod.get("desc") if isinstance(dyn_mod.get("desc"), dict) else {}
+
+    title = ""
+    text_parts: list[str] = []
+    images: list[str] = []
+
+    desc_text = clean_text(str(desc.get("text") or ""))
+    if desc_text:
+        text_parts.append(desc_text)
+
+    opus = major.get("opus") if isinstance(major.get("opus"), dict) else {}
+    if opus:
+        title = clean_text(str(opus.get("title") or ""))
+        summary_text = clean_text(str(((opus.get("summary") or {}).get("text")) or ""))
+        if summary_text and summary_text not in text_parts:
+            text_parts.append(summary_text)
+        for pic in opus.get("pics") or []:
+            if isinstance(pic, dict):
+                src = _upgrade_https(pic.get("url"))
+                if src and src not in images:
+                    images.append(src)
+
+    draw = major.get("draw") if isinstance(major.get("draw"), dict) else {}
+    for draw_item in draw.get("items") or []:
+        if isinstance(draw_item, dict):
+            src = _upgrade_https(draw_item.get("src"))
+            if src and src not in images:
+                images.append(src)
+
+    for key in ("archive", "article"):
+        card = major.get(key) if isinstance(major.get(key), dict) else {}
+        if card:
+            card_title = clean_text(str(card.get("title") or ""))
+            card_desc = clean_text(str(card.get("desc") or ""))
+            if not title and card_title:
+                title = card_title
+            if card_title and card_title not in text_parts:
+                text_parts.append(card_title)
+            if card_desc and card_desc not in text_parts:
+                text_parts.append(card_desc)
+            cover = _upgrade_https(card.get("cover"))
+            if cover and cover not in images:
+                images.append(cover)
+            for cover_url in card.get("covers") or []:
+                upgraded = _upgrade_https(cover_url)
+                if upgraded and upgraded not in images:
+                    images.append(upgraded)
+
+    return author, owner_pic, title, text_parts, images
+
+
+def _extract_dynamic(dyn_id: str, raw_cookies: str | None = None) -> ContentItem:
+    canonical_url = f"https://www.bilibili.com/opus/{dyn_id}"
+    api_url = (
+        "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail?"
+        + urllib.parse.urlencode({"id": dyn_id, "features": "itemOpusStyle"})
+    )
+
+    item_data: dict[str, Any] = {}
+    try:
+        payload = _fetch_json(api_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies)
+        if payload.get("code") == 0 and isinstance((payload.get("data") or {}).get("item"), dict):
+            item_data = payload["data"]["item"]
+    except VideoSummaryError:
+        item_data = {}
+
+    author: str | None = None
+    owner_pic: str | None = None
+    title = ""
+    text_parts: list[str] = []
+    images: list[str] = []
+    ordered_blocks: list[dict[str, Any]] = []
+
+    if item_data:
+        author, owner_pic, title, text_parts, images = _extract_dynamic_item_fields(item_data)
+        orig = item_data.get("orig")
+        if isinstance(orig, dict):
+            orig_author, _, orig_title, orig_texts, orig_images = _extract_dynamic_item_fields(orig)
+            if orig_title and not title:
+                title = orig_title
+            if orig_texts:
+                prefix = f"转发 @{orig_author}: " if orig_author else "转发内容: "
+                text_parts.append(prefix + "\n".join(orig_texts))
+            for src in orig_images:
+                if src not in images:
+                    images.append(src)
+    else:
+        page_html = _fetch_text_optional_cookies(
+            canonical_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies
+        )
+        state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
+        if isinstance(state, dict):
+            detail = state.get("detail") if isinstance(state.get("detail"), dict) else {}
+            if isinstance(detail.get("modules"), list):
+                for mod in detail["modules"]:
+                    if not isinstance(mod, dict):
+                        continue
+                    mod_type = mod.get("module_type")
+                    if mod_type == "MODULE_TYPE_AUTHOR" and isinstance(mod.get("module_author"), dict):
+                        author = clean_text(str(mod["module_author"].get("name") or "")) or author
+                        owner_pic = _upgrade_https(mod["module_author"].get("face")) or owner_pic
+                    elif mod_type == "MODULE_TYPE_TITLE" and isinstance(mod.get("module_title"), dict):
+                        title = clean_text(str(mod["module_title"].get("text") or "")) or title
+                    elif mod_type == "MODULE_TYPE_CONTENT" and isinstance(mod.get("module_content"), dict):
+                        ordered_blocks.extend(
+                            _opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or [])
+                        )
+                        for b in ordered_blocks:
+                            if b["type"] in ("text", "heading"):
+                                text_parts.append(b["text"])
+                            elif b["type"] == "image" and b["src"] not in images:
+                                images.append(b["src"])
+
+        if not text_parts and not images:
+            body_html = _extract_element_html(page_html, class_name="opus-module-content")
+            if body_html:
+                ordered_blocks = _upgrade_block_images(html_to_blocks(body_html))
+                txt = blocks_to_text(ordered_blocks)
+                if txt:
+                    text_parts.append(txt)
+                for img in images_from_blocks(ordered_blocks):
+                    if img not in images:
+                        images.append(img)
+            og_title = _meta_content(page_html, "og:title")
+            og_desc = _meta_content(page_html, "og:description")
+            og_img = _upgrade_https(_meta_content(page_html, "og:image"))
+            if og_title and not title:
+                title = clean_text(og_title)
+            if og_desc and not text_parts:
+                text_parts.append(clean_text(og_desc))
+            if og_img and og_img not in images:
+                images.append(og_img)
+
+    raw_text = "\n\n".join(part for part in text_parts if part).strip()
+    if ordered_blocks:
+        blocks = ordered_blocks
+    else:
+        blocks = []
+        for src in images:
+            blocks.append({"type": "image", "src": src})
+        for para in raw_text.splitlines():
+            cleaned = clean_text(para)
+            if cleaned:
+                blocks.append({"type": "text", "text": cleaned})
+
+    ocr_text = ""
+    if images and (len(raw_text) < 120 or len(images) > 1 or not raw_text):
+        ocr_text = _ocr_image_urls(images, referer=canonical_url)
+        if ocr_text:
+            blocks.append({"type": "ocr_text", "text": ocr_text})
+
+    full_text = "\n\n".join(part for part in (raw_text, ocr_text) if part).strip()
+    if not full_text and not images:
+        raise VideoSummaryError(f"未能从 Bilibili 动态 {dyn_id} 提取到有效内容。")
+
+    if not title:
+        title = (raw_text[:60].strip() if raw_text else "") or (
+            f"{author} 的 Bilibili 动态" if author else f"Bilibili 动态 {dyn_id}"
+        )
+
+    content_type = "note" if images else "post"
+    info = ContentInfo(
+        title=title,
+        content_type=content_type,
+        external_id=dyn_id,
+        author=author,
+        owner=author,
+        owner_pic=owner_pic,
+        description=raw_text or None,
+        pic=images[0] if images else owner_pic,
+        embed_url=canonical_url,
+        metadata={"dynamic_id": dyn_id},
+    )
+    return ContentItem(
+        platform="bilibili",
+        info=info,
+        source_url=canonical_url,
+        media_url=canonical_url,
+        embed_url=canonical_url,
+        images=images or None,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=full_text or title)],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def _parse_audio_lyric(raw_lyric: str) -> list[SubtitleLine]:
+    entries: list[tuple[float, str]] = []
+    plain_lines: list[str] = []
+    for raw_line in raw_lyric.splitlines():
+        stamps = list(_LRC_TIMESTAMP_RE.finditer(raw_line))
+        if not stamps:
+            cleaned = clean_text(raw_line)
+            if cleaned:
+                plain_lines.append(cleaned)
+            continue
+        text = clean_text(_LRC_TIMESTAMP_RE.sub("", raw_line))
+        for stamp in stamps:
+            minutes, seconds, frac = int(stamp.group(1)), int(stamp.group(2)), stamp.group(3) or "0"
+            start = minutes * 60 + seconds + int(frac.ljust(3, "0")) / 1000
+            entries.append((start, text))
+    if entries:
+        entries.sort(key=lambda item: item[0])
+        lines: list[SubtitleLine] = []
+        for idx, (start, text) in enumerate(entries):
+            if not text:
+                continue
+            end = entries[idx + 1][0] if idx + 1 < len(entries) else start
+            lines.append(SubtitleLine(start=start, end=end, text=text))
+        return lines
+    if plain_lines:
+        return [SubtitleLine(start=0, end=0, text="\n".join(plain_lines))]
+    return []
+
+
+def _extract_audio(au_id: str, raw_cookies: str | None = None) -> ContentItem:
+    canonical_url = f"https://www.bilibili.com/audio/au{au_id}"
+    info_api = f"https://www.bilibili.com/audio/music-service-c/web/song/info?sid={au_id}"
+    payload = _fetch_json(info_api, referer=canonical_url, raw_cookies=raw_cookies)
+    if payload.get("code") != 0 or not isinstance(payload.get("data"), dict):
+        raise VideoSummaryError(
+            f"Bilibili 音频接口返回错误: {payload.get('msg') or payload.get('message') or payload.get('code')}"
+        )
+
+    song = payload["data"]
+    title = clean_text(str(song.get("title") or "")) or f"Bilibili 音频 au{au_id}"
+    author = clean_text(str(song.get("author") or song.get("uname") or "")) or None
+    cover = _upgrade_https(song.get("cover"))
+    raw_duration = song.get("duration")
+    duration = int(raw_duration) if isinstance(raw_duration, (int, float)) and raw_duration > 0 else None
+    intro = clean_text(str(song.get("intro") or "")) or None
+
+    media_url = canonical_url
+    try:
+        url_api = (
+            f"https://www.bilibili.com/audio/music-service-c/web/url?sid={au_id}&privilege=2&quality=2"
+        )
+        url_payload = _fetch_json(url_api, referer=canonical_url, raw_cookies=raw_cookies)
+        cdns = ((url_payload.get("data") or {}).get("cdns")) or []
+        if isinstance(cdns, list) and cdns:
+            candidate = _upgrade_https(cdns[0])
+            if candidate:
+                check_url_safety(candidate)
+                media_url = candidate
+    except VideoSummaryError:
+        pass
+
+    lines: list[SubtitleLine] | None = None
+    lyric_url = _upgrade_https(song.get("lyric"))
+    if lyric_url:
+        try:
+            check_url_safety(lyric_url)
+            lyric_raw = _fetch_text_optional_cookies(lyric_url, referer=canonical_url)
+            parsed_lines = _parse_audio_lyric(lyric_raw)
+            if parsed_lines:
+                lines = parsed_lines
+        except VideoSummaryError:
+            lines = None
+
+    info = ContentInfo(
+        title=title,
+        content_type="audio",
+        external_id=f"au{au_id}",
+        author=author,
+        owner=author,
+        description=intro,
+        pic=cover,
+        duration=duration,
+        embed_url=canonical_url,
+        metadata={"au_id": au_id},
+    )
+    return ContentItem(
+        platform="bilibili",
+        info=info,
+        source_url=canonical_url,
+        media_url=media_url,
+        embed_url=canonical_url,
+        transcript=lines,
+        transcript_source="lyric" if lines else None,
+        requires_asr=not bool(lines),
+    )
+
+
+def _extract_bangumi(url: str) -> ContentItem:
+    from . import ytdlp
+
+    item = ytdlp.extract(url)
+    item.platform = "bilibili"
+    return item
+
+
+def _extract_video(url: str) -> ContentItem:
     video_id, requested_page = parse_bilibili_url(url)
     source_url = canonical_bilibili_url(video_id, requested_page)
     info = get_bilibili_info(video_id, requested_page)
@@ -279,3 +932,43 @@ def extract(url: str) -> ContentItem:
         transcript=lines,
         transcript_source="subtitle",
     )
+
+
+def match(url: str) -> bool:
+    if _is_b23(url):
+        return True
+    if _is_bilibili(url):
+        return (
+            "/video/" in urllib.parse.urlparse(url).path
+            or _parse_column_id(url) is not None
+            or _parse_dynamic_id(url) is not None
+            or _parse_audio_id(url) is not None
+            or _is_bangumi_url(url)
+        )
+    return False
+
+
+def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
+    normalized = normalize_url(url)
+    check_url_safety(normalized)
+    target_url = resolve_b23_short_url(normalized) if _is_b23(normalized) else normalized
+    check_url_safety(target_url)
+    if not _is_bilibili(target_url):
+        raise VideoSummaryError("短链跳转目标不是有效的 Bilibili 页面。")
+
+    cv_id = _parse_column_id(target_url)
+    if cv_id:
+        return _extract_column(cv_id, raw_cookies=raw_cookies)
+
+    dyn_id = _parse_dynamic_id(target_url)
+    if dyn_id:
+        return _extract_dynamic(dyn_id, raw_cookies=raw_cookies)
+
+    au_id = _parse_audio_id(target_url)
+    if au_id:
+        return _extract_audio(au_id, raw_cookies=raw_cookies)
+
+    if _is_bangumi_url(target_url):
+        return _extract_bangumi(target_url)
+
+    return _extract_video(target_url)
