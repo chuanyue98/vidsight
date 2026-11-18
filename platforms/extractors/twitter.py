@@ -22,7 +22,8 @@ from . import ytdlp
 
 logger = logging.getLogger(__name__)
 
-TWITTER_HOSTS = ("x.com", "twitter.com")
+TWITTER_HOSTS = ("x.com", "twitter.com", "vxtwitter.com", "fixupx.com", "fxtwitter.com")
+_PROXY_TWITTER_HOSTS = ("vxtwitter.com", "fixupx.com", "fxtwitter.com")
 _META_TAG_RE = re.compile(r"<meta\b([^>]*)>", re.I)
 _META_PROP_RE = re.compile(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", re.I)
 _META_CONTENT_RE = re.compile(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", re.I)
@@ -35,13 +36,23 @@ def match(url: str) -> bool:
     return url_has_domain(url, *TWITTER_HOSTS) and parse_status_id(url) is not None
 
 
+def normalize_twitter_url(url: str) -> str:
+    """Normalize proxy hosts (vxtwitter/fixupx/fxtwitter) to canonical x.com URLs."""
+    if not url_has_domain(url, *_PROXY_TWITTER_HOSTS):
+        return url
+    parsed = urllib.parse.urlparse(url)
+    return urllib.parse.urlunparse(("https", "x.com", parsed.path, parsed.params, parsed.query, parsed.fragment))
+
+
 def extract(url: str) -> ContentItem:
+    check_url_safety(url)
     status_id = parse_status_id(url)
     if not status_id:
         raise VideoSummaryError("未能从 X/Twitter 链接中识别 status ID。")
+    target_url = normalize_twitter_url(url)
 
     try:
-        item = ytdlp.extract(url)
+        item = ytdlp.extract(target_url)
         item.platform = "twitter"
         item.info.content_type = "video"
         item.info.external_id = status_id
@@ -52,7 +63,7 @@ def extract(url: str) -> ContentItem:
         return item
     except VideoSummaryError as ytdlp_error:
         try:
-            return extract_from_public_metadata(url, status_id, article_url=article_url_from_error(ytdlp_error))
+            return extract_from_public_metadata(target_url, status_id, article_url=article_url_from_error(ytdlp_error))
         except VideoSummaryError as metadata_error:
             raise VideoSummaryError(
                 "无法解析该 X/Twitter 链接。视频推文通常需要当前网络可访问 X，"
@@ -104,6 +115,7 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
     )
 
     if video_url:
+        check_url_safety(video_url)
         return ContentItem(
             platform="twitter",
             info=info,
@@ -247,6 +259,7 @@ def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> Content
         return None
 
     if video_url:
+        check_url_safety(video_url)
         title = text[:80] or f"X/Twitter status {status_id}"
         info = ContentInfo(
             title=title,
