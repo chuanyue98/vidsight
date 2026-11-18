@@ -3,13 +3,16 @@ from __future__ import annotations
 import gzip
 import http.cookiejar
 import json
+import logging
 import re
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from pathlib import Path
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
@@ -17,9 +20,11 @@ from core.net import (
     MAX_TEXT_FETCH_BYTES,
     check_url_safety,
     decode_text_bytes,
+    download_images_concurrent,
     read_limited_response_bytes,
     url_has_domain,
 )
+from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
@@ -30,6 +35,9 @@ from ..htmlblocks import (
     images_from_blocks,
 )
 from . import extract_script_json
+
+logger = logging.getLogger(__name__)
+MAX_PIN_OCR_IMAGES = 10
 
 __all__ = [
     "match",
@@ -49,9 +57,14 @@ _UDID_LOCK = threading.Lock()
 
 
 def _upgrade_https(url: object) -> str | None:
-    if isinstance(url, str) and url.startswith("http://"):
-        return "https://" + url[len("http://") :]
-    return url if isinstance(url, str) and url else None
+    if isinstance(url, str):
+        cleaned = url.strip()
+        if cleaned.startswith("//"):
+            return "https:" + cleaned
+        if cleaned.startswith("http://"):
+            return "https://" + cleaned[len("http://") :]
+        return cleaned or None
+    return None
 
 
 def match(url: str) -> bool:
@@ -62,16 +75,29 @@ def match(url: str) -> bool:
 
 def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     html_content, final_url = fetch_page(url, raw_cookies)
-    state = extract_initial_state(html_content)
+    pin_id = parse_pin_id(final_url) or parse_pin_id(url)
+    try:
+        state = extract_initial_state(html_content)
+    except VideoSummaryError:
+        if not pin_id:
+            raise
+        state = {}
     entities = state.get("entities") or {}
 
-    # Try to extract Answer first, then Article (Column)
+    if pin_id:
+        if entities.get("pins"):
+            return extract_pin(state, final_url)
+        return _extract_pin_via_api(pin_id, final_url, raw_cookies=raw_cookies)
+
+    # Try Answer, then Article (Column), then Pin (Idea)
     if entities.get("answers"):
         return extract_answer(state, final_url)
     if entities.get("articles"):
         return extract_article(state, final_url)
+    if entities.get("pins"):
+        return extract_pin(state, final_url)
 
-    raise VideoSummaryError("未能从知乎页面中提取到有效内容。目前仅支持回答（Answer）和专栏文章（Article）。")
+    raise VideoSummaryError("未能从知乎页面中提取到有效内容。目前仅支持回答（Answer）、专栏文章（Article）和想法（Pin）。")
 
 
 def match_collection(url: str) -> bool:
@@ -185,6 +211,13 @@ def collection_entry_from_item(raw_item: dict[str, Any]) -> dict[str, Any] | Non
     return None
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        check_url_safety(target)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     global _UDID_CACHE
     check_url_safety(url)
@@ -220,7 +253,10 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
         headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookie_dict.items())
 
     cj = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cj),
+        _SafeRedirectHandler(),
+    )
 
     # Step 1: Get anonymous d_c0 from /udid when not already present/cached.
     if "d_c0" not in cookie_dict:
@@ -392,6 +428,159 @@ def extract_article(state: dict, url: str) -> ContentItem:
     )
 
 
+def _pin_content_to_blocks(pin: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    blocks: list[dict[str, Any]] = []
+    images: list[str] = []
+
+    raw_content = pin.get("content")
+    if isinstance(raw_content, list):
+        for entry in raw_content:
+            if not isinstance(entry, dict):
+                continue
+            item_type = (entry.get("type") or "").lower()
+            if item_type == "text":
+                html_text = entry.get("content") or entry.get("ownText") or entry.get("own_text") or ""
+                if isinstance(html_text, str) and html_text.strip():
+                    blocks.extend(html_to_blocks(html_text))
+            elif item_type == "image":
+                src = _upgrade_https(
+                    entry.get("originalUrl") or entry.get("original_url") or entry.get("url")
+                )
+                if src:
+                    blocks.append({"type": "image", "src": src})
+                    if src not in images:
+                        images.append(src)
+            elif item_type == "link":
+                link_title = clean_text(str(entry.get("title") or ""))
+                link_url = str(entry.get("url") or "").strip()
+                text = f"{link_title}: {link_url}" if link_title and link_url else (link_title or link_url)
+                if text:
+                    blocks.append({"type": "text", "text": text})
+    elif isinstance(raw_content, str) and raw_content.strip():
+        blocks.extend(html_to_blocks(raw_content))
+
+    content_html = pin.get("contentHtml") or pin.get("content_html")
+    if not blocks and isinstance(content_html, str) and content_html.strip():
+        blocks.extend(html_to_blocks(content_html))
+
+    for src in images_from_blocks(blocks):
+        if src not in images:
+            images.append(src)
+    return blocks, images
+
+
+def _ocr_pin_images(images: list[str], referer: str) -> str:
+    if not images:
+        return ""
+    safe_urls: list[str] = []
+    for img_url in images[:MAX_PIN_OCR_IMAGES]:
+        try:
+            check_url_safety(img_url)
+            safe_urls.append(img_url)
+        except VideoSummaryError:
+            continue
+    if not safe_urls:
+        return ""
+    with tempfile.TemporaryDirectory(prefix="vidsight-zhihu-ocr-") as temp_dir:
+        try:
+            paths = download_images_concurrent(safe_urls, Path(temp_dir), max_workers=4, referer=referer)
+            return ocr_images(paths) if paths else ""
+        except Exception:
+            logger.warning("Zhihu Pin OCR failed", exc_info=True)
+            return ""
+
+
+def _build_pin_item(pin: dict[str, Any], pin_id: str, url: str) -> ContentItem:
+    author_data = pin.get("author") if isinstance(pin.get("author"), dict) else {}
+    author = clean_text(str(author_data.get("name") or "")) or None
+    owner_pic = _upgrade_https(author_data.get("avatarUrl") or author_data.get("avatar_url"))
+
+    blocks, images = _pin_content_to_blocks(pin)
+
+    origin = pin.get("originPin") or pin.get("origin_pin")
+    if isinstance(origin, dict):
+        orig_author_data = origin.get("author") if isinstance(origin.get("author"), dict) else {}
+        orig_author = clean_text(str(orig_author_data.get("name") or ""))
+        orig_blocks, orig_images = _pin_content_to_blocks(origin)
+        orig_text = blocks_to_text(orig_blocks)
+        if orig_text:
+            prefix = f"转发 @{orig_author}: " if orig_author else "转发内容: "
+            blocks.append({"type": "text", "text": prefix + orig_text})
+        for src in orig_images:
+            if src not in images:
+                images.append(src)
+                blocks.append({"type": "image", "src": src})
+
+    content_text = blocks_to_text(blocks)
+    if images and (len(content_text) < 120 or not content_text):
+        ocr_text = _ocr_pin_images(images, referer=url)
+        if ocr_text:
+            blocks.append({"type": "ocr_text", "text": ocr_text})
+            content_text = "\n\n".join(part for part in (content_text, ocr_text) if part).strip()
+
+    if not content_text and not images:
+        raise VideoSummaryError("知乎想法页面中未找到有效正文。")
+
+    raw_title = clean_text(str(pin.get("excerptTitle") or pin.get("excerpt_title") or pin.get("title") or ""))
+    title = raw_title or (content_text[:60].strip() if content_text else "") or (
+        f"{author} 的知乎想法" if author else "知乎想法"
+    )
+    sections = blocks_to_sections(blocks)
+    pic = images[0] if images else owner_pic
+
+    info = ContentInfo(
+        title=title,
+        content_type="post",
+        external_id=str(pin_id),
+        author=author,
+        owner=author,
+        owner_pic=owner_pic,
+        description=content_text[:200] if content_text else None,
+        pic=pic,
+        embed_url=url,
+        metadata={"pin_id": str(pin_id), "sections": sections},
+    )
+    return ContentItem(
+        platform="zhihu",
+        info=info,
+        source_url=url,
+        media_url=url,
+        embed_url=url,
+        images=images or None,
+        blocks=blocks or None,
+        transcript=[SubtitleLine(start=0, end=0, text=content_text or title)],
+        transcript_source="text",
+        requires_asr=False,
+    )
+
+
+def extract_pin(state: dict, url: str) -> ContentItem:
+    pins = (state.get("entities") or {}).get("pins") or {}
+    if not pins:
+        raise VideoSummaryError("知乎页面中未找到想法实体。")
+
+    pin_id = parse_pin_id(url) or next(iter(pins))
+    if pin_id not in pins:
+        pin_id = next(iter(pins))
+    pin = pins[pin_id]
+    if not isinstance(pin, dict):
+        raise VideoSummaryError("知乎想法数据格式不正确。")
+    return _build_pin_item(pin, str(pin.get("id") or pin_id), url)
+
+
+def _extract_pin_via_api(pin_id: str, page_url: str, raw_cookies: str | None = None) -> ContentItem:
+    api_url = f"https://www.zhihu.com/api/v4/pins/{pin_id}"
+    body, _ = fetch_page(api_url, raw_cookies)
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise VideoSummaryError("知乎想法接口返回的不是有效 JSON。") from exc
+    if not isinstance(payload, dict) or "error" in payload:
+        msg = ((payload.get("error") or {}).get("message") if isinstance(payload, dict) else None) or "未找到想法内容"
+        raise VideoSummaryError(f"知乎想法接口返回错误: {msg}")
+    return _build_pin_item(payload, str(payload.get("id") or pin_id), page_url)
+
+
 def parse_answer_id(url: str) -> str | None:
     match_obj = re.search(r"/answer/(\d+)", urllib.parse.urlparse(url).path)
     return match_obj.group(1) if match_obj else None
@@ -399,4 +588,9 @@ def parse_answer_id(url: str) -> str | None:
 
 def parse_article_id(url: str) -> str | None:
     match_obj = re.search(r"/p/(\d+)", urllib.parse.urlparse(url).path)
+    return match_obj.group(1) if match_obj else None
+
+
+def parse_pin_id(url: str) -> str | None:
+    match_obj = re.search(r"/pin/(\d+)", urllib.parse.urlparse(url).path)
     return match_obj.group(1) if match_obj else None
