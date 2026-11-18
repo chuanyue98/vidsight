@@ -12,15 +12,15 @@ from core import VideoSummaryError, clean_text
 from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from .webpage import (
+from ..htmlblocks import html_to_blocks as rich_html_to_blocks
+from ..media_helpers import (
     blocks_to_full_text,
-    build_document_item,
     fetch_json_api,
     fetch_response,
-    rich_html_to_blocks,
     safe_external_id,
     upgrade_https,
 )
+from .webpage import build_document_item
 
 _APPLE_PODCAST_ID_RE = re.compile(r"/id(\d+)")
 _AUDIO_ENCLOSURE_EXTS = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac")

@@ -18,11 +18,13 @@ from core.net import (
     check_url_safety,
     decode_text_bytes,
     read_limited_response_bytes,
+    safe_urlopen,
     url_has_domain,
 )
 
 from ..base import ContentInfo, ContentItem
-from ..htmlblocks import blocks_to_sections, html_to_blocks, images_from_blocks
+from ..htmlblocks import blocks_to_sections, html_to_blocks, images_from_blocks, markdown_to_blocks
+from ..media_helpers import extract_meta_content
 
 logger = logging.getLogger(__name__)
 
@@ -42,16 +44,6 @@ _MARKDOWN_EXTS = frozenset({".md", ".markdown", ".mdx", ".mkd"})
 _MD_LINK_RE = re.compile(r'(!?\[[^\]]*\]\()([^)\s<>]+)((?:\s+"[^"]*")?\))')
 _HTML_IMG_SRC_RE = re.compile(r'(<img\b[^>]*?\bsrc=["\'])([^"\']+)(["\'])', re.I)
 _HTML_A_HREF_RE = re.compile(r'(<a\b[^>]*?\bhref=["\'])([^"\']+)(["\'])', re.I)
-_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
-_MD_IMAGE_RE = re.compile(r"\[!\[[^\]]*\]\((https?://[^)\s]+)\)\]\([^)]+\)|!\[[^\]]*\]\((https?://[^)\s]+)\)")
-_MD_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        next_url = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(next_url)
-        return super().redirect_request(req, fp, code, msg, headers, next_url)
 
 
 class _GitHubRateLimitError(VideoSummaryError):
@@ -120,10 +112,9 @@ def _fetch_text_safe(
     }
     if "api.github.com" in urllib.parse.urlparse(url).netloc.lower():
         headers["X-GitHub-Api-Version"] = "2022-11-28"
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
     req = urllib.request.Request(url, headers=headers)
     try:
-        with opener.open(req, timeout=20) as response:
+        with safe_urlopen(req, timeout=20) as response:
             final_url = response.geturl()
             check_url_safety(final_url)
             raw = read_limited_response_bytes(response, final_url, max_bytes=max_bytes)
@@ -143,10 +134,9 @@ def _fetch_text_safe(
 
 def _fetch_bytes_safe(url: str, *, max_bytes: int = MAX_TEXT_FETCH_BYTES) -> bytes:
     check_url_safety(url)
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
     req = urllib.request.Request(url, headers={"User-Agent": _GITHUB_UA, "Accept": "*/*"})
     try:
-        with opener.open(req, timeout=20) as response:
+        with safe_urlopen(req, timeout=20) as response:
             final_url = response.geturl()
             check_url_safety(final_url)
             return read_limited_response_bytes(response, final_url, max_bytes=max_bytes)
@@ -188,102 +178,7 @@ def _rewrite_relative_urls(md_text: str, raw_root_base: str, raw_dir_base: str |
 
 
 def _markdown_to_blocks(md_text: str) -> list[dict[str, Any]]:
-    if not md_text or not md_text.strip():
-        return []
-
-    blocks: list[dict[str, Any]] = []
-    para_lines: list[str] = []
-    quote_lines: list[str] = []
-    code_lines: list[str] = []
-    fence_char: str | None = None
-    fence_len = 0
-
-    def _flush_para() -> None:
-        if not para_lines:
-            return
-        chunk = "\n".join(para_lines).strip()
-        para_lines.clear()
-        if not chunk:
-            return
-        # Extract inline standalone markdown/html images in reading order
-        pos = 0
-        for img_m in _MD_IMAGE_RE.finditer(chunk):
-            before = clean_text(chunk[pos:img_m.start()])
-            if before:
-                blocks.append({"type": "text", "text": before})
-            img_src = img_m.group(1) or img_m.group(2)
-            if img_src:
-                blocks.append({"type": "image", "src": img_src})
-            pos = img_m.end()
-        tail = chunk[pos:]
-        if "<img" in tail.lower():
-            for blk in html_to_blocks(tail):
-                blocks.append(blk)
-        else:
-            cleaned = clean_text(tail)
-            if cleaned:
-                blocks.append({"type": "text", "text": cleaned})
-
-    def _flush_quote() -> None:
-        if not quote_lines:
-            return
-        q_text = clean_text("\n".join(quote_lines))
-        quote_lines.clear()
-        if q_text:
-            blocks.append({"type": "quote", "text": q_text})
-
-    for raw_line in md_text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
-        if fence_char is not None:
-            close_m = _MD_FENCE_RE.match(raw_line.strip())
-            if close_m and close_m.group(1)[0] == fence_char and len(close_m.group(1)) >= fence_len and not close_m.group(2).strip():
-                code_text = "\n".join(code_lines).strip("\n")
-                code_lines.clear()
-                fence_char = None
-                if code_text.strip():
-                    blocks.append({"type": "code", "text": code_text})
-                continue
-            code_lines.append(raw_line)
-            continue
-
-        stripped = raw_line.strip()
-        fence_m = _MD_FENCE_RE.match(stripped)
-        if fence_m:
-            _flush_para()
-            _flush_quote()
-            fence_char = fence_m.group(1)[0]
-            fence_len = len(fence_m.group(1))
-            code_lines.clear()
-            continue
-
-        if not stripped:
-            _flush_para()
-            _flush_quote()
-            continue
-
-        head_m = _MD_HEADING_RE.match(stripped)
-        if head_m:
-            _flush_para()
-            _flush_quote()
-            heading_text = clean_text(head_m.group(2))
-            if heading_text:
-                blocks.append({"type": "heading", "level": len(head_m.group(1)), "text": heading_text})
-            continue
-
-        if stripped.startswith(">"):
-            _flush_para()
-            quote_lines.append(stripped.lstrip(">").strip())
-            continue
-
-        _flush_quote()
-        para_lines.append(raw_line)
-
-    if fence_char is not None and code_lines:
-        code_text = "\n".join(code_lines).strip("\n")
-        if code_text.strip():
-            blocks.append({"type": "code", "text": code_text})
-    _flush_quote()
-    _flush_para()
-    return blocks
+    return markdown_to_blocks(md_text, preserve_links=True)
 
 
 def _blocks_plain_text(blocks: list[dict[str, Any]]) -> str:
@@ -341,22 +236,8 @@ def _build_item(
 
 
 def _meta_content(page_html: str, name: str) -> str | None:
-    target = name.lower()
-    for tag in re.finditer(r"<meta\b([^>]*)>", page_html, re.I):
-        attrs = tag.group(1)
-        prop_m = re.search(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", attrs, re.I)
-        if not prop_m:
-            continue
-        prop_val = (prop_m.group(1) or prop_m.group(2) or "").strip().lower()
-        if prop_val != target:
-            continue
-        content_m = re.search(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", attrs, re.I)
-        if content_m:
-            raw = content_m.group(1) if content_m.group(1) is not None else content_m.group(2)
-            cleaned = clean_text(raw or "")
-            if cleaned:
-                return cleaned
-    return None
+    val = extract_meta_content(page_html, name)
+    return (clean_text(val) or None) if val else None
 
 
 def _find_balanced_tag_spans(page_html: str, open_pattern: str, tag_name: str, limit: int = 30) -> list[tuple[int, int, str]]:

@@ -1,23 +1,15 @@
 from __future__ import annotations
 
-import json
 import logging
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
-from core.net import (
-    MAX_TEXT_FETCH_BYTES,
-    check_url_safety,
-    decode_text_bytes,
-    read_limited_response_bytes,
-    url_has_domain,
-)
+from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import blocks_to_sections, blocks_to_text, html_to_blocks
+from ..media_helpers import fetch_json_api
 
 logger = logging.getLogger(__name__)
 
@@ -27,13 +19,6 @@ _MAX_DEPTH = 4
 _FIREBASE_MAX_TOP_KIDS = 12
 _FIREBASE_MAX_REPLIES = 3
 _FIREBASE_MAX_REQUESTS = 35
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        next_url = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(next_url)
-        return super().redirect_request(req, fp, code, msg, headers, next_url)
 
 
 def parse_item_id(url: str) -> str | None:
@@ -52,30 +37,13 @@ def match(url: str) -> bool:
 
 
 def _fetch_json(url: str) -> Any:
-    check_url_safety(url)
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
-    req = urllib.request.Request(
+    return fetch_json_api(
         url,
         headers={
             "User-Agent": _HN_UA,
             "Accept": "application/json,text/plain,*/*",
         },
     )
-    try:
-        with opener.open(req, timeout=20) as response:
-            final_url = response.geturl()
-            check_url_safety(final_url)
-            raw = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            charset = response.headers.get_content_charset() or "utf-8"
-            return json.loads(decode_text_bytes(raw, charset))
-    except VideoSummaryError:
-        raise
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"抓取 Hacker News 失败: HTTP {exc.code} ({url})") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"抓取 Hacker News 失败: {exc.reason} ({url})") from exc
-    except json.JSONDecodeError as exc:
-        raise VideoSummaryError(f"Hacker News 接口返回了无效 JSON ({url})") from exc
 
 
 def _fetch_firebase_tree(item_id: str) -> dict[str, Any]:

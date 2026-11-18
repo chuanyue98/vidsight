@@ -1,32 +1,23 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
-import tempfile
-import urllib.error
 import urllib.parse
-import urllib.request
-from pathlib import Path
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
-from core.net import (
-    MAX_TEXT_FETCH_BYTES,
-    USER_AGENT,
-    check_url_safety,
-    decode_text_bytes,
-    download_images_concurrent,
-    read_limited_response_bytes,
-    url_has_domain,
-)
-from core.ocr import ocr_images
+from core.net import check_url_safety, decode_text_bytes, url_has_domain
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import blocks_to_sections, blocks_to_text, html_to_blocks
+from ..media_helpers import (
+    detect_html_charset,
+    extract_meta_content,
+    fetch_response,
+    maybe_ocr_images,
+    upgrade_https,
+)
 from . import ytdlp
-
-logger = logging.getLogger(__name__)
 
 MAX_OCR_IMAGES = 10
 _SHORT_TEXT_THRESHOLD = 120
@@ -61,6 +52,8 @@ _NON_MASTODON_DOMAINS = (
     "gist.github.com", "x.com", "twitter.com", "vxtwitter.com", "fixupx.com",
     "fxtwitter.com", "reddit.com", "redd.it", "bilibili.com", "douyin.com",
     "xiaohongshu.com", "zhihu.com", "weibo.com", "bsky.app", "news.ycombinator.com",
+    "kuaishou.com", "xiaoyuzhoufm.com", "juejin.cn", "csdn.net", "pixiv.net",
+    "artstation.com", "vimeo.com", "dev.to", "hashnode.com", "hashnode.dev",
 )
 
 _BSKY_POST_RE = re.compile(r"^/profile/([^/]+)/post/([^/?#]+)(?:/|$)")
@@ -70,43 +63,14 @@ _THREADS_POST_RE = re.compile(r"^/@([^/]+)/post/([A-Za-z0-9_-]+)(?:/|$)")
 _THREADS_T_RE = re.compile(r"^/t/([A-Za-z0-9_-]+)(?:/|$)")
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        next_url = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(next_url)
-        return super().redirect_request(req, fp, code, msg, headers, next_url)
-
-
 def _fetch_text_safe(
     url: str,
     *,
     accept: str = "text/html,application/json,*/*;q=0.8",
 ) -> tuple[str, str]:
-    check_url_safety(url)
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": accept,
-            "Accept-Language": "en-US,en;q=0.9",
-        },
-    )
-    try:
-        with opener.open(req, timeout=20) as response:
-            final_url = response.geturl()
-            check_url_safety(final_url)
-            raw = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            charset = response.headers.get_content_charset() or "utf-8"
-            return decode_text_bytes(raw, charset), final_url
-    except VideoSummaryError:
-        raise
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"抓取 Fediverse 内容失败: HTTP {exc.code} ({url})") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"抓取 Fediverse 内容失败: {exc.reason} ({url})") from exc
-    except Exception as exc:
-        raise VideoSummaryError(f"抓取 Fediverse 内容失败: {exc}") from exc
+    raw_bytes, final_url, _, resp_headers = fetch_response(url, accept=accept)
+    charset = detect_html_charset(raw_bytes, resp_headers)
+    return decode_text_bytes(raw_bytes, charset), final_url
 
 
 def _fetch_json(url: str) -> Any:
@@ -118,33 +82,11 @@ def _fetch_json(url: str) -> Any:
 
 
 def _maybe_ocr(images: list[str], *, referer: str | None = None) -> str:
-    if not images:
-        return ""
-    targets = images[:MAX_OCR_IMAGES]
-    with tempfile.TemporaryDirectory(prefix="vidsight-fedi-ocr-") as tmp_dir:
-        try:
-            paths = download_images_concurrent(targets, Path(tmp_dir), referer=referer)
-            return ocr_images(paths) if paths else ""
-        except Exception:
-            logger.warning("OCR failed for fediverse images", exc_info=True)
-            return ""
+    return maybe_ocr_images(images, max_images=MAX_OCR_IMAGES, referer=referer)
 
 
 def _upgrade_https(url: str | None) -> str | None:
-    if not isinstance(url, str) or not url.strip():
-        return None
-    cleaned = url.strip()
-    if cleaned.startswith("//"):
-        cleaned = "https:" + cleaned
-    elif cleaned.startswith("http://"):
-        cleaned = "https://" + cleaned[len("http://") :]
-    if not cleaned.startswith("https://"):
-        return None
-    try:
-        check_url_safety(cleaned)
-    except VideoSummaryError:
-        return None
-    return cleaned
+    return upgrade_https(url, safe_only=True)
 
 
 def _blocks_plain_text(blocks: list[dict[str, Any]]) -> str:
@@ -622,22 +564,8 @@ def _extract_mastodon(url: str, scheme: str, netloc: str, status_id: str) -> Con
 # ── Threads ──────────────────────────────────────────────────────────────────
 
 def _meta_content(page_html: str, name: str) -> str | None:
-    target = name.lower()
-    for tag in re.finditer(r"<meta\b([^>]*)>", page_html, re.I):
-        attrs = tag.group(1)
-        prop_m = re.search(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", attrs, re.I)
-        if not prop_m:
-            continue
-        prop_val = (prop_m.group(1) or prop_m.group(2) or "").strip().lower()
-        if prop_val != target:
-            continue
-        content_m = re.search(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", attrs, re.I)
-        if content_m:
-            raw = content_m.group(1) if content_m.group(1) is not None else content_m.group(2)
-            cleaned = clean_text(raw or "")
-            if cleaned:
-                return cleaned
-    return None
+    val = extract_meta_content(page_html, name)
+    return (clean_text(val) or None) if val else None
 
 
 def _find_threads_post_in_json(obj: Any) -> dict[str, Any] | None:

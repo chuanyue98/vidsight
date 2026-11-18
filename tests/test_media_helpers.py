@@ -290,3 +290,30 @@ def test_fetch_html_page_bounded_decompression_and_corrupt_gzip(monkeypatch):
     )
     with pytest.raises(VideoSummaryError, match="大小限制"):
         fetch_html_page("https://example.com/bomb", max_bytes=512)
+
+
+def test_shared_meta_upgrade_and_media_shortcut(monkeypatch):
+    from platforms.media_helpers import extract_meta_content, fetch_response, upgrade_https
+
+    assert extract_meta_content('<meta property="og:title" content="Hello &amp; World">', "og:title") == "Hello & World"
+    assert upgrade_https("//cdn.example.com/a.jpg") == "https://cdn.example.com/a.jpg"
+    assert upgrade_https("http://127.0.0.1/bad.jpg", safe_only=True) is None
+
+    # stream_media_shortcut skips reading stream body for audio/video Content-Type
+    class _UnreadResp(_FakeResponse):
+        def read(self, n: int = -1) -> bytes:
+            raise AssertionError("stream should not be read")
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=20: _UnreadResp(
+            b"abc",
+            headers={"Content-Type": "audio/mpeg"},
+            final_url="https://cdn.example.com/ep.mp3",
+        ),
+    )
+    raw, final_url, ctype, _ = fetch_response("https://cdn.example.com/ep.mp3", stream_media_shortcut=True)
+    assert raw == b""
+    assert final_url == "https://cdn.example.com/ep.mp3"
+    assert ctype == "audio/mpeg"

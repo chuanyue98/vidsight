@@ -43,11 +43,16 @@ export const PLATFORM_LABELS = {
   tiktok: "TikTok",
   vimeo: "Vimeo",
   twitch: "Twitch",
+  twitchvod: "Twitch",
+  twitchclips: "Twitch",
   dailymotion: "Dailymotion",
   ted: "TED",
+  tedtalk: "TED",
   soundcloud: "SoundCloud",
   bandcamp: "Bandcamp",
   apple_podcasts: "Apple 播客",
+  applepodcasts: "Apple 播客",
+  bilibiliaudio: "B站",
   substack: "Substack",
   medium: "Medium",
   devto: "DEV",
@@ -75,7 +80,9 @@ export const PLATFORM_LABELS = {
 
 function lookupPlatformLabel(key) {
   if (!key) return "";
-  return PLATFORM_LABELS[key] || PLATFORM_LABELS[String(key).toLowerCase()] || "";
+  const lowered = String(key).toLowerCase();
+  const base = lowered.split(":")[0];
+  return PLATFORM_LABELS[key] || PLATFORM_LABELS[lowered] || PLATFORM_LABELS[base] || "";
 }
 
 export const CONTENT_TYPE_LABELS = {
@@ -225,13 +232,19 @@ export function extractFirstUrl(text) {
 // handle (kept in sync with platforms/collections.py COLLECTION_EXTRACTORS):
 //   - Douyin user homepage:  douyin.com/user/{sec_user_id}
 //   - Zhihu collection:      zhihu.com/collection/{id}
+//   - Xiaohongshu profile:   xiaohongshu.com/user/profile/{userId}
+//   - Xiaoyuzhou podcast:    xiaoyuzhoufm.com/podcast/{id}
+//   - Apple Podcasts show:   podcasts.apple.com/.../id{id} (without ?i=episode)
+//   - RSS / Atom feeds:      *.rss / *.atom / *.xml (non-sitemap) / */feed / */rss / feed:
 // Used to auto-route pasted links to the picker screen instead of forcing a
 // manual playlist-mode switch.
 export function isCollectionUrl(url) {
   if (!url) return false;
+  const trimmed = String(url).trim();
+  if (/^feed:(?:https?:)?\/\//i.test(trimmed)) return true;
   let parsed;
   try {
-    parsed = new URL(url);
+    parsed = new URL(trimmed);
   } catch {
     return false;
   }
@@ -254,12 +267,13 @@ export function isCollectionUrl(url) {
     return /^\/podcast\/[^/]+\/?$/.test(path);
   }
   if (host === "podcasts.apple.com") {
-    return /\/podcast\/.*\/id\d+/.test(path) && !parsed.searchParams.has("i");
+    return /\/id\d+/.test(path) && !parsed.searchParams.has("i");
   }
   if (
     host === "feeds.feedburner.com" ||
-    /\.(?:rss|atom)$/i.test(path) ||
-    /\/(?:feed|rss|atom)(?:\.xml)?\/?$/i.test(path)
+    host === "feeds2.feedburner.com" ||
+    (/\.(?:rss|atom|xml)$/i.test(path) && !/sitemap/i.test(path)) ||
+    /\/(?:feed|rss|atom)\/?$/i.test(path)
   ) {
     return true;
   }

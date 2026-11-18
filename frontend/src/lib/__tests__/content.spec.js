@@ -269,8 +269,11 @@ describe("isCollectionUrl", () => {
     expect(isCollectionUrl("https://www.xiaoyuzhoufm.com/podcast/6022a1b2")).toBe(true);
     expect(isCollectionUrl("https://www.xiaoyuzhoufm.com/episode/ep123")).toBe(false);
     expect(isCollectionUrl("https://podcasts.apple.com/us/podcast/show/id123456")).toBe(true);
+    expect(isCollectionUrl("https://podcasts.apple.com/podcast/id123456")).toBe(true);
     expect(isCollectionUrl("https://podcasts.apple.com/us/podcast/show/id123456?i=10001")).toBe(false);
     expect(isCollectionUrl("https://example.com/feed.xml")).toBe(true);
+    expect(isCollectionUrl("https://example.com/sitemap.xml")).toBe(false);
+    expect(isCollectionUrl("feed:https://example.com/custom")).toBe(true);
     expect(isCollectionUrl("https://example.com/blog/rss")).toBe(true);
     expect(isCollectionUrl("https://example.com/blog/post-1")).toBe(false);
   });

@@ -3,28 +3,24 @@ from __future__ import annotations
 import gzip
 import http.cookiejar
 import json
-import logging
 import re
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from pathlib import Path
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import (
     MAX_TEXT_FETCH_BYTES,
+    SafeRedirectHandler,
     check_url_safety,
     decode_text_bytes,
-    download_images_concurrent,
     read_limited_response_bytes,
     url_has_domain,
 )
-from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
@@ -34,9 +30,9 @@ from ..htmlblocks import (
     html_to_blocks,
     images_from_blocks,
 )
+from ..media_helpers import maybe_ocr_images, upgrade_https
 from . import extract_script_json
 
-logger = logging.getLogger(__name__)
 MAX_PIN_OCR_IMAGES = 10
 
 __all__ = [
@@ -55,16 +51,8 @@ _UDID_TTL = 3600
 _UDID_CACHE: tuple[float, str] | None = None
 _UDID_LOCK = threading.Lock()
 
-
-def _upgrade_https(url: object) -> str | None:
-    if isinstance(url, str):
-        cleaned = url.strip()
-        if cleaned.startswith("//"):
-            return "https:" + cleaned
-        if cleaned.startswith("http://"):
-            return "https://" + cleaned[len("http://") :]
-        return cleaned or None
-    return None
+_upgrade_https = upgrade_https
+_SafeRedirectHandler = SafeRedirectHandler
 
 
 def match(url: str) -> bool:
@@ -211,13 +199,6 @@ def collection_entry_from_item(raw_item: dict[str, Any]) -> dict[str, Any] | Non
     return None
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(target)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     global _UDID_CACHE
     check_url_safety(url)
@@ -255,7 +236,7 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
     cj = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(cj),
-        _SafeRedirectHandler(),
+        SafeRedirectHandler(cookie_domains=("zhihu.com", "zhimg.com")),
     )
 
     # Step 1: Get anonymous d_c0 from /udid when not already present/cached.
@@ -470,24 +451,7 @@ def _pin_content_to_blocks(pin: dict[str, Any]) -> tuple[list[dict[str, Any]], l
 
 
 def _ocr_pin_images(images: list[str], referer: str) -> str:
-    if not images:
-        return ""
-    safe_urls: list[str] = []
-    for img_url in images[:MAX_PIN_OCR_IMAGES]:
-        try:
-            check_url_safety(img_url)
-            safe_urls.append(img_url)
-        except VideoSummaryError:
-            continue
-    if not safe_urls:
-        return ""
-    with tempfile.TemporaryDirectory(prefix="vidsight-zhihu-ocr-") as temp_dir:
-        try:
-            paths = download_images_concurrent(safe_urls, Path(temp_dir), max_workers=4, referer=referer)
-            return ocr_images(paths) if paths else ""
-        except Exception:
-            logger.warning("Zhihu Pin OCR failed", exc_info=True)
-            return ""
+    return maybe_ocr_images(images, max_images=MAX_PIN_OCR_IMAGES, referer=referer)
 
 
 def _build_pin_item(pin: dict[str, Any], pin_id: str, url: str) -> ContentItem:

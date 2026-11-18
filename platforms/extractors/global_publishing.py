@@ -13,19 +13,20 @@ from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from . import extract_script_json
-from .webpage import (
+from ..htmlblocks import html_to_blocks as rich_html_to_blocks
+from ..htmlblocks import markdown_to_blocks
+from ..media_helpers import (
     blocks_to_full_sections,
     blocks_to_full_text,
-    build_document_item,
     dedupe_images,
     extract_page_metadata,
     fetch_html_page,
     fetch_json_api,
-    rich_html_to_blocks,
     safe_external_id,
     upgrade_https,
 )
+from . import extract_script_json
+from .webpage import build_document_item
 
 _SUBSTACK_SLUG_RE = re.compile(r"/(?:p|podcast|inbox/post)/([^/?#]+)")
 _SUBSTACK_PUB_RE = re.compile(r"^/pub/([A-Za-z0-9-]+)/p/([^/?#]+)")
@@ -71,17 +72,6 @@ _MEDIUM_BOILERPLATE_RE = re.compile(
 )
 _TELEGRAM_PATH_RE = re.compile(r"^/(?:s/)?([A-Za-z][A-Za-z0-9_]{3,})/(\d+)/?$")
 _BG_URL_RE = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", re.I)
-
-
-def _markdown_to_html(md_text: str) -> str:
-    if not md_text:
-        return ""
-    try:
-        from markdown_it import MarkdownIt
-
-        return MarkdownIt().render(md_text)
-    except ImportError:
-        return f"<pre>{md_text}</pre>"
 
 
 def _match_substack(url: str) -> bool:
@@ -387,10 +377,12 @@ def _extract_devto(url: str) -> ContentItem:
     try:
         data = fetch_json_api(api_url, referer="https://dev.to/")
         if isinstance(data, dict) and (data.get("body_html") or data.get("body_markdown")):
-            body_html = data.get("body_html") or _markdown_to_html(str(data.get("body_markdown") or ""))
             source_url, _ = _safe_canonical(data.get("url"), url, "dev.to")
             _, ext_canonical = _safe_canonical(data.get("canonical_url"), source_url, "dev.to")
-            blocks = rich_html_to_blocks(str(body_html), base_url="https://dev.to/")
+            if data.get("body_html"):
+                blocks = rich_html_to_blocks(str(data["body_html"]), base_url="https://dev.to/")
+            else:
+                blocks = markdown_to_blocks(str(data.get("body_markdown") or ""), base_url="https://dev.to/")
             text = blocks_to_full_text(blocks)
             if blocks or text:
                 user_obj = data.get("user") if isinstance(data.get("user"), dict) else {}
@@ -454,9 +446,14 @@ def _extract_hashnode(url: str) -> ContentItem:
             post = page_props.get("post")
             if isinstance(post, dict):
                 content_obj = post.get("content") if isinstance(post.get("content"), dict) else {}
-                body_html = content_obj.get("html") or _markdown_to_html(str(content_obj.get("markdown") or ""))
-                if body_html:
-                    blocks = rich_html_to_blocks(str(body_html), base_url=final_url)
+                raw_html = content_obj.get("html")
+                raw_md = str(content_obj.get("markdown") or "")
+                if raw_html or raw_md.strip():
+                    blocks = (
+                        rich_html_to_blocks(str(raw_html), base_url=final_url)
+                        if raw_html
+                        else markdown_to_blocks(raw_md, base_url=final_url)
+                    )
                     text = blocks_to_full_text(blocks)
                     if blocks or text:
                         author_obj = post.get("author") if isinstance(post.get("author"), dict) else {}

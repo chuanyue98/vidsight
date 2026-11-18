@@ -10,13 +10,13 @@ from core import VideoSummaryError, clean_text
 from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from .webpage import (
-    build_document_item,
+from ..media_helpers import (
     dedupe_images,
     extract_page_metadata,
     fetch_html_page,
     safe_external_id,
 )
+from .webpage import build_document_item
 
 logger = logging.getLogger(__name__)
 

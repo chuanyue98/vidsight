@@ -189,9 +189,10 @@ def check_url_safety(url: str) -> None:
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate redirect targets for SSRF before connecting and strip sensitive headers cross-host."""
 
-    def __init__(self, origin_host: str) -> None:
+    def __init__(self, origin_host: str = "", *, cookie_domains: tuple[str, ...] = ()) -> None:
         super().__init__()
         self._origin_host = origin_host.lower()
+        self._cookie_domains = tuple(d.lower() for d in cookie_domains if d)
 
     def redirect_request(
         self,
@@ -202,11 +203,17 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         headers: Any,
         newurl: str,
     ) -> urllib.request.Request | None:
-        check_url_safety(newurl)
-        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        check_url_safety(target)
+        redirected = super().redirect_request(req, fp, code, msg, headers, target)
         if redirected is not None:
-            new_host = (urllib.parse.urlparse(newurl).hostname or "").lower()
-            if new_host != self._origin_host:
+            if self._cookie_domains:
+                strip_sensitive = not url_has_domain(target, *self._cookie_domains)
+            else:
+                orig_host = self._origin_host or (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+                new_host = (urllib.parse.urlparse(target).hostname or "").lower()
+                strip_sensitive = new_host != orig_host
+            if strip_sensitive:
                 for hdr_dict in (redirected.headers, redirected.unredirected_hdrs):
                     for key in list(hdr_dict.keys()):
                         if key.lower() in ("cookie", "authorization"):
@@ -214,12 +221,19 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
-def safe_urlopen(request: urllib.request.Request, timeout: float = 20) -> Any:
+def safe_urlopen(
+    request: urllib.request.Request,
+    timeout: float = 20,
+    *,
+    cookie_domains: tuple[str, ...] = (),
+) -> Any:
     """Open *request* with pre-redirect SSRF validation when urlopen is unpatched."""
     if urllib.request.urlopen is not _ORIG_URLOPEN:
         return urllib.request.urlopen(request, timeout=timeout)
     origin_host = urllib.parse.urlparse(request.full_url).hostname or ""
-    opener = urllib.request.build_opener(SafeRedirectHandler(origin_host))
+    opener = urllib.request.build_opener(
+        SafeRedirectHandler(origin_host, cookie_domains=cookie_domains)
+    )
     return opener.open(request, timeout=timeout)
 
 

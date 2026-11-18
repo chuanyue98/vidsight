@@ -13,16 +13,16 @@ from core import VideoSummaryError, clean_text
 from core.net import url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from .webpage import (
+from ..htmlblocks import html_to_blocks as rich_html_to_blocks
+from ..media_helpers import (
     blocks_to_full_text,
-    build_document_item,
     extract_page_metadata,
     fetch_html_page,
     fetch_json_api,
     fetch_response,
-    rich_html_to_blocks,
     upgrade_https,
 )
+from .webpage import build_document_item
 
 _WIKI_VARIANT_PATH_RE = re.compile(
     r"^/(wiki|zh-cn|zh-hans|zh-hant|zh-tw|zh-hk|zh-sg|zh-mo)/(.+?)/?$",

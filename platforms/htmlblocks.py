@@ -103,6 +103,8 @@ class BlockHTMLParser(HTMLParser):
         self.heading_level = 0
         self.pre_depth = 0
         self.quote_depth = 0
+        self.in_picture = False
+        self.picture_srcset = ""
 
     def _flush_text(self) -> None:
         # Join with "" — HTMLParser splits a paragraph into chunks around inline
@@ -158,6 +160,8 @@ class BlockHTMLParser(HTMLParser):
                 raw_src = src_attr
             else:
                 raw_src = _pick_srcset_url(attr.get("srcset") or attr.get("data-srcset") or "")
+        if not raw_src and self.in_picture and self.picture_srcset:
+            raw_src = _pick_srcset_url(self.picture_srcset)
         return _resolve_image_src(raw_src, self.base_url)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -208,6 +212,15 @@ class BlockHTMLParser(HTMLParser):
             self.heading_level = int(tag[1])
             self.heading_buf = []
             return
+        if tag == "picture":
+            self.in_picture = True
+            self.picture_srcset = ""
+            return
+        if tag == "source":
+            if self.in_picture and not self.picture_srcset:
+                attr = {k: v for k, v in attrs}
+                self.picture_srcset = (attr.get("srcset") or attr.get("data-srcset") or "").strip()
+            return
         if tag == "img":
             self._flush_heading()
             self._flush_text()
@@ -243,6 +256,10 @@ class BlockHTMLParser(HTMLParser):
                 self._flush_quote()
             else:
                 self._flush_quote_segment()
+            return
+        if tag == "picture":
+            self.in_picture = False
+            self.picture_srcset = ""
             return
         if tag in self.HEADING_TAGS and self.in_heading:
             self._flush_heading()
@@ -287,10 +304,13 @@ def html_to_blocks(content_html: str, base_url: str | None = None) -> list[dict]
 def _inline_to_parts(
     inline_token: Any,
     base_url: str | None = None,
+    *,
+    preserve_links: bool = False,
 ) -> list[tuple[str, str]]:
     """Flatten an inline token into ordered ``('text', str) | ('image', str)`` parts."""
     parts: list[tuple[str, str]] = []
     text_buf: list[str] = []
+    link_stack: list[list[Any]] = []
 
     def flush_text() -> None:
         text = clean_text("".join(text_buf))
@@ -302,6 +322,18 @@ def _inline_to_parts(
         ctype = child.type
         if ctype in ("text", "code_inline"):
             text_buf.append(child.content)
+            if preserve_links and child.content.strip():
+                for entry in link_stack:
+                    entry[1] = True
+        elif ctype == "link_open":
+            if preserve_links:
+                href = (child.attrGet("href") or "").strip()
+                link_stack.append([href, False])
+        elif ctype == "link_close":
+            if preserve_links and link_stack:
+                href, has_text = link_stack.pop()
+                if href and has_text and href not in "".join(text_buf):
+                    text_buf.append(f" ({href})")
         elif ctype == "softbreak":
             text_buf.append(" ")
         elif ctype == "hardbreak":
@@ -328,7 +360,12 @@ def _inline_to_parts(
     return parts
 
 
-def markdown_to_blocks(md_text: str, base_url: str | None = None) -> list[dict]:
+def markdown_to_blocks(
+    md_text: str,
+    base_url: str | None = None,
+    *,
+    preserve_links: bool = False,
+) -> list[dict]:
     """Parse Markdown into the standard block schema using markdown-it-py."""
     if not md_text or not md_text.strip():
         return []
@@ -397,7 +434,7 @@ def markdown_to_blocks(md_text: str, base_url: str | None = None) -> list[dict]:
                 flush_quote()
             blocks.extend(html_to_blocks(token.content, base_url=base_url))
         elif ttype == "inline":
-            parts = _inline_to_parts(token, base_url=base_url)
+            parts = _inline_to_parts(token, base_url=base_url, preserve_links=preserve_links)
             for kind, value in parts:
                 if kind == "image":
                     if quote_depth:

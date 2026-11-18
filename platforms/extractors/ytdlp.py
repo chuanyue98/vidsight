@@ -16,6 +16,7 @@ from core.net import (
     check_url_safety,
     decode_text_bytes,
     read_limited_response_bytes,
+    safe_urlopen,
     url_has_domain,
     yt_dlp_command,
 )
@@ -24,21 +25,6 @@ from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_
 from ..base import ContentInfo, ContentItem
 
 logger = logging.getLogger(__name__)
-_STDLIB_URLOPEN = urllib.request.urlopen
-
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        check_url_safety(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 _AUDIO_EXTENSIONS = frozenset({"mp3", "m4a", "opus", "ogg", "wav", "flac", "aac"})
 _DIRECT_MEDIA_EXTENSIONS = _AUDIO_EXTENSIONS | frozenset({"mp4", "mkv", "webm", "mov", "m4v", "flv", "m3u8"})
@@ -166,12 +152,7 @@ def _extract_subtitles_from_metadata(
                     try:
                         check_url_safety(sub_url)
                         req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
-                        ctx = (
-                            urllib.request.build_opener(_SafeRedirectHandler()).open(req, timeout=15)
-                            if urllib.request.urlopen is _STDLIB_URLOPEN
-                            else urllib.request.urlopen(req, timeout=15)
-                        )
-                        with ctx as resp:
+                        with safe_urlopen(req, timeout=15) as resp:
                             final_sub_url = resp.geturl() or sub_url
                             check_url_safety(final_sub_url)
                             raw_bytes = read_limited_response_bytes(

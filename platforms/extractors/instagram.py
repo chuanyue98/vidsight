@@ -1,30 +1,21 @@
 from __future__ import annotations
 
-import html as html_module
 import logging
 import re
-import tempfile
-import urllib.error
 import urllib.parse
-import urllib.request
-from pathlib import Path
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
-from core.net import (
-    MAX_TEXT_FETCH_BYTES,
-    USER_AGENT,
-    check_url_safety,
-    decode_text_bytes,
-    download_images_concurrent,
-    read_limited_response_bytes,
-    url_has_domain,
-)
-from core.ocr import ocr_images
+from core.net import SafeRedirectHandler, check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from ..cookies import cookie_header
 from ..htmlblocks import blocks_to_sections
+from ..media_helpers import (
+    extract_meta_content,
+    fetch_html_page,
+    maybe_ocr_images,
+    upgrade_https,
+)
 from . import extract_script_json, ytdlp
 
 logger = logging.getLogger(__name__)
@@ -34,16 +25,9 @@ _SHORT_CAPTION_THRESHOLD = 120
 _IG_PATH_RE = re.compile(r"^/(?:[^/]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)(?:/|$)")
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        next_url = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(next_url)
-        new_req = super().redirect_request(req, fp, code, msg, headers, next_url)
-        if new_req is not None and not url_has_domain(next_url, "instagram.com", "instagr.am"):
-            new_req.remove_header("Cookie")
-            new_req.headers.pop("Cookie", None)
-            new_req.unredirected_hdrs.pop("Cookie", None)
-        return new_req
+class _SafeRedirectHandler(SafeRedirectHandler):
+    def __init__(self) -> None:
+        super().__init__(cookie_domains=("instagram.com", "instagr.am"))
 
 
 def _parse_ig_url(url: str) -> tuple[str, str] | None:
@@ -59,82 +43,26 @@ def match(url: str) -> bool:
 
 
 def _fetch_embed_html(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
-    check_url_safety(url)
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": "https://www.instagram.com/",
-    }
-    cookies = cookie_header("instagram", raw_cookies)
-    if cookies:
-        headers["Cookie"] = cookies
-    opener = urllib.request.build_opener(_SafeRedirectHandler)
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with opener.open(req, timeout=20) as response:
-            final_url = response.geturl()
-            check_url_safety(final_url)
-            raw = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            charset = response.headers.get_content_charset() or "utf-8"
-            return decode_text_bytes(raw, charset), final_url
-    except VideoSummaryError:
-        raise
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"抓取 Instagram 页面失败: HTTP {exc.code} ({url})") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"抓取 Instagram 页面失败: {exc.reason} ({url})") from exc
-    except Exception as exc:
-        raise VideoSummaryError(f"抓取 Instagram 页面失败: {exc}") from exc
+    return fetch_html_page(
+        url,
+        referer="https://www.instagram.com/",
+        cookies=raw_cookies,
+        cookie_platform="instagram",
+        cookie_domains=("instagram.com", "instagr.am"),
+    )
 
 
 def _maybe_ocr(images: list[str], *, referer: str | None = None) -> str:
-    if not images:
-        return ""
-    targets = images[:MAX_OCR_IMAGES]
-    with tempfile.TemporaryDirectory(prefix="vidsight-ig-ocr-") as tmp_dir:
-        try:
-            paths = download_images_concurrent(targets, Path(tmp_dir), referer=referer)
-            return ocr_images(paths) if paths else ""
-        except Exception:
-            logger.warning("OCR failed for Instagram images", exc_info=True)
-            return ""
+    return maybe_ocr_images(images, max_images=MAX_OCR_IMAGES, referer=referer)
 
 
 def _upgrade_https(url: Any) -> str | None:
-    if not isinstance(url, str) or not url.strip():
-        return None
-    cleaned = html_module.unescape(url.strip())
-    if cleaned.startswith("//"):
-        cleaned = "https:" + cleaned
-    elif cleaned.startswith("http://"):
-        cleaned = "https://" + cleaned[len("http://") :]
-    if not cleaned.startswith("https://"):
-        return None
-    try:
-        check_url_safety(cleaned)
-    except VideoSummaryError:
-        return None
-    return cleaned
+    return upgrade_https(url, safe_only=True)
 
 
 def _meta_content(page_html: str, name: str) -> str | None:
-    target = name.lower()
-    for tag in re.finditer(r"<meta\b([^>]*)>", page_html, re.I):
-        attrs = tag.group(1)
-        prop_m = re.search(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", attrs, re.I)
-        if not prop_m:
-            continue
-        prop_val = (prop_m.group(1) or prop_m.group(2) or "").strip().lower()
-        if prop_val != target:
-            continue
-        content_m = re.search(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", attrs, re.I)
-        if content_m:
-            raw = content_m.group(1) if content_m.group(1) is not None else content_m.group(2)
-            cleaned = clean_text(raw or "")
-            if cleaned:
-                return cleaned
-    return None
+    val = extract_meta_content(page_html, name)
+    return (clean_text(val) or None) if val else None
 
 
 def _extract_additional_data(page_html: str) -> dict[str, Any]:

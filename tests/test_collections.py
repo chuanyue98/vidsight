@@ -51,3 +51,58 @@ def test_resolve_collection_dispatches_to_douyin_user_page(monkeypatch):
     assert calls == [("https://www.douyin.com/user/MS4wLjABAAAAtest?from_tab_name=main", "raw=cookie")]
     assert items[0]["platform"] == "douyin"
     assert items[0]["external_id"] == "1"
+
+
+def test_resolve_collection_dispatches_to_xiaoyuzhou(monkeypatch):
+    calls = []
+
+    def fake_extract(url, raw_cookies=None):
+        calls.append((url, raw_cookies))
+        return [
+            {
+                "title": "Ep 1",
+                "url": "https://www.xiaoyuzhoufm.com/episode/ep1",
+                "duration": 1800,
+                "thumbnail": "https://cdn.xiaoyuzhoufm.com/cover.jpg",
+                "platform": "xiaoyuzhou",
+                "external_id": "ep1",
+            }
+        ]
+
+    from platforms.extractors import xiaoyuzhou
+
+    monkeypatch.setattr(xiaoyuzhou, "extract_collection", fake_extract)
+
+    items = collections.resolve_collection("https://www.xiaoyuzhoufm.com/podcast/pod123", "c=1")
+
+    assert calls == [("https://www.xiaoyuzhoufm.com/podcast/pod123", "c=1")]
+    assert items[0]["platform"] == "xiaoyuzhou"
+    assert items[0]["external_id"] == "ep1"
+
+
+def test_resolve_collection_dispatches_to_apple_podcasts_and_rss(monkeypatch):
+    calls = []
+
+    def fake_extract(url, raw_cookies=None):
+        calls.append((url, raw_cookies))
+        return [
+            {
+                "title": "Feed Item",
+                "url": "https://example.com/ep1.mp3",
+                "duration": 600,
+                "thumbnail": None,
+                "platform": "rss",
+            }
+        ]
+
+    from platforms.extractors import podcasts_rss
+
+    monkeypatch.setattr(podcasts_rss, "extract_collection", fake_extract)
+
+    show_items = collections.resolve_collection("https://podcasts.apple.com/us/podcast/show/id123456")
+    rss_items = collections.resolve_collection("https://example.com/feed.xml")
+
+    assert len(calls) == 2
+    assert show_items[0]["platform"] == "rss"
+    assert rss_items[0]["url"] == "https://example.com/ep1.mp3"
+    assert collections.resolve_collection("https://podcasts.apple.com/us/podcast/show/id123456?i=999") is None

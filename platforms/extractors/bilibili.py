@@ -2,14 +2,11 @@ from __future__ import annotations
 
 import html
 import json
-import logging
 import re
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import Any
 
 from core import (
@@ -23,12 +20,12 @@ from core import (
 )
 from core.net import (
     MAX_TEXT_FETCH_BYTES,
+    SafeRedirectHandler,
     check_url_safety,
     decode_text_bytes,
-    download_images_concurrent,
     read_limited_response_bytes,
+    safe_urlopen,
 )
-from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
@@ -38,15 +35,11 @@ from ..htmlblocks import (
     html_to_blocks,
     images_from_blocks,
 )
+from ..media_helpers import extract_meta_content, maybe_ocr_images, upgrade_https
 from . import extract_script_json
-
-logger = logging.getLogger(__name__)
 
 MAX_OCR_IMAGES = 10
 _LRC_TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
-_META_TAG_RE = re.compile(r"<meta\b([^>]*)>", re.I)
-_META_KEY_RE = re.compile(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", re.I)
-_META_CONTENT_RE = re.compile(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", re.I)
 _TITLE_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _VOID_TAGS = frozenset(
     {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
@@ -54,6 +47,8 @@ _VOID_TAGS = frozenset(
 
 
 _ORIG_FETCH_TEXT = fetch_text
+_meta_content = extract_meta_content
+_upgrade_https = upgrade_https
 
 
 class _Redirected(Exception):
@@ -66,15 +61,9 @@ class _CaptureRedirect(urllib.request.HTTPRedirectHandler):
         raise _Redirected(newurl)
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(target)
-        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if redirected is not None and not _is_bilibili(target):
-            redirected.headers.pop("Cookie", None)
-            redirected.unredirected_hdrs.pop("Cookie", None)
-        return redirected
+class _SafeRedirectHandler(SafeRedirectHandler):
+    def __init__(self) -> None:
+        super().__init__(cookie_domains=("bilibili.com",))
 
 
 class _ElementExtractor(HTMLParser):
@@ -146,23 +135,6 @@ def _extract_element_html(page_html: str, *, tag: str | None = None, elem_id: st
     return parser.html()
 
 
-def _meta_content(page_html: str, name: str) -> str | None:
-    target = name.lower()
-    for match_obj in _META_TAG_RE.finditer(page_html):
-        attrs = match_obj.group(1)
-        key_match = _META_KEY_RE.search(attrs)
-        if not key_match:
-            continue
-        key = (key_match.group(1) or key_match.group(2) or "").strip().lower()
-        if key != target:
-            continue
-        content_match = _META_CONTENT_RE.search(attrs)
-        if content_match:
-            raw = content_match.group(1) if content_match.group(1) is not None else content_match.group(2)
-            return html.unescape(raw or "").strip() or None
-    return None
-
-
 def _cookie_headers(raw_cookies: str | None) -> dict[str, str] | None:
     cookies = cookie_header("bilibili", raw_cookies)
     return {"Cookie": cookies} if cookies else None
@@ -188,10 +160,9 @@ def _safe_fetch_text(
         all_headers["Referer"] = referer
     if headers:
         all_headers.update(headers)
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
     request = urllib.request.Request(url, headers=all_headers)
     try:
-        with opener.open(request, timeout=20) as response:
+        with safe_urlopen(request, timeout=20, cookie_domains=("bilibili.com",)) as response:
             final_url = response.geturl()
             check_url_safety(final_url)
             data = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
@@ -274,17 +245,6 @@ def _is_bilibili(url: str) -> bool:
     scheme, _ = _parsed_scheme_and_host(url)
     host = _host(url)
     return scheme in ("http", "https") and (host == "bilibili.com" or host.endswith(".bilibili.com"))
-
-
-def _upgrade_https(url: object) -> str | None:
-    if isinstance(url, str):
-        cleaned = url.strip()
-        if cleaned.startswith("//"):
-            return "https:" + cleaned
-        if cleaned.startswith("http://"):
-            return "https://" + cleaned[len("http://") :]
-        return cleaned or None
-    return None
 
 
 def _parse_column_id(url: str) -> str | None:
@@ -461,24 +421,7 @@ def video_embed_url(info: ContentInfo) -> str:
 
 
 def _ocr_image_urls(images: list[str], *, referer: str) -> str:
-    if not images:
-        return ""
-    safe_urls: list[str] = []
-    for img_url in images[:MAX_OCR_IMAGES]:
-        try:
-            check_url_safety(img_url)
-            safe_urls.append(img_url)
-        except VideoSummaryError:
-            continue
-    if not safe_urls:
-        return ""
-    with tempfile.TemporaryDirectory(prefix="vidsight-bili-ocr-") as temp_dir:
-        try:
-            paths = download_images_concurrent(safe_urls, Path(temp_dir), max_workers=4, referer=referer)
-            return ocr_images(paths) if paths else ""
-        except Exception:
-            logger.warning("Bilibili OCR failed", exc_info=True)
-            return ""
+    return maybe_ocr_images(images, max_images=MAX_OCR_IMAGES, referer=referer)
 
 
 def _upgrade_block_images(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:

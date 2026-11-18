@@ -165,3 +165,15 @@ def test_markdown_to_blocks_covers_all_block_types():
         {"type": "image", "src": "https://raw.githubusercontent.com/raw.jpg"},
     ]
     assert markdown_to_blocks("![rel](/rel.png)") == []
+
+
+def test_picture_source_srcset_and_markdown_preserve_links():
+    html = '<picture><source srcset="https://e.com/low.webp 1x, https://e.com/high.webp 2x"><img src="data:image/gif;base64,AAA"></picture>'
+    assert html_to_blocks(html) == [{"type": "image", "src": "https://e.com/high.webp"}]
+
+    md = "See [Guide](https://example.com/guide) and [![Badge](https://e.com/b.svg)](https://ci.example)."
+    blocks = markdown_to_blocks(md, preserve_links=True)
+    assert {"type": "image", "src": "https://e.com/b.svg"} in blocks
+    text = " ".join(b["text"] for b in blocks if b["type"] == "text")
+    assert "https://example.com/guide" in text
+    assert "https://ci.example" not in text

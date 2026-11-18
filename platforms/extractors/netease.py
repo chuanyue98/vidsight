@@ -8,11 +8,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
-from core.net import check_url_safety, url_has_domain
+from core.net import SafeRedirectHandler, check_url_safety, safe_urlopen, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-
-_ORIG_URLOPEN = urllib.request.urlopen
+from ..media_helpers import upgrade_https
 
 API_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -20,16 +19,8 @@ API_HEADERS = {
     "Referer": "https://music.163.com/",
 }
 
-
-def _upgrade_https(url: object) -> str | None:
-    if isinstance(url, str):
-        cleaned = url.strip()
-        if cleaned.startswith("//"):
-            return "https:" + cleaned
-        if cleaned.startswith("http://"):
-            return "https://" + cleaned[len("http://") :]
-        return cleaned or None
-    return None
+_SafeRedirectHandler = SafeRedirectHandler
+_upgrade_https = upgrade_https
 
 
 def match(url: str) -> bool:
@@ -204,22 +195,11 @@ def resolve_song_id(url: str) -> str:
     raise VideoSummaryError("未能从网易云音乐链接中解析歌曲 ID。")
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(target)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
 def follow_redirect(url: str) -> str:
     check_url_safety(url)
     request = urllib.request.Request(url, headers=API_HEADERS)
     try:
-        if urllib.request.urlopen is not _ORIG_URLOPEN:
-            resp_ctx = urllib.request.urlopen(request, timeout=15)
-        else:
-            resp_ctx = urllib.request.build_opener(_SafeRedirectHandler()).open(request, timeout=15)
-        with resp_ctx as resp:
+        with safe_urlopen(request, timeout=15) as resp:
             final = resp.geturl()
             check_url_safety(final)
             if not url_has_domain(final, "music.163.com", "163cn.tv"):

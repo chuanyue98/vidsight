@@ -1,52 +1,35 @@
 from __future__ import annotations
 
-import gzip
 import html as html_module
 import json
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
-import zlib
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Callable
 
-from core import USER_AGENT, SubtitleLine, VideoSummaryError, clean_text
-from core.net import (
-    MAX_TEXT_FETCH_BYTES,
-    check_url_safety,
-    decode_text_bytes,
-    read_limited_response_bytes,
-    url_has_domain,
-)
+from core import SubtitleLine, VideoSummaryError, clean_text
+from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
-from ..cookies import cookie_header
 from ..htmlblocks import blocks_to_sections, blocks_to_text, html_to_blocks, images_from_blocks
+from ..media_helpers import (
+    extract_meta_content,
+    fetch_html_page,
+    resolve_relative_images,
+    upgrade_https,
+)
 from . import extract_script_json
 
 MAX_REPLIES = 20
-_META_TAG_RE = re.compile(r"<meta\b([^>]*)>", re.I)
-_META_KEY_RE = re.compile(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", re.I)
-_META_CONTENT_RE = re.compile(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", re.I)
-_META_CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9_-]+)""", re.I)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.I)
-_IMG_ATTR_RE = re.compile(
-    r"""(\b(?:src|data-src|data-original|data-actualsrc|data-lazy-src)\s*=\s*)(["'])([^"']+)\2""",
-    re.I,
-)
 _VOID_TAGS = frozenset(
     {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 )
 
-
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(target)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+_upgrade_https = upgrade_https
+_resolve_relative_images = resolve_relative_images
+_meta_content = extract_meta_content
 
 
 class _MultiSelectorExtractor(HTMLParser):
@@ -148,62 +131,6 @@ def _extract_first(page_html: str, *selectors: str) -> str:
     return ""
 
 
-def _upgrade_https(url: object) -> str | None:
-    if isinstance(url, str):
-        cleaned = url.strip()
-        if cleaned.startswith("//"):
-            return "https:" + cleaned
-        if cleaned.startswith("http://"):
-            return "https://" + cleaned[len("http://") :]
-        return cleaned or None
-    return None
-
-
-def _resolve_relative_images(content_html: str, base_url: str) -> str:
-    def _repl_attr(match_obj: re.Match[str]) -> str:
-        prefix, quote, raw_src = match_obj.group(1), match_obj.group(2), match_obj.group(3).strip()
-        if raw_src.startswith(("http://", "https://", "data:", "javascript:")):
-            return match_obj.group(0)
-        if raw_src.startswith("//"):
-            return f"{prefix}{quote}https:{raw_src}{quote}"
-        resolved = urllib.parse.urljoin(base_url, raw_src)
-        return f"{prefix}{quote}{resolved}{quote}"
-
-    return _IMG_TAG_RE.sub(lambda m: _IMG_ATTR_RE.sub(_repl_attr, m.group(0)), content_html)
-
-
-def _normalize_charset(declared: str) -> str:
-    lowered = declared.strip().lower()
-    if lowered in ("gb2312", "gbk", "gb18030", "cp936"):
-        return "gb18030"
-    return lowered or "utf-8"
-
-
-def _detect_charset(raw_bytes: bytes, header_charset: str | None) -> str:
-    if header_charset:
-        return _normalize_charset(header_charset)
-    match_obj = _META_CHARSET_RE.search(raw_bytes[:4096])
-    if match_obj:
-        declared = match_obj.group(1).decode("ascii", errors="ignore")
-        if declared.strip():
-            return _normalize_charset(declared)
-    return "utf-8"
-
-
-def _decode_body(data: bytes, encoding: str | None) -> bytes:
-    if not encoding:
-        return data
-    enc = encoding.lower().strip()
-    if enc == "gzip":
-        return gzip.decompress(data)
-    if enc == "deflate":
-        try:
-            return zlib.decompress(data)
-        except zlib.error:
-            return zlib.decompress(data, -zlib.MAX_WBITS)
-    return data
-
-
 def _http_fetch(
     url: str,
     *,
@@ -211,53 +138,12 @@ def _http_fetch(
     platform: str,
     raw_cookies: str | None = None,
 ) -> tuple[str, str]:
-    check_url_safety(url)
-    headers = {
-        "User-Agent": USER_AGENT,
-        "Accept": "text/html,application/json,application/xhtml+xml,*/*;q=0.8",
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Accept-Encoding": "gzip, deflate",
-        "Referer": referer,
-    }
-    cookies = cookie_header(platform, raw_cookies)
-    if cookies:
-        headers["Cookie"] = cookies
-
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
-    req = urllib.request.Request(url, headers=headers)
-    try:
-        with opener.open(req, timeout=20) as resp:
-            final_url = resp.geturl()
-            check_url_safety(final_url)
-            raw_bytes = read_limited_response_bytes(resp, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            decoded = _decode_body(raw_bytes, resp.headers.get("Content-Encoding"))
-            charset = _detect_charset(decoded, resp.headers.get_content_charset())
-            return decode_text_bytes(decoded, charset), final_url
-    except VideoSummaryError:
-        raise
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"抓取 {platform} 页面失败: HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"抓取 {platform} 页面失败: {exc.reason}") from exc
-    except (TimeoutError, OSError, zlib.error) as exc:
-        raise VideoSummaryError(f"抓取 {platform} 页面失败: {exc}") from exc
-
-
-def _meta_content(page_html: str, key_name: str) -> str | None:
-    target = key_name.lower()
-    for match_obj in _META_TAG_RE.finditer(page_html):
-        attrs = match_obj.group(1)
-        key_match = _META_KEY_RE.search(attrs)
-        if not key_match:
-            continue
-        key = (key_match.group(1) or key_match.group(2) or "").strip().lower()
-        if key != target:
-            continue
-        content_match = _META_CONTENT_RE.search(attrs)
-        if content_match:
-            raw = content_match.group(1) if content_match.group(1) is not None else content_match.group(2)
-            return html_module.unescape(raw or "").strip() or None
-    return None
+    return fetch_html_page(
+        url,
+        referer=referer,
+        cookies=raw_cookies,
+        cookie_platform=platform,
+    )
 
 
 def _page_title(page_html: str) -> str:

@@ -15,6 +15,7 @@ from typing import Any
 from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import (
     MAX_TEXT_FETCH_BYTES,
+    SafeRedirectHandler,
     check_url_safety,
     decode_text_bytes,
     download_images_concurrent,
@@ -26,6 +27,7 @@ from core.ocr import ocr_images
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
 from ..htmlblocks import blocks_to_sections, html_to_blocks
+from ..media_helpers import extract_meta_content, upgrade_https
 from . import ytdlp
 
 logger = logging.getLogger(__name__)
@@ -49,16 +51,9 @@ class _CaptureRedirect(urllib.request.HTTPRedirectHandler):
         raise _Redirected(newurl)
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        next_url = urllib.parse.urljoin(req.full_url, newurl)
-        check_url_safety(next_url)
-        new_req = super().redirect_request(req, fp, code, msg, headers, next_url)
-        if new_req is not None and not url_has_domain(next_url, "reddit.com", "redd.it"):
-            new_req.remove_header("Cookie")
-            new_req.headers.pop("Cookie", None)
-            new_req.unredirected_hdrs.pop("Cookie", None)
-        return new_req
+class _SafeRedirectHandler(SafeRedirectHandler):
+    def __init__(self) -> None:
+        super().__init__(cookie_domains=("reddit.com", "redd.it"))
 
 
 def match(url: str) -> bool:
@@ -150,20 +145,7 @@ def _maybe_ocr(images: list[str], *, referer: str | None = None) -> str:
 
 
 def _upgrade_https(url: str | None) -> str | None:
-    if not isinstance(url, str) or not url.strip():
-        return None
-    cleaned = html_module.unescape(url.strip())
-    if cleaned.startswith("//"):
-        cleaned = "https:" + cleaned
-    elif cleaned.startswith("http://"):
-        cleaned = "https://" + cleaned[len("http://") :]
-    if not cleaned.startswith("https://"):
-        return None
-    try:
-        check_url_safety(cleaned)
-    except VideoSummaryError:
-        return None
-    return cleaned
+    return upgrade_https(url, safe_only=True)
 
 
 def _parse_post_id(url: str) -> str | None:
@@ -575,22 +557,8 @@ def _item_from_json(
 
 
 def _meta_content(page_html: str, name: str) -> str | None:
-    target = name.lower()
-    for tag in re.finditer(r"<meta\b([^>]*)>", page_html, re.I):
-        attrs = tag.group(1)
-        prop_m = re.search(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", attrs, re.I)
-        if not prop_m:
-            continue
-        prop_val = (prop_m.group(1) or prop_m.group(2) or "").strip().lower()
-        if prop_val != target:
-            continue
-        content_m = re.search(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", attrs, re.I)
-        if content_m:
-            raw = content_m.group(1) if content_m.group(1) is not None else content_m.group(2)
-            cleaned = clean_text(raw or "")
-            if cleaned:
-                return cleaned
-    return None
+    val = extract_meta_content(page_html, name)
+    return (clean_text(val) or None) if val else None
 
 
 def _slice_balanced_div_at(text: str, start: int) -> tuple[str, int]:
