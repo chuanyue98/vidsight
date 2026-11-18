@@ -137,7 +137,7 @@ function readConfigField(field) {
   return raw;
 }
 
-export const PROVIDER_FIELDS = ["api_base", "api_key", "model", "temperature"];
+export const PROVIDER_FIELDS = ["api_base", "api_key", "model", "temperature", "model_modality"];
 
 export const getAnalysisConfig = () => {
   const active = getActiveProvider();
@@ -307,6 +307,7 @@ export const askQuestion = (id, question, history = [], signal = undefined) => {
         api_key: config.api_key,
         model: config.model,
         temperature: config.temperature,
+        model_modality: config.model_modality,
       }),
       signal,
     },
@@ -511,3 +512,50 @@ export const removeStoreModel = (modelId) =>
 
 export const getServerConfig = () =>
   fetchJson("/api/config", {}, "获取系统配置失败");
+
+export const extractRawContent = (url, options = {}) => {
+  const config = getAnalysisConfig();
+  return fetchJson(
+    "/api/extract",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url,
+        zhihu_cookies: config.zhihu_cookies,
+        include_ocr: false,
+        save_to_library: true,
+        allow_archive: config.allow_archive,
+        force: false,
+        ...options,
+      }),
+    },
+    "提取失败",
+    60000,
+  );
+};
+
+export const summarizeAnalysis = (id, overrides = {}) =>
+  fetchJson(
+    `/api/analyses/${encodeURIComponent(id)}/resummarize`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...getAnalysisConfig(), ...overrides }),
+    },
+    "生成摘要失败",
+    180000,
+  );
+
+export const ocrAnalysis = (id, overrides = {}) =>
+  fetchJson(
+    `/api/analyses/${encodeURIComponent(id)}/ocr`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zhihu_cookies: getAnalysisConfig().zhihu_cookies, ...overrides }),
+    },
+    "OCR 失败",
+    120000,
+  );
+

@@ -4,6 +4,7 @@ import { useAppStore } from "../stores/app.js";
 import { notify, confirmDialog, promptDialog } from "../lib/ui.js";
 import { CONFIG_FIELDS } from "../lib/analysisConfigSchema.js";
 import { listAvailableModels, listStoreModels, installStoreModel, removeStoreModel, getProviders, getActiveProvider, setActiveProvider, saveProvider, deleteProvider, PROVIDER_FIELDS, DEFAULT_CONFIG, getConfigBool, getServerConfig } from "../lib/api.js";
+import { modalityBadgeText } from "../lib/modelCapabilities.js";
 
 const store = useAppStore();
 
@@ -360,6 +361,7 @@ function loadProviders() {
     form.api_key = active.api_key || "";
     form.model = active.model || "";
     form.temperature = String(active.temperature ?? "");
+    form.model_modality = active.model_modality || "auto";
   }
   availableModels.value = [];
   manualModelEntry.value = false;
@@ -375,6 +377,7 @@ async function onSwitchProvider() {
     form.api_key = provider.api_key || "";
     form.model = provider.model || "";
     form.temperature = String(provider.temperature ?? "");
+    form.model_modality = provider.model_modality || "auto";
     availableModels.value = [];
     manualModelEntry.value = false;
     onFetchModels(true);
@@ -402,6 +405,7 @@ async function onAddProvider() {
     api_key: "",
     model: DEFAULT_CONFIG.model,
     temperature: DEFAULT_CONFIG.temperature,
+    model_modality: DEFAULT_CONFIG.model_modality || "auto",
   });
   suppressDirty.value = true;
   loadProviders();
@@ -432,7 +436,7 @@ async function onDeleteProvider() {
 
 async function load() {
   suppressDirty.value = true;
-  const skipKeys = ["api_base", "api_key", "model", "temperature"];
+  const skipKeys = PROVIDER_FIELDS;
   for (const k of Object.keys(FIELD_DEFAULTS)) {
     if (skipKeys.includes(k)) continue;
     if (CHECKBOX_KEYS.includes(k)) {
@@ -478,6 +482,7 @@ function onSaveAll() {
       api_key: form.api_key,
       model: form.model,
       temperature: tempInRange ? temp : DEFAULT_CONFIG.temperature,
+      model_modality: form.model_modality || "auto",
     });
   }
   for (const k of Object.keys(FIELD_DEFAULTS)) {
@@ -780,6 +785,34 @@ onBeforeUnmount(() => {
             >{{ errors.temperature }}</span>
           </div>
         </div>
+        <div>
+          <label
+            class="vs-eyebrow"
+            style="display: block; margin-bottom: 6px;"
+          >模型感知模式</label>
+          <select
+            id="model_modality"
+            v-model="form.model_modality"
+            class="vs-url"
+            style="width: 100%; padding: 8px 12px; background: var(--ink-2); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;"
+          >
+            <option value="auto">
+              auto (自动识别)
+            </option>
+            <option value="text">
+              text (纯文本)
+            </option>
+            <option value="vision">
+              vision (视觉识图)
+            </option>
+            <option value="video">
+              video (原生音视频)
+            </option>
+          </select>
+          <div style="font-size: 11px; color: var(--fg-muted); margin-top: 4px;">
+            {{ modalityBadgeText(form.model, form.model_modality) }}
+          </div>
+        </div>
       </div>
 
       <div
@@ -798,6 +831,15 @@ onBeforeUnmount(() => {
             style="accent-color: var(--accent);"
           >
           <span style="font-size: 13px; color: var(--fg);">允许本地转写 (ASR)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+          <input
+            id="enable_ocr"
+            v-model="form.enable_ocr"
+            type="checkbox"
+            style="accent-color: var(--accent);"
+          >
+          <span style="font-size: 13px; color: var(--fg);">图文内容自动提取图片文字 (OCR)</span>
         </label>
         <div style="display: flex; gap: 8px;">
           <button

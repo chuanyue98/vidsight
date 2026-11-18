@@ -87,6 +87,7 @@ describe("createLocalAnalysisFormData", () => {
     expect(fd.has("zhihu_cookies")).toBe(false);
     expect(fd.has("allow_asr")).toBe(false);
     expect(fd.has("allow_archive")).toBe(false);
+    expect(fd.has("enable_ocr")).toBe(false);
     expect(fd.has("api_base")).toBe(true);
   });
 });
@@ -408,6 +409,7 @@ describe("API endpoint functions", () => {
           api_key: "",
           model: "deepseek-chat",
           temperature: 0.2,
+          model_modality: "auto",
         }),
       }),
     );

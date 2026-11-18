@@ -3,7 +3,7 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from
 import { formatDate, formatDuration, isDocument } from "../lib/content.js";
 import { debugLog } from "../lib/debug.js";
 import { notify, copyToClipboard, confirmDialog, openUrl, notifyImageLoadFailed } from "../lib/ui.js";
-import { syncAnalysis, getAnalysisConfig, deleteAnalyses } from "../lib/api.js";
+import { syncAnalysis, getAnalysisConfig, deleteAnalyses, summarizeAnalysis, ocrAnalysis } from "../lib/api.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
@@ -29,6 +29,10 @@ const procTime = computed(() => {
   return raw != null ? String(raw) : "0.0";
 });
 const docMode = computed(() => (video.value ? isDocument(video.value) : false));
+
+const isRawRecord = computed(() => summary.value?.mode === "raw");
+const summarizing = ref(false);
+const ocring = ref(false);
 
 const ownerPic = computed(() => video.value?.owner_pic || "");
 const ownerPicError = ref(false);
@@ -340,6 +344,44 @@ const actionMenuRef = ref(null);
 const reanalyzing = ref(false);
 const retranscribing = ref(false);
 
+async function onRunSummarize() {
+  if (summarizing.value || !props.videoId) return;
+  summarizing.value = true;
+  try {
+    await summarizeAnalysis(props.videoId);
+    notify("摘要生成完成", "success");
+    emit("refresh");
+  } catch (e) {
+    notify("生成摘要失败: " + (e?.message ?? String(e)), "error");
+  } finally {
+    summarizing.value = false;
+  }
+}
+
+async function onRunOcr() {
+  if (ocring.value || !props.videoId) return;
+  ocring.value = true;
+  try {
+    await ocrAnalysis(props.videoId);
+    notify("图片 OCR 完成", "success");
+    emit("refresh");
+  } catch (e) {
+    notify("OCR 失败: " + (e?.message ?? String(e)), "error");
+  } finally {
+    ocring.value = false;
+  }
+}
+
+async function onMenuResummarize() {
+  moreMenuOpen.value = false;
+  await onRunSummarize();
+}
+
+async function onMenuOcr() {
+  moreMenuOpen.value = false;
+  await onRunOcr();
+}
+
 function onDocClick(e) {
   if (actionMenuRef.value && !actionMenuRef.value.contains(e.target)) {
     moreMenuOpen.value = false;
@@ -484,7 +526,13 @@ const modelLabel = computed(() => {
   const m = summary.value;
   if (!m) return "";
   const parts = [];
-  if (m.mode === "llm" && m.llm_model) parts.push(`LLM: ${m.llm_model}`);
+  if (m.mode === "llm" && m.llm_model) {
+    let label = `LLM: ${m.llm_model}`;
+    if (Array.isArray(m.input_modalities) && (m.input_modalities.includes("image") || m.input_modalities.includes("video"))) {
+      label += ` 多模态(${m.input_modalities.join("+")})`;
+    }
+    parts.push(label);
+  }
   if (m.asr_model) {
     const label = m.asr_backend ? `${m.asr_model} (${m.asr_backend})` : m.asr_model;
     parts.push(`ASR: ${label}`);
@@ -673,6 +721,26 @@ defineExpose({
               @click="wbExport('text')"
             >
               <span class="material-symbols-outlined mi-sm">article</span>导出文本
+            </button>
+            <div style="height: 1px; background: var(--line); margin: 4px 0;" />
+            <button
+              id="btn-wb-resummarize"
+              type="button"
+              :disabled="summarizing"
+              @click="onMenuResummarize"
+            >
+              <span class="material-symbols-outlined mi-sm">summarize</span>
+              {{ summarizing ? '生成总结中...' : '按当前原文/媒体重新总结' }}
+            </button>
+            <button
+              v-if="(video?.images?.length || 0) > 0 || galleryImages.length > 0"
+              id="btn-wb-ocr"
+              type="button"
+              :disabled="ocring"
+              @click="onMenuOcr"
+            >
+              <span class="material-symbols-outlined mi-sm">image_search</span>
+              {{ ocring ? 'OCR 识别中...' : '提取图片文字 (OCR)' }}
             </button>
             <div style="height: 1px; background: var(--line); margin: 4px 0;" />
             <button
@@ -939,7 +1007,7 @@ defineExpose({
             <span
               style="margin-left: auto;"
               class="vs-tag dot ok"
-            >已总结</span>
+            >{{ isRawRecord ? '已提取原文' : '已总结' }}</span>
           </div>
         </div>
         <div
@@ -1012,7 +1080,7 @@ defineExpose({
           </div>
           <div style="display: flex; flex-direction: column; gap: 26px; padding-bottom: 32px;">
             <div class="vs-receipt">
-              <span class="vs-tag ok dot">总结完成</span>
+              <span class="vs-tag ok dot">{{ isRawRecord ? '已提取原文' : '总结完成' }}</span>
               <span class="seq">
                 <b id="wb-parsed-at">{{ parsedAtLabel }}</b> · 用时 <span id="wb-proc-time">{{ procTime }}</span>s
                 <span
@@ -1020,6 +1088,45 @@ defineExpose({
                   style="margin-left: 10px; font-size: 10px; color: var(--fg-muted);"
                 >{{ modelLabel }}</span>
               </span>
+            </div>
+            <div
+              v-if="isRawRecord"
+              id="wb-ondemand-card"
+              style="background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px;"
+            >
+              <p style="font-size: 13px; color: var(--fg-muted); margin: 0;">
+                当前仅保存了平台原生内容，尚未生成 AI 总结。可按需执行以下独立步骤：
+              </p>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                <button
+                  id="btn-wb-run-summarize"
+                  type="button"
+                  class="vs-btn primary sm"
+                  :disabled="summarizing"
+                  @click="onRunSummarize"
+                >
+                  {{ summarizing ? '生成总结中...' : '生成 AI 总结' }}
+                </button>
+                <button
+                  v-if="(video?.images?.length || 0) > 0 || galleryImages.length > 0"
+                  id="btn-wb-run-ocr"
+                  type="button"
+                  class="vs-btn sm"
+                  :disabled="ocring"
+                  @click="onRunOcr"
+                >
+                  {{ ocring ? 'OCR 识别中...' : '提取图片文字 (OCR)' }}
+                </button>
+                <button
+                  v-if="!docMode && video?.platform !== 'local'"
+                  id="btn-wb-run-asr"
+                  type="button"
+                  class="vs-btn sm"
+                  @click="emit('retranscribe', props.data?.video?.id || props.videoId)"
+                >
+                  启动语音转写 (ASR)
+                </button>
+              </div>
             </div>
             <div
               class="vs-statstrip"

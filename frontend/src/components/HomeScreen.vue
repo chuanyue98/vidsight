@@ -10,8 +10,9 @@ const store = useAppStore();
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
+  extracting: { type: Boolean, default: false },
 });
-const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings", "browse-library"]);
+const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings", "browse-library", "extract-raw"]);
 
 // 新用户引导：若当前 provider 没填 API Key，解析时 LLM 总结会失败。
 // 在首页顶部展示一条温和的 banner，引导用户前往设置。用户可关闭，
@@ -90,6 +91,22 @@ function onUrlKeydown(e) {
   if (e.key === "Enter") {
     onParseClick();
   }
+}
+
+function onExtractClick() {
+  const error = validateUrl(url.value);
+  if (error) {
+    urlError.value = error;
+    return;
+  }
+  urlError.value = "";
+  const clean = extractFirstUrl(url.value);
+  if (isCollectionUrl(clean)) {
+    emit("resolve-list", clean);
+    url.value = "";
+    return;
+  }
+  emit("extract-raw", clean);
 }
 
 function onChipClick(chipUrl) {
@@ -192,6 +209,15 @@ function onFileChange() {
           class="material-symbols-outlined mi-sm"
           style="margin-left: 4px;"
         >arrow_forward</span>
+      </button>
+      <button
+        id="btn-home-extract"
+        class="vs-btn lg"
+        type="button"
+        :disabled="extracting"
+        @click="onExtractClick"
+      >
+        仅提取原文
       </button>
     </div>
 

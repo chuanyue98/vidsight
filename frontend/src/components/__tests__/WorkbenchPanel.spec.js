@@ -18,6 +18,8 @@ vi.mock("../../lib/api.js", () => ({
   })),
   proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
   deleteAnalyses: vi.fn(() => Promise.resolve({})),
+  summarizeAnalysis: vi.fn(() => Promise.resolve({})),
+  ocrAnalysis: vi.fn(() => Promise.resolve({})),
 }));
 vi.mock("../../lib/debug.js", () => ({ debugLog: vi.fn() }));
 
