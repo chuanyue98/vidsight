@@ -28,12 +28,14 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     rewriteSummary: vi.fn(),
     commitRewriteSummary: vi.fn(),
     askQuestion: vi.fn(),
+    extractRawContent: vi.fn(() => Promise.resolve({ id: "new-1" })),
     getProviders: vi.fn(() => []),
     getActiveProvider: vi.fn(() => null),
     setActiveProvider: vi.fn(),
     saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
     deleteProvider: vi.fn(),
     DEFAULT_CONFIG: { temperature: 0.2, use_llm: true },
+    PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature", "model_modality"],
     getConfigBool: actual.getConfigBool,
   };
 });

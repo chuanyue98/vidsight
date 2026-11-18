@@ -20,8 +20,8 @@ vi.mock("../../lib/api.js", async (importOriginal) => {
     setActiveProvider: vi.fn(),
     saveProvider: vi.fn((p) => ({ ...p, id: "mock-id" })),
     deleteProvider: vi.fn(),
-    DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2 },
-    PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature"],
+    DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2, model_modality: "auto" },
+    PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature", "model_modality"],
     getConfigBool: actual.getConfigBool,
   };
 });
@@ -707,5 +707,64 @@ describe("SettingsPanel ASR 模型状态行", () => {
     expect(status.text()).toContain("下载后校验失败");
     const btn = status.findAll("button").find((b) => b.text() === "重新安装");
     expect(btn).toBeDefined();
+  });
+});
+
+describe("SettingsPanel model_modality and enable_ocr", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    getProviders.mockReturnValue([{ id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5 }]);
+    getActiveProvider.mockReturnValue({ id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5 });
+  });
+
+  it("#model_modality select renders with auto default when provider has no model_modality", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const select = wrapper.find("#model_modality");
+    expect(select.exists()).toBe(true);
+    expect(select.element.value).toBe("auto");
+  });
+
+  it("#model_modality select renders with provider's saved model_modality", async () => {
+    getActiveProvider.mockReturnValue({ id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5, model_modality: "vision" });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const select = wrapper.find("#model_modality");
+    expect(select.exists()).toBe(true);
+    expect(select.element.value).toBe("vision");
+  });
+
+  it("model_modality is included in saveProvider call on save", async () => {
+    getActiveProvider.mockReturnValue({ id: "prov-1", name: "Test", api_base: "https://test.com/v1", api_key: "key-1", model: "gpt-4", temperature: 0.5 });
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const select = wrapper.find("#model_modality");
+    await select.setValue("vision");
+    const saveBtn = wrapper.findAll("button").find((b) => b.text().includes("保存"));
+    expect(saveBtn).toBeDefined();
+    await saveBtn.trigger("click");
+    await flushPromises();
+    expect(saveProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ model_modality: "vision" }),
+    );
+  });
+
+  it("#enable_ocr checkbox renders and defaults to checked", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const checkbox = wrapper.find("#enable_ocr");
+    expect(checkbox.exists()).toBe(true);
+    expect(checkbox.element.checked).toBe(true);
+  });
+
+  it("#enable_ocr can be unchecked and saves to localStorage", async () => {
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await flushPromises();
+    const checkbox = wrapper.find("#enable_ocr");
+    await checkbox.setValue(false);
+    const saveBtn = wrapper.findAll("button").find((b) => b.text().includes("保存"));
+    await saveBtn.trigger("click");
+    await flushPromises();
+    expect(localStorage.getItem("enable_ocr")).toBe("false");
   });
 });

@@ -2,7 +2,7 @@
 import { reactive, ref, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import { isNavigationFailure } from "vue-router";
 import { router } from "./router.js";
-import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
+import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, retranscribeAnalysis, extractRawContent } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
 import ProcessingPanel from "./components/ProcessingPanel.vue";
@@ -55,6 +55,23 @@ async function runPanelAction(action) {
 function onResolveList(url) {
   collectionUrl.value = url;
   showScreen("collection");
+}
+
+const extractingRaw = ref(false);
+
+async function onExtractRaw(url) {
+  if (extractingRaw.value) return;
+  extractingRaw.value = true;
+  try {
+    const res = await extractRawContent(url, { save_to_library: true });
+    notify("原文提取完成", "success");
+    await loadLibrary();
+    viewDetail(res.saved_id || res.id);
+  } catch (e) {
+    notify("提取失败: " + (e?.message ?? String(e)), "error");
+  } finally {
+    extractingRaw.value = false;
+  }
 }
 
 function onCollectionBatchParse(urls) {
@@ -433,9 +450,11 @@ defineExpose({
         <HomeScreen
           :items="store.libraryItems"
           :total="store.libraryTotal"
+          :extracting="extractingRaw"
           @parse="processingPanelRef?.startParse($event)"
           @upload="processingPanelRef?.handleFileUpload($event)"
           @resolve-list="onResolveList"
+          @extract-raw="onExtractRaw"
           @open="viewDetail"
           @open-settings="showScreen('settings')"
           @browse-library="loadLibrary(); showScreen('library')"
