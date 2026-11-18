@@ -22,6 +22,7 @@ from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
+from ..options import is_ocr_enabled
 from . import extract_script_json
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ def extract(url: str) -> ContentItem:
     transcript_source = None
 
     ocr_text = ""
-    if images:
+    if images and is_ocr_enabled():
         ocr_images_urls = images[:MAX_OCR_IMAGES]
         if len(images) > MAX_OCR_IMAGES:
             logger.warning(
