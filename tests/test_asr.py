@@ -184,13 +184,6 @@ class TestTranscribeAudio:
         assert result[1] == SubtitleLine(start=2.0, end=3.5, text="This is a test")
 
 
-@pytest.fixture(autouse=True)
-def _isolate_whisper_cache():
-    _WHISPER_MODELS.clear()
-    yield
-    _WHISPER_MODELS.clear()
-
-
 class TestGetWhisperModel:
     def setup_method(self):
         _WHISPER_MODELS.clear()
@@ -228,7 +221,7 @@ class TestGetWhisperModel:
                 result = get_whisper_model("base")
 
         assert result is mock_instance
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="int8")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-base")), device="cpu", compute_type="int8")
 
     def test_auto_device_resolves_to_cuda_when_available(self, monkeypatch):
         monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
@@ -248,7 +241,7 @@ class TestGetWhisperModel:
                 result = get_whisper_model("base")
 
         assert result is mock_instance
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cuda", compute_type="float16")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-base")), device="cuda", compute_type="float16")
 
     def test_auto_device_resolves_to_cpu_when_no_cuda(self, monkeypatch):
         monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
@@ -268,7 +261,7 @@ class TestGetWhisperModel:
                 result = get_whisper_model("base")
 
         assert result is mock_instance
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="int8")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-base")), device="cpu", compute_type="int8")
 
     def test_auto_device_with_explicit_compute_type(self, monkeypatch):
         monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
@@ -288,7 +281,7 @@ class TestGetWhisperModel:
                 result = get_whisper_model("base")
 
         assert result is mock_instance
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cuda", compute_type="float32")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-base")), device="cuda", compute_type="float32")
 
     def test_auto_device_with_explicit_auto_compute_type(self, monkeypatch):
         monkeypatch.delenv("VIDSIGHT_ASR_DEVICE", raising=False)
@@ -308,7 +301,7 @@ class TestGetWhisperModel:
                 result = get_whisper_model("base")
 
         assert result is mock_instance
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cuda", compute_type="float16")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-base")), device="cuda", compute_type="float16")
 
     def test_second_call_returns_cached(self):
         with self._store_ctx():
@@ -347,7 +340,7 @@ class TestGetWhisperModel:
                 MockWhisperModel.return_value = mock_instance
                 get_whisper_model("large")
 
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-large", device="cuda", compute_type="float16")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-large")), device="cuda", compute_type="float16")
 
     def test_respects_compute_type_env(self, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "cpu")
@@ -358,7 +351,7 @@ class TestGetWhisperModel:
                 MockWhisperModel.return_value = mock_instance
                 get_whisper_model("base")
 
-        MockWhisperModel.assert_called_once_with("/tmp/fake/whisper-base", device="cpu", compute_type="float16")
+        MockWhisperModel.assert_called_once_with(str(Path("/tmp/fake/whisper-base")), device="cpu", compute_type="float16")
 
     def test_cache_key_includes_device(self, monkeypatch):
         with self._store_ctx():
@@ -526,7 +519,7 @@ class TestTranscribeWithFunasrStorePath:
         assert lines == [SubtitleLine(start=0.0, end=1.0, text="你好")]
         mock_resolve.assert_called_once_with("paraformer-zh")
         mock_ensure.assert_called_once_with("funasr-paraformer-zh", progress_cb=None)
-        fake_worker.transcribe.assert_called_once_with(audio_path, "/store/funasr-paraformer-zh")
+        fake_worker.transcribe.assert_called_once_with(audio_path, str(Path("/store/funasr-paraformer-zh")))
 
     def test_funasr_worker_env_sets_modelscope_cache(self, tmp_path, monkeypatch):
         monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
@@ -772,12 +765,9 @@ class TestTranscribeVideoUrl:
         assert len(result) == 1
         assert result[0] == SubtitleLine(start=0.0, end=1.0, text="Hello")
 
-    def test_without_work_dir_keep_files(self):
-        keep_path = Path("video-summarizer-work")
-        if keep_path.exists():
-            for p in keep_path.iterdir():
-                p.unlink()
-            keep_path.rmdir()
+    def test_without_work_dir_keep_files(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        keep_path = tmp_path / "video-summarizer-work"
 
         mock_segments = [
             MockSegment(0.0, 1.0, "Hello"),
@@ -785,13 +775,14 @@ class TestTranscribeVideoUrl:
         mock_whisper = MagicMock()
         mock_whisper.transcribe.return_value = (mock_segments, None)
 
-        temp_files = [Path("/tmp/tempdir/audio.mp3"), Path("/tmp/tempdir/audio.txt")]
+        temp_dir = tmp_path / "tempdir"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_files = [temp_dir / "audio.mp3", temp_dir / "audio.txt"]
         for p in temp_files:
-            p.parent.mkdir(parents=True, exist_ok=True)
             p.touch()
 
         mock_audio = MagicMock(spec=Path)
-        mock_audio.__str__ = lambda s: "/tmp/tempdir/audio.mp3"  # type: ignore[assignment]
+        mock_audio.__str__ = lambda s: str(temp_files[0])  # type: ignore[assignment]
         type(mock_audio).stem = PropertyMock(return_value="audio")
 
         with (
@@ -801,7 +792,7 @@ class TestTranscribeVideoUrl:
             patch("core.asr.Path.iterdir", return_value=iter(temp_files)),
             patch("core.asr.shutil.copy2") as mock_copy,
         ):
-            mock_tempdir.return_value.__enter__.return_value = "/tmp/tempdir"
+            mock_tempdir.return_value.__enter__.return_value = str(temp_dir)
             result = transcribe_video_url(
                 url="https://example.com/video",
                 work_dir=None,
@@ -811,16 +802,9 @@ class TestTranscribeVideoUrl:
             )
 
         assert len(result) == 1
-        mock_copy.assert_any_call(temp_files[0], keep_path / temp_files[0].name)
-        mock_copy.assert_any_call(temp_files[1], keep_path / temp_files[1].name)
-
-        for p in temp_files:
-            p.unlink()
-        temp_files[0].parent.rmdir()
-        if keep_path.exists():
-            for p in keep_path.iterdir():
-                p.unlink()
-            keep_path.rmdir()
+        assert keep_path.is_dir()
+        mock_copy.assert_any_call(temp_files[0], Path("video-summarizer-work") / temp_files[0].name)
+        mock_copy.assert_any_call(temp_files[1], Path("video-summarizer-work") / temp_files[1].name)
 
     def test_empty_transcript_raises_error(self, tmp_path):
         audio_path = tmp_path / "video.mp3"

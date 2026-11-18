@@ -453,15 +453,18 @@ class TestHybridFallbackStress:
 
     def test_summarize_fallback_to_local_on_server_drop(self, tmp_path: Path, capsys):
         """vidsight summarize falls back to local extraction when server drops connection."""
-        txt_input = tmp_path / "notes.txt"
-        txt_input.write_text("深度强化学习策略梯度算法研究。", encoding="utf-8")
+        audio_input = tmp_path / "notes.mp3"
+        audio_input.write_bytes(b"fake-audio-bytes")
 
         with patch("cli.summarize.is_server_available", return_value=True), \
-             patch("httpx.Client.stream", side_effect=httpx.ConnectError("Server crashed")):
+             patch("httpx.Client.stream", side_effect=httpx.ConnectError("Server crashed")) as mock_stream, \
+             patch("core.asr.transcribe_local_file", return_value=[SubtitleLine(0.0, 2.0, "深度强化学习策略梯度算法研究。")]):
 
-            rc = summarize_cmd.main(["--transcript-file", str(txt_input)])
+            rc = summarize_cmd.main([str(audio_input)])
             assert rc == 0
+            mock_stream.assert_called_once()
             out, err = capsys.readouterr()
+            assert "将降级为本地直接处理" in err
             assert "深度强化学习策略梯度算法研究" in out
 
     def test_server_http_status_errors_do_not_fallback(self, capsys):
@@ -498,7 +501,9 @@ class TestPayloadUnboundResilienceStress:
         txt_input = tmp_path / "meeting_notes.txt"
         txt_input.write_text("分布式系统共识算法 Paxos 与 Raft 对比。", encoding="utf-8")
 
-        impossible_db = "/dev/null/cannot_create_dir/library.db"
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        impossible_db = str(blocker / "cannot_create_dir" / "library.db")
 
         rc = summarize_cmd.main([
             "--transcript-file", str(txt_input),

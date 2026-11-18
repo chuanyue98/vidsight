@@ -15,8 +15,22 @@ class BlockHTMLParser(HTMLParser):
       {"type": "image", "src": str}
     """
 
-    HEADING_TAGS = {"h1", "h2", "h3", "h4"}
-    PARA_TAGS = {"address", "article", "blockquote", "div", "li", "p", "section"}
+    HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    PARA_TAGS = {
+        "address",
+        "article",
+        "blockquote",
+        "div",
+        "figcaption",
+        "li",
+        "p",
+        "pre",
+        "section",
+        "td",
+        "th",
+        "tr",
+    }
+    SKIP_TAGS = {"noscript", "script", "style"}
 
     def __init__(self) -> None:
         super().__init__()
@@ -36,41 +50,64 @@ class BlockHTMLParser(HTMLParser):
             self.blocks.append({"type": "text", "text": text})
         self.text_buf = []
 
+    def _flush_heading(self) -> None:
+        if not self.in_heading:
+            return
+        text = clean_text("".join(self.heading_buf)).strip()
+        if text:
+            self.blocks.append({"type": "heading", "level": self.heading_level, "text": text})
+        self.in_heading = False
+        self.heading_buf = []
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in {"script", "style"}:
+        if tag in self.SKIP_TAGS:
             self.skip_depth += 1
             return
         if self.skip_depth:
             return
+        if tag == "br":
+            if self.in_heading:
+                self.heading_buf.append("\n")
+            else:
+                self.text_buf.append("\n")
+            return
         if tag in self.HEADING_TAGS:
+            self._flush_heading()
             self._flush_text()
             self.in_heading = True
             self.heading_level = int(tag[1])
             self.heading_buf = []
             return
         if tag == "img":
+            self._flush_heading()
             self._flush_text()
             attr = {k: v for k, v in attrs}
             # data-src / data-original cover lazy-loaded images (WeChat uses
             # data-src, Zhihu data-original); fall back to a real src.
-            src = (attr.get("data-original") or attr.get("data-src") or attr.get("src") or "").strip()
-            if src.startswith("http"):
+            src = (
+                attr.get("data-original")
+                or attr.get("data-actualsrc")
+                or attr.get("data-src")
+                or attr.get("src")
+                or ""
+            ).strip()
+            if src.startswith("//"):
+                src = "https:" + src
+            if src.startswith(("http://", "https://")):
                 self.blocks.append({"type": "image", "src": src})
             return
         if tag in self.PARA_TAGS:
+            self._flush_heading()
             self._flush_text()
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style"} and self.skip_depth:
+        if tag in self.SKIP_TAGS and self.skip_depth:
             self.skip_depth -= 1
             return
         if self.skip_depth:
             return
         if tag in self.HEADING_TAGS and self.in_heading:
-            text = clean_text("".join(self.heading_buf)).strip()
-            if text:
-                self.blocks.append({"type": "heading", "level": self.heading_level, "text": text})
-            self.in_heading = False
+            self._flush_heading()
             return
         if tag in self.PARA_TAGS:
             self._flush_text()
@@ -84,6 +121,7 @@ class BlockHTMLParser(HTMLParser):
             self.text_buf.append(data)
 
     def result(self) -> list[dict]:
+        self._flush_heading()
         self._flush_text()
         return self.blocks
 

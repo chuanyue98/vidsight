@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed } from "vue";
+import { ref, reactive, computed, onUnmounted } from "vue";
 import { fetchTranscriptExtract, getAnalysisConfig, getConfigBool, resolvePlaylist } from "../lib/api.js";
 import { readTranscriptStream } from "../lib/transcript.js";
 import { extractFirstUrl, formatDuration, isCollectionUrl, platformLabel } from "../lib/content.js";
@@ -36,6 +36,8 @@ const downloadProgress = ref(0);
 const activeStep = ref(0);
 const stage = ref("");
 const allowAsr = ref(getConfigBool("allow_asr", true));
+let singleController = null;
+let batchController = null;
 
 // 每一步占进度条的一个等宽区段。下载和转写这两步会持续很久，所以用它们
 // 各自的百分比在区段内插值，而不是让进度条在原地不动。
@@ -148,11 +150,14 @@ function onSubmit() {
 async function onExtract(clean) {
   resetBatch();
   resetSingle();
+  singleController?.abort();
+  const controller = new AbortController();
+  singleController = controller;
   running.value = true;
   try {
     const resp = await fetchTranscriptExtract(
       { url: clean, ...getAnalysisConfig(), allow_asr: allowAsr.value },
-      undefined,
+      controller.signal,
     );
     await readTranscriptStream(resp, (ev) => {
       if (ev.error) throw new Error(ev.error);
@@ -177,10 +182,19 @@ async function onExtract(clean) {
       }
     });
   } catch (err) {
-    notify(err.message || "提取失败", "error");
+    if (controller.signal.aborted || err?.name === "AbortError") {
+      notify("已取消提取", "info");
+    } else {
+      notify(err.message || "提取失败", "error");
+    }
   } finally {
+    if (singleController === controller) singleController = null;
     running.value = false;
   }
+}
+
+function cancelSingleExtract() {
+  singleController?.abort();
 }
 
 async function resolveList(clean) {
@@ -226,55 +240,67 @@ async function startBatchExtract() {
     notify("请至少选择一条内容", "warning");
     return;
   }
+  batchController?.abort();
   batchRunning.value = true;
   batchCancel.value = false;
   batchResults.value = [];
   const controller = new AbortController();
-  for (let i = 0; i < urls.length; i++) {
-    if (batchCancel.value) break;
-    const targetUrl = urls[i];
-    batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${itemTitle(targetUrl)}`;
-    try {
-      const resp = await fetchTranscriptExtract(
-        { url: targetUrl, ...getAnalysisConfig(), allow_asr: allowAsr.value },
-        controller.signal,
-      );
-      let text = "", src = "", t = "";
-      await readTranscriptStream(resp, (ev) => {
-        // 取消时立即中断在途请求，让长 ASR 也能快速停止
-        if (batchCancel.value) {
-          controller.abort();
-          throw new Error("已取消");
-        }
-        if (ev.error) throw new Error(ev.error);
-        if (ev.result) {
-          text = ev.text || "";
-          src = ev.source || "";
-          t = ev.title || "";
-        } else if (typeof ev.download_progress === "number") {
-          batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（下载 ${Math.round(ev.download_progress * 100)}%）`;
-        } else if (typeof ev.asr_progress === "number") {
-          batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（转写 ${Math.round(ev.asr_progress * 100)}%）`;
-        } else if (ev.msg) {
-          batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（${ev.msg}）`;
-        }
-      });
+  batchController = controller;
+  try {
+    for (let i = 0; i < urls.length; i++) {
       if (batchCancel.value) break;
-      batchResults.value.push({ url: targetUrl, title: t || itemTitle(targetUrl), text, source: src, error: null });
-    } catch (err) {
-      if (batchCancel.value) break;
-      batchResults.value.push({ url: targetUrl, title: itemTitle(targetUrl), text: "", source: "", error: err.message || "提取失败" });
+      const targetUrl = urls[i];
+      batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${itemTitle(targetUrl)}`;
+      try {
+        const resp = await fetchTranscriptExtract(
+          { url: targetUrl, ...getAnalysisConfig(), allow_asr: allowAsr.value },
+          controller.signal,
+        );
+        let text = "", src = "", t = "";
+        await readTranscriptStream(resp, (ev) => {
+          // 取消时立即中断在途请求，让长 ASR 也能快速停止
+          if (batchCancel.value) {
+            controller.abort();
+            throw new Error("已取消");
+          }
+          if (ev.error) throw new Error(ev.error);
+          if (ev.result) {
+            text = ev.text || "";
+            src = ev.source || "";
+            t = ev.title || "";
+          } else if (typeof ev.download_progress === "number") {
+            batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（下载 ${Math.round(ev.download_progress * 100)}%）`;
+          } else if (typeof ev.asr_progress === "number") {
+            batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（转写 ${Math.round(ev.asr_progress * 100)}%）`;
+          } else if (ev.msg) {
+            batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（${ev.msg}）`;
+          }
+        });
+        if (batchCancel.value) break;
+        batchResults.value.push({ url: targetUrl, title: t || itemTitle(targetUrl), text, source: src, error: null });
+      } catch (err) {
+        if (batchCancel.value) break;
+        batchResults.value.push({ url: targetUrl, title: itemTitle(targetUrl), text: "", source: "", error: err.message || "提取失败" });
+      }
     }
+  } finally {
+    if (batchController === controller) batchController = null;
+    batchRunning.value = false;
+    batchProgress.value = batchCancel.value
+      ? `已取消，完成 ${batchResults.value.length}/${urls.length} 条`
+      : `完成，共提取 ${batchResults.value.length} 条`;
   }
-  batchRunning.value = false;
-  batchProgress.value = batchCancel.value
-    ? `已取消，完成 ${batchResults.value.length}/${urls.length} 条`
-    : `完成，共提取 ${batchResults.value.length} 条`;
 }
 
 function cancelBatchExtract() {
   batchCancel.value = true;
+  batchController?.abort();
 }
+
+onUnmounted(() => {
+  singleController?.abort();
+  batchController?.abort();
+});
 
 function onCopy() {
   copyToClipboard(displayText.value);
@@ -538,9 +564,19 @@ function downloadBatchResult(res) {
         <div class="vs-progress">
           {{ progressMsg || STEPS[activeStep].label }}
         </div>
-        <span class="vs-mono ex-tag">
-          STEP {{ activeStep + 1 }}/{{ STEPS.length }} · {{ overallPercent }}%
-        </span>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="vs-mono ex-tag">
+            STEP {{ activeStep + 1 }}/{{ STEPS.length }} · {{ overallPercent }}%
+          </span>
+          <button
+            id="btn-tx-single-cancel"
+            type="button"
+            class="vs-btn sm ghost"
+            @click="cancelSingleExtract"
+          >
+            取消
+          </button>
+        </div>
       </div>
 
       <div class="vs-bar">
@@ -597,7 +633,7 @@ function downloadBatchResult(res) {
             下载 .txt
           </button>
           <button
-            v-if="withTimestamps"
+            v-if="withTimestamps && srt"
             class="vs-btn ghost"
             type="button"
             @click="onDownloadSrt"

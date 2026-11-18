@@ -26,6 +26,11 @@ vi.mock("../../lib/api.js", () => ({
     sync_on_complete: false,
   })),
   submitAgentAnalysis: vi.fn(),
+  createLocalAnalysisFormData: vi.fn((file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return fd;
+  }),
   submitLocalAnalysis: vi.fn(),
   cancelAgentJob: vi.fn().mockResolvedValue({ status: "cancelled" }),
   getAgentJobStatus: vi.fn(),
@@ -254,6 +259,56 @@ describe("ProcessingPanel", () => {
   it("does nothing on mount when no job is persisted", () => {
     localStorage.removeItem("vidsight_active_job");
     mountPanel();
+  });
+
+  it("startJob persists label with retryable: false and polls to completion", async () => {
+    vi.useFakeTimers();
+    getAgentJobStatus
+      .mockResolvedValueOnce({ status: "running", message: "重新解析中", step: 1, video: null, elapsed_seconds: 0 })
+      .mockResolvedValueOnce({ status: "done", record_id: "rec-1", message: "完成", step: 4, video: null, elapsed_seconds: 1.2 });
+    getAnalysisDetail.mockResolvedValueOnce({ video: { id: "rec-1" }, summary: {} });
+
+    const wrapper = mountPanel();
+    wrapper.vm.startJob("job-reanalyze-1", "rec-1");
+    await flushPromises();
+
+    expect(wrapper.emitted("start")).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem("vidsight_active_job"))).toEqual({
+      jobId: "job-reanalyze-1",
+      url: "rec-1",
+      retryable: false,
+    });
+    expect(submitAgentAnalysis).not.toHaveBeenCalled();
+
+    await advancePoll();
+    await flushPromises();
+
+    expect(wrapper.get("#proc-status-tag").text()).toBe("DONE");
+    expect(localStorage.getItem("vidsight_active_job")).toBeNull();
+    await wrapper.get("#proc-done-btn").trigger("click");
+    expect(wrapper.emitted("complete")[0][0]).toEqual({ video: { id: "rec-1" }, summary: {} });
+    vi.useRealTimers();
+  });
+
+  it("startJob surfaces poll errors instead of silently clearing like mount-resume", async () => {
+    vi.useFakeTimers();
+    getAgentJobStatus
+      .mockRejectedValueOnce(new Error("Job not found"))
+      .mockRejectedValueOnce(new Error("Job not found"))
+      .mockRejectedValueOnce(new Error("Job not found"));
+
+    const wrapper = mountPanel();
+    wrapper.vm.startJob("job-missing", "rec-2");
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(2100);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(2100);
+    await flushPromises();
+
+    expect(notify).toHaveBeenCalledWith("解析失败: Job not found", "error");
+    expect(wrapper.get("#proc-status-tag").text()).toBe("ERROR");
+    expect(localStorage.getItem("vidsight_active_job")).toBeNull();
+    vi.useRealTimers();
   });
 
   it("resuming a job that no longer exists on the backend clears the pointer silently, without switching screens or showing an error", async () => {

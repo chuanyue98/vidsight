@@ -1,6 +1,6 @@
 ---
 name: vidsight
-description: Transcribe, summarize, search, and ask questions about videos and articles (Bilibili, YouTube, Douyin, Xiaohongshu, Zhihu, WeChat, X/Twitter) through a locally running Vidsight instance. Use when asked to summarize a video or article URL, extract subtitles, search the Vidsight content library, or answer questions about previously analyzed content.
+description: Transcribe, summarize, search, and ask questions about videos and articles (Bilibili, YouTube, Douyin, Xiaohongshu, Zhihu, WeChat, NetEase Cloud Music, X/Twitter) through a locally running Vidsight instance. Use when asked to summarize a video or article URL, extract subtitles, search the Vidsight content library, or answer questions about previously analyzed content.
 ---
 
 # Vidsight Skill
@@ -54,7 +54,7 @@ Useful optional fields on the request body:
 | --- | --- | --- |
 | `use_llm` | `true` | `false` skips server-side summarization; see Summarization Modes below |
 | `custom_prompt` | `""` | Extra instructions merged into the summarization prompt |
-| `asr_model` | server default | Faster-Whisper model size for local transcription (e.g. `small`, `medium`) |
+| `asr_model` | server default | Faster-Whisper model size for local transcription (e.g. `small`, `medium`, `large-v3-turbo`, `turbo`) |
 | `asr_language` | server default | Transcription language hint |
 | `key_point_count` | `0` | Fixed number of key points; `0` lets the model pick 5–10 |
 | `allow_archive` | `false` | Also archive the original media/images locally |
@@ -118,7 +118,7 @@ When asked what is already in the library, or to find previously analyzed conten
 curl -s "$VIDSIGHT_BASE_URL/api/analyses?q=机器学习&limit=10"
 ```
 
-Query parameters: `q` (full-text search, FTS5 relevance-ranked), `source` (platform filter), `date_range`, `limit` (default 24), `offset`. All optional; omit `q` to list recent records. Each item includes the record `id` usable with the endpoints above.
+Query parameters: `q` (full-text search, FTS5 relevance-ranked), `source` (platform filter), `category` (computed category filter), `date_range`, `sort_order` (`desc` default / `asc`), `limit` (default 24), `offset`. All optional; omit `q` to list recent records. Each item includes the record `id` usable with the endpoints above.
 
 ---
 

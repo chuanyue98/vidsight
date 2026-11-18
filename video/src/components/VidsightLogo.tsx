@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig, Easing } from "remotion";
 import { colors } from "../theme/colors";
 import { springs } from "../theme/motion";
@@ -9,6 +9,11 @@ export const VidsightLogo: React.FC<{
   wordmark?: boolean;
   ambient?: boolean;
 }> = ({ size = 320, delay = 0, wordmark = false, ambient = false }) => {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `vs-bg-${uid}`;
+  const goldId = `vs-gold-${uid}`;
+  const glowId = `vs-glow-${uid}`;
+  const shadowId = `vs-shadow-${uid}`;
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const f = frame - delay;
@@ -65,36 +70,36 @@ export const VidsightLogo: React.FC<{
         style={{ display: "block", opacity: cardOpacity }}
       >
         <defs>
-          <linearGradient id="vs-bg" x1="128" y1="96" x2="896" y2="928" gradientUnits="userSpaceOnUse">
+          <linearGradient id={bgId} x1="128" y1="96" x2="896" y2="928" gradientUnits="userSpaceOnUse">
             <stop offset="0" stopColor={colors.ink2} />
             <stop offset="0.55" stopColor={colors.ink0} />
             <stop offset="1" stopColor={colors.ink3} />
           </linearGradient>
-          <linearGradient id="vs-gold" x1="288" y1="260" x2="760" y2="760" gradientUnits="userSpaceOnUse">
+          <linearGradient id={goldId} x1="288" y1="260" x2="760" y2="760" gradientUnits="userSpaceOnUse">
             <stop offset="0" stopColor={colors.gold10} />
             <stop offset="0.5" stopColor={colors.gold8} />
             <stop offset="1" stopColor={colors.gold5} />
           </linearGradient>
-          <filter id="vs-glow" x="-40%" y="-40%" width="180%" height="180%">
+          <filter id={glowId} x="-40%" y="-40%" width="180%" height="180%">
             <feGaussianBlur stdDeviation="18" result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
               <feMergeNode in="SourceGraphic" />
             </feMerge>
           </filter>
-          <filter id="vs-shadow" x="-20%" y="-20%" width="140%" height="140%">
+          <filter id={shadowId} x="-20%" y="-20%" width="140%" height="140%">
             <feDropShadow dx="0" dy="30" stdDeviation="34" floodColor="#000000" floodOpacity="0.45" />
           </filter>
         </defs>
 
-        <rect width="1024" height="1024" rx="216" fill="url(#vs-bg)" />
+        <rect width="1024" height="1024" rx="216" fill={`url(#${bgId})`} />
 
         <path
           d="M202 282c0-44 36-80 80-80h440c44 0 80 36 80 80v440c0 44-36 80-80 80H282c-44 0-80-36-80-80V282Z"
           fill={colors.ink1}
           stroke={colors.ink4}
           strokeWidth="18"
-          filter="url(#vs-shadow)"
+          filter={`url(#${shadowId})`}
         />
 
         {ambient && (
@@ -143,7 +148,7 @@ export const VidsightLogo: React.FC<{
           strokeWidth="18"
         />
 
-        <circle cx="512" cy="512" r="86" fill={colors.ink2} stroke="url(#vs-gold)" strokeWidth="22" />
+        <circle cx="512" cy="512" r="86" fill={colors.ink2} stroke={`url(#${goldId})`} strokeWidth="22" />
 
         <g
           style={{
@@ -154,8 +159,8 @@ export const VidsightLogo: React.FC<{
         >
           <path
             d="M486 452c0-16 18-25 31-16l88 56c13 8 13 28 0 36l-88 56c-13 9-31 0-31-16V452Z"
-            fill="url(#vs-gold)"
-            filter="url(#vs-glow)"
+            fill={`url(#${goldId})`}
+            filter={`url(#${glowId})`}
             style={{ opacity: glowOpacity + 0.25 }}
           />
         </g>

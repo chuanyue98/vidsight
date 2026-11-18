@@ -16,8 +16,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import sqlite3
+import tempfile
 import threading
 import time
 import urllib.error
@@ -300,9 +300,17 @@ class TestLibraryAdversarialHardening:
 class TestAgentAndAnalysisAdversarialHardening:
     """Adversarial testing of upload deduplication, 0-byte file rejection, and force overrides."""
 
-    def test_adv_08_agent_zero_byte_upload_declared_vs_streamed(self, test_client: TestClient, tmp_path: Path):
+    def test_adv_08_agent_zero_byte_upload_declared_vs_streamed(
+        self, test_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         """0-byte file upload is strictly rejected with HTTP 400 for both declared and chunked streams."""
-        # 1. Declared Content-Length == 0
+        import starlette.datastructures
+
+        upload_tmp = tmp_path / "upload_tmp"
+        upload_tmp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(upload_tmp))
+
+        # 1. Declared Content-Length == 0 (fast-path rejection before temp file creation)
         empty_file = tmp_path / "empty_video.mp4"
         empty_file.write_bytes(b"")
 
@@ -314,10 +322,29 @@ class TestAgentAndAnalysisAdversarialHardening:
         assert resp_decl.status_code == 400
         assert "上传文件不能为空" in resp_decl.json()["detail"]
 
-        # 2. Verify temporary files are completely cleaned up and not orphaned
-        temp_dir = Path(os.environ.get("TMPDIR", "/tmp"))
-        vidsight_leftovers = list(temp_dir.glob("tmp*empty_video.mp4"))
-        assert len(vidsight_leftovers) == 0
+        # 2. Streamed / chunked upload where declared size is None (falls through to stream_upload_to_tempfile)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                starlette.datastructures.UploadFile,
+                "size",
+                property(lambda self: None, lambda self, _value: None),
+                raising=False,
+            )
+            with (
+                patch("web.agent.stream_upload_to_tempfile", wraps=web_agent.stream_upload_to_tempfile) as mock_stream,
+                open(empty_file, "rb") as f,
+            ):
+                resp_streamed = test_client.post(
+                    "/api/agent/analyze/local",
+                    files={"file": ("empty_video.mp4", f, "video/mp4")},
+                )
+        assert resp_streamed.status_code == 400
+        assert "上传文件不能为空" in resp_streamed.json()["detail"]
+        assert mock_stream.call_count == 1
+
+        # 3. Verify temporary files created during upload are completely cleaned up and not orphaned
+        assert list(upload_tmp.glob("vidsight-upload-*.mp4")) == []
+        assert list(upload_tmp.glob("vidsight-upload-*")) == []
 
     def test_adv_09_agent_local_upload_deduplication_and_force_override(self, test_client: TestClient, e2e_db: Path, tmp_path: Path):
         """Agent API analyze/local reuses existing analysis by default, but bypasses reuse when force=True."""
@@ -409,8 +436,10 @@ class TestAgentAndAnalysisAdversarialHardening:
 class TestCliAdversarialHardening:
     """Adversarial testing of CLI hybrid client-server fallback and parameter boundaries."""
 
-    def test_adv_11_cli_client_server_connection_drop_fallback(self, run_cli, e2e_db: Path, sample_transcript_file: Path):
+    def test_adv_11_cli_client_server_connection_drop_fallback(self, run_cli, e2e_db: Path, tmp_path: Path):
         """When server drops connection mid-request, CLI commands fall back cleanly to local direct processing."""
+        from core.models import SubtitleLine
+
         # Seed an analysis in local library.db
         insert_test_analysis(e2e_db, id="drop_test_rec", title="Connection Drop Resilience")
 
@@ -420,30 +449,29 @@ class TestCliAdversarialHardening:
 
         with patch("cli.search.is_server_available", return_value=True), \
              patch("cli.client.is_server_available", return_value=True), \
-             patch("urllib.request.urlopen", side_effect=mock_urlopen_drop):
+             patch("urllib.request.urlopen", side_effect=mock_urlopen_drop) as mock_urlopen:
 
-            res_search = run_cli(["search", "Resilience", "--db-path", str(e2e_db)])
+            res_search = run_cli(["search", "Resilience"])
             # Must fall back to local direct search and succeed with exit code 0
+            mock_urlopen.assert_called_once()
             assert res_search.exit_code == 0
+            assert "将降级为本地直接处理" in res_search.stderr
             assert "Connection Drop Resilience" in res_search.stdout
-            assert "服务端调用异常" not in res_search.stderr
 
-        # 2. Summarize command: server httpx stream raises RemoteProtocolError
-        def mock_httpx_drop(*args, **kwargs):
-            raise httpx.RemoteProtocolError("Server unexpectedly closed connection during SSE stream")
+        # 2. Summarize command: server httpx stream raises ConnectError
+        audio_file = tmp_path / "drop_test.mp3"
+        audio_file.write_bytes(b"fake-audio-bytes")
 
         with patch("cli.summarize.is_server_available", return_value=True), \
              patch("cli.client.is_server_available", return_value=True), \
-             patch("httpx.Client.stream", side_effect=mock_httpx_drop), \
-             patch.object(summarization, "call_llm", return_value=json.dumps({"title": "Local Fallback", "overview": "Completed"})):
+             patch("httpx.Client.stream", side_effect=httpx.ConnectError("Server closed connection")) as mock_stream, \
+             patch("core.asr.transcribe_local_file", return_value=[SubtitleLine(0.0, 2.0, "Completed local fallback")]), \
+             patch.object(summarization, "openai_chat_completion", return_value=json.dumps({"overview": "Completed", "key_points": [], "chapter_outline": [], "keywords": [], "action_items": []})):
 
-            res_sum = run_cli([
-                "summarize",
-                "--transcript-file", str(sample_transcript_file),
-                "--db-path", str(e2e_db),
-            ])
+            res_sum = run_cli(["summarize", str(audio_file)])
+            mock_stream.assert_called_once()
             assert res_sum.exit_code == 0
-            assert "服务端调用异常" not in res_sum.stderr
+            assert "将降级为本地直接处理" in res_sum.stderr
             assert "Completed" in res_sum.stdout
 
     def test_adv_12_cli_summarize_sse_stream_interruption_and_malformed_events(self, sample_audio_file: Path, monkeypatch):

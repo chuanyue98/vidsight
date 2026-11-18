@@ -1,16 +1,17 @@
 <script setup>
-import { reactive, ref, watch, onMounted, onUnmounted, defineAsyncComponent } from "vue";
+import { reactive, ref, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from "vue";
+import { isNavigationFailure } from "vue-router";
 import { router } from "./router.js";
 import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
+import ProcessingPanel from "./components/ProcessingPanel.vue";
 import { displayTitle, firstImage, formatDuration, isDocumentItem, platformLabel } from "./lib/content.js";
 import { debugLog, reportError } from "./lib/debug.js";
 import { notify, confirmDialog, notifyImageLoadFailed, vLazyImg } from "./lib/ui.js";
 
 const CollectionPanel = defineAsyncComponent(() => import("./components/CollectionPanel.vue"));
 const LibraryPanel = defineAsyncComponent(() => import("./components/LibraryPanel.vue"));
-const ProcessingPanel = defineAsyncComponent(() => import("./components/ProcessingPanel.vue"));
 const WorkbenchPanel = defineAsyncComponent(() => import("./components/WorkbenchPanel.vue"));
 const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vue"));
 const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
@@ -35,6 +36,22 @@ const workbenchPanelRef = ref(null);
 const collectionUrl = ref("");
 let stopRouteSync = null;
 
+function formatShortDate(d) {
+  if (!d) return "";
+  const normalized =
+    typeof d === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(d.trim())
+      ? `${d.trim().replace(" ", "T")}Z`
+      : d;
+  const dt = new Date(normalized);
+  if (isNaN(dt.getTime())) return String(d);
+  return dt.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+async function runPanelAction(action) {
+  if (!processingPanelRef.value) await nextTick();
+  if (processingPanelRef.value) action(processingPanelRef.value);
+}
+
 function onResolveList(url) {
   collectionUrl.value = url;
   showScreen("collection");
@@ -42,7 +59,7 @@ function onResolveList(url) {
 
 function onCollectionBatchParse(urls) {
   showScreen("processing");
-  processingPanelRef.value?.startBatchParse(urls);
+  runPanelAction((panel) => panel.startBatchParse(urls));
 }
 
 async function loadLibrary() {
@@ -90,22 +107,27 @@ function showScreen(name) {
     });
     return;
   }
+  const prevScreen = store.activeScreen;
   store.activeScreen = name;
-  debugLog("[View] Switching to:", name);
   const currentRoute = router.currentRoute.value;
   if (currentRoute && currentRoute.name !== name) {
-    if (name === "workbench") {
-      if (store.currentVideoId) {
-        router.push({ name, params: { id: store.currentVideoId } }).catch(() => {});
-      } else {
-        router.push({ name: "home" }).catch(() => {});
-      }
-    } else {
-      router.push({ name }).catch(() => {});
-    }
+    const target =
+      name === "workbench"
+        ? store.currentVideoId
+          ? { name, params: { id: store.currentVideoId } }
+          : { name: "home" }
+        : { name };
+    router
+      .push(target)
+      .then((failure) => {
+        if (failure && isNavigationFailure(failure) && store.activeScreen === name) {
+          store.activeScreen = prevScreen;
+        }
+      })
+      .catch(() => {});
   }
+  debugLog("[View] Switching to:", name);
   if (name === "home") loadLibrary();
-  if (name === "library") store.refreshLibrary();
 }
 
 async function viewDetail(id) {
@@ -117,7 +139,11 @@ async function viewDetail(id) {
   store.currentlyLoadingId = id;
   const currentRoute = router.currentRoute.value;
   if (currentRoute && (currentRoute.name !== "workbench" || String(currentRoute.params.id) !== String(id))) {
-    await router.push({ name: "workbench", params: { id } }).catch(() => {});
+    const navFailure = await router.push({ name: "workbench", params: { id } }).catch(() => null);
+    if (navFailure && isNavigationFailure(navFailure)) {
+      if (store.currentlyLoadingId === id) store.currentlyLoadingId = null;
+      return;
+    }
   }
   try {
     debugLog("[Data] Fetching detail for:", id);
@@ -134,7 +160,11 @@ async function viewDetail(id) {
     reportError("View detail failed:", e);
     notify("无法加载记录: " + (e?.message ?? String(e)), "error");
     const fallbackScreen = ["home", "processing", "library"].find((s) => store.activeScreen === s) || "home";
-    router.push({ name: fallbackScreen }).catch(() => {});
+    await router.replace({ name: fallbackScreen }).catch(() => {});
+    if (store.activeScreen === null) {
+      store.activeScreen = fallbackScreen;
+      if (fallbackScreen === "home") loadLibrary();
+    }
   } finally {
     if (store.currentlyLoadingId === id) store.currentlyLoadingId = null;
   }
@@ -153,7 +183,7 @@ async function onReanalyze(id) {
   try {
     const { job_id } = await reanalyzeAnalysis(id);
     onProcessingStart();
-    processingPanelRef.value?.startJob(job_id);
+    processingPanelRef.value?.startJob(job_id, id, () => onReanalyze(id));
   } catch (e) {
     notify("重新解析失败: " + (e?.message ?? String(e)), "error");
   }
@@ -163,7 +193,7 @@ async function onRetranscribe(id) {
   try {
     const { job_id } = await retranscribeAnalysis(id);
     onProcessingStart();
-    processingPanelRef.value?.startJob(job_id);
+    processingPanelRef.value?.startJob(job_id, id, () => onRetranscribe(id));
   } catch (e) {
     notify("重新 ASR 失败: " + (e?.message ?? String(e)), "error");
   }
@@ -196,12 +226,13 @@ onMounted(async () => {
     }
     showScreen(to.name);
   });
-  loadLibrary();
   if (store.activeScreen !== null) return;
   const currentRoute = router.currentRoute.value;
   if (currentRoute && currentRoute.name === "workbench" && currentRoute.params.id) {
+    loadLibrary();
     viewDetail(currentRoute.params.id);
   } else if (currentRoute && currentRoute.name && currentRoute.name !== "home") {
+    loadLibrary();
     showScreen(currentRoute.name);
   } else {
     showScreen("home");
@@ -218,11 +249,11 @@ defineExpose({
   updatePlaybackTime: (t) => workbenchPanelRef.value?.updatePlaybackTime(t),
   get isProofreading() { return workbenchPanelRef.value?.isProofreading ?? false; },
   get proofreadingVideoId() { return workbenchPanelRef.value?.proofreadingVideoId ?? null; },
-  startParse: (url) => processingPanelRef.value?.startParse(url),
-  handleFileUpload: (file) => processingPanelRef.value?.handleFileUpload(file),
+  startParse: (url) => runPanelAction((panel) => panel.startParse(url)),
+  handleFileUpload: (file) => runPanelAction((panel) => panel.handleFileUpload(file)),
   startBatchParse: (urls) => {
     showScreen("processing");
-    processingPanelRef.value?.startBatchParse(urls);
+    runPanelAction((panel) => panel.startBatchParse(urls));
   },
   showScreen,
   viewDetail,
@@ -293,6 +324,7 @@ defineExpose({
             v-for="item in store.libraryItems.slice(0, 15)"
             :key="item.id"
             class="vs-history-item"
+            :class="{ active: store.currentVideoId === item.id }"
             role="button"
             :tabindex="0"
             @click="viewDetail(item.id)"
@@ -323,7 +355,7 @@ defineExpose({
                 {{ displayTitle(item) }}
               </div>
               <div class="meta">
-                {{ new Date(item.created_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) }}
+                {{ formatShortDate(item.created_at) }}
               </div>
             </div>
           </div>
@@ -430,6 +462,7 @@ defineExpose({
         style="flex-direction: column; padding: 24px 32px;"
       >
         <LibraryPanel
+          :active="store.activeScreen === 'library'"
           @open="viewDetail"
           @changed="loadLibrary"
         />

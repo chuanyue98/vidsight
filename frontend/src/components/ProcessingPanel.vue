@@ -1,8 +1,8 @@
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
-import { cancelAgentJob, createAnalyzePayload, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis, getAnalysisConfig } from "../lib/api.js";
+import { cancelAgentJob, createAnalyzePayload, createLocalAnalysisFormData, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis } from "../lib/api.js";
 import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
-import { formatDuration } from "../lib/content.js";
+import { formatDuration, platformLabel as formatPlatformLabel } from "../lib/content.js";
 import { abortableSleep, createRunTracker } from "../lib/stream.js";
 import { useAppStore } from "../stores/app.js";
 
@@ -92,8 +92,8 @@ let activeJobId = null;
 
 const ACTIVE_JOB_KEY = "vidsight_active_job";
 
-function persistActiveJob(jobId, url) {
-  localStorage.setItem(ACTIVE_JOB_KEY, JSON.stringify({ jobId, url }));
+function persistActiveJob(jobId, url, { retryable = true } = {}) {
+  localStorage.setItem(ACTIVE_JOB_KEY, JSON.stringify({ jobId, url, retryable }));
 }
 function clearActiveJob() {
   localStorage.removeItem(ACTIVE_JOB_KEY);
@@ -175,7 +175,7 @@ function finish(newPhase, message) {
   statusTitle.value = newPhase === "done" ? "解析完成" : newPhase === "cancelled" ? "已取消" : "解析失败";
   statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
   logOpen.value = newPhase === "error" || newPhase === "cancelled";
-  if (newPhase === "done") {
+  if (newPhase === "done" && !batchRunning.value && parseQueue.value.length === 0) {
     // Hold the success state on screen briefly so the user can register
     // "解析完成" + 100% progress before the redirect. The user can click
     // 查看结果 themselves to skip the delay (onActionBtnClick clears the
@@ -190,27 +190,28 @@ function finish(newPhase, message) {
   }
 }
 
-async function runJobPipeline(url, resumeJobId = null) {
-  if (resumeJobId) {
-    // Resuming a job persisted from a previous page load: jobs are
-    // in-memory only on the backend and get purged an hour after
-    // completion, so the persisted id can easily be stale (backend
-    // restarted, or enough time has passed). Probe it *before* touching
-    // any UI state — if it's gone, fail quietly instead of yanking the
-    // user onto the processing screen with a false "解析失败" toast for
-    // something they didn't just trigger.
+async function runJobPipeline(
+  url,
+  resumeJobId = null,
+  { isResume = Boolean(resumeJobId), retryable = !resumeJobId } = {},
+) {
+  if (isResume) {
     try {
       await getAgentJobStatus(resumeJobId);
     } catch {
       clearActiveJob();
       return true;
     }
+    if (tracker.hasActive() || batchRunning.value) {
+      return false;
+    }
   }
 
   const req = tracker.begin();
   resetUi();
-  addLog("pl", resumeJobId ? `$ vidsight resume ${url}` : `$ vidsight parse ${url}`);
-  if (resumeJobId) addLog("ar", "→ 恢复之前未完成的解析任务...");
+  const cmdLabel = isResume ? "resume" : resumeJobId ? "job" : "parse";
+  addLog("pl", `$ vidsight ${cmdLabel} ${url}`);
+  if (isResume) addLog("ar", "→ 恢复之前未完成的解析任务...");
 
   let lastSeenStep = -1;
   let lastSeenMessage = "";
@@ -231,7 +232,7 @@ async function runJobPipeline(url, resumeJobId = null) {
       jobId = submitted.job_id;
     }
     activeJobId = jobId;
-    persistActiveJob(jobId, url);
+    persistActiveJob(jobId, url, { retryable });
 
     let consecutiveFailures = 0;
 
@@ -278,7 +279,11 @@ async function runJobPipeline(url, resumeJobId = null) {
         asrActive.value = false;
       }
       if (typeof status.step === "number") {
-        const pct = computePercent(status.step, status.asr_progress);
+        const fineProgress =
+          status.stage === "download"
+            ? status.download_progress
+            : (status.asr_progress ?? status.download_progress);
+        const pct = computePercent(status.step, fineProgress);
         progressWidth.value = `${pct}%`;
         percentText.value = `${pct}%`;
       }
@@ -288,7 +293,7 @@ async function runJobPipeline(url, resumeJobId = null) {
       }
       if (status.video && !videoSet) {
         titleText.value = status.video.title;
-        platformLabel.value = status.video.platform || "VIDEO";
+        platformLabel.value = (status.video.platform || status.video.source) ? formatPlatformLabel(status.video) : "VIDEO";
         sourceLabel.value = status.video.owner || status.video.source || status.video.id || "";
         durationLabel.value = formatDuration(status.video.duration);
         videoSet = true;
@@ -411,10 +416,14 @@ function startParse(url) {
   runJobPipeline(url);
 }
 
-function startJob(jobId) {
-  lastAction = null;
-  hasLastAction.value = false;
-  runJobPipeline("", jobId);
+function startJob(jobId, label = "", retryFn = null) {
+  parseQueue.value = [];
+  if (activeJobId && activeJobId !== jobId && tracker.hasActive()) {
+    cancelAgentJob(activeJobId).catch(() => {});
+  }
+  lastAction = typeof retryFn === "function" ? retryFn : null;
+  hasLastAction.value = Boolean(lastAction);
+  runJobPipeline(label || jobId, jobId, { isResume: false, retryable: false });
 }
 
 async function handleFileUpload(file) {
@@ -427,13 +436,7 @@ async function handleFileUpload(file) {
   addLog("pl", `$ vidsight upload ${file.name}`);
   addLog("ar", "→ uploading analysis job...");
 
-  const formData = new FormData();
-  formData.append("file", file);
-  const config = getAnalysisConfig();
-  for (const [key, value] of Object.entries(config)) {
-    if (value === null || value === undefined) continue;
-    formData.append(key, String(value));
-  }
+  const formData = createLocalAnalysisFormData(file);
 
   let lastSeenStep = -1;
   let lastSeenMessage = "";
@@ -448,7 +451,7 @@ async function handleFileUpload(file) {
       cancelAgentJob(submitted.job_id).catch(() => {});
       return;
     }
-    persistActiveJob(submitted.job_id, file.name);
+    persistActiveJob(submitted.job_id, file.name, { retryable: false });
     activeJobId = submitted.job_id;
 
     let consecutiveFailures = 0;
@@ -492,8 +495,12 @@ async function handleFileUpload(file) {
       } else if (typeof status.step === "number" && status.step !== 1) {
         asrActive.value = false;
       }
-if (typeof status.step === "number") {
-        const pct = computePercent(status.step, status.asr_progress);
+      if (typeof status.step === "number") {
+        const fineProgress =
+          status.stage === "download"
+            ? status.download_progress
+            : (status.asr_progress ?? status.download_progress);
+        const pct = computePercent(status.step, fineProgress);
         progressWidth.value = `${pct}%`;
         percentText.value = `${pct}%`;
       }
@@ -503,7 +510,7 @@ if (typeof status.step === "number") {
       }
       if (status.video && !videoSet) {
         titleText.value = status.video.title;
-        platformLabel.value = status.video.platform || "VIDEO";
+        platformLabel.value = (status.video.platform || status.video.source) ? formatPlatformLabel(status.video) : "VIDEO";
         sourceLabel.value = status.video.owner || status.video.source || status.video.id || "";
         durationLabel.value = formatDuration(status.video.duration);
         videoSet = true;
@@ -620,9 +627,10 @@ function onRetry() {
 onMounted(() => {
   const persisted = readActiveJob();
   if (persisted?.jobId && persisted?.url) {
-    lastAction = () => startParse(persisted.url);
-    hasLastAction.value = true;
-    runJobPipeline(persisted.url, persisted.jobId);
+    const canRetry = persisted.retryable !== false;
+    lastAction = canRetry ? () => startParse(persisted.url) : null;
+    hasLastAction.value = Boolean(lastAction);
+    runJobPipeline(persisted.url, persisted.jobId, { isResume: true, retryable: canRetry });
   }
 });
 

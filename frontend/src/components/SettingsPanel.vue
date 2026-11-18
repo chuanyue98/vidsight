@@ -139,7 +139,7 @@ function modelStatusColor(status) {
   if (status === "corrupt" || status === "error") return "var(--err)";
   if (status === "version_mismatch") return "var(--warn)";
   if (status === "installing") return "var(--accent)";
-  return "var(--fg-dim)";
+  return "var(--fg-muted)";
 }
 
 function anyInstalling() {
@@ -177,6 +177,9 @@ const asrHardware = ref(null);
 async function fetchServerInfo() {
   try {
     const cfg = await getServerConfig();
+    if (cfg && "has_env_api_key" in cfg) {
+      store.hasEnvApiKey = !!cfg.has_env_api_key;
+    }
     if (cfg?.asr_hardware) {
       asrHardware.value = cfg.asr_hardware;
     }
@@ -199,7 +202,7 @@ function segStyle(active) {
     borderRadius: "8px",
     cursor: "pointer",
     border: active ? "1px solid var(--accent)" : "1px solid var(--line)",
-    color: active ? "var(--accent)" : "var(--fg-dim)",
+    color: active ? "var(--accent)" : "var(--fg-muted)",
     background: active ? "var(--accent-tint)" : "var(--ink-2)",
   };
 }
@@ -301,6 +304,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
 
 const availableModels = ref([]);
 const fetchingModels = ref(false);
+let fetchModelsSeq = 0;
 const providers = ref([]);
 const activeProviderId = ref("");
 const modelOptions = computed(() => {
@@ -320,15 +324,18 @@ function onModelSelectChange() {
 
 async function onFetchModels(silent = false) {
   if (silent && (!form.api_base || !form.api_key)) return;
+  const seq = ++fetchModelsSeq;
   fetchingModels.value = true;
   try {
     const res = await listAvailableModels(form.api_base, form.api_key);
+    if (seq !== fetchModelsSeq) return;
     availableModels.value = res.models;
     if (!silent) notify(`已获取 ${res.models.length} 个可用模型`, "success");
   } catch (err) {
+    if (seq !== fetchModelsSeq) return;
     if (!silent) notify(err.message, "error");
   } finally {
-    fetchingModels.value = false;
+    if (seq === fetchModelsSeq) fetchingModels.value = false;
   }
 }
 
@@ -396,9 +403,10 @@ async function onAddProvider() {
     model: DEFAULT_CONFIG.model,
     temperature: DEFAULT_CONFIG.temperature,
   });
+  suppressDirty.value = true;
   loadProviders();
   activeProviderId.value = provider.id;
-  onSwitchProvider();
+  await onSwitchProvider();
 }
 
 async function onDeleteProvider() {
@@ -415,7 +423,10 @@ async function onDeleteProvider() {
   });
   if (!confirmed) return;
   deleteProvider(provider.id);
+  suppressDirty.value = true;
   loadProviders();
+  await nextTick();
+  suppressDirty.value = false;
   notify(`Provider「${provider.name}」已删除`, "success");
 }
 
@@ -480,6 +491,7 @@ function onSaveAll() {
     }
   }
   store.settingsDirty = false;
+  store.configVersion += 1;
   notify("配置已保存", "success");
 }
 
@@ -635,7 +647,7 @@ onBeforeUnmount(() => {
           >
           <span
             v-if="errors.api_base"
-            style="color: var(--err); font-size: 11px; margin-top: 4px;"
+            style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
           >{{ errors.api_base }}</span>
         </div>
         <div>
@@ -659,6 +671,10 @@ onBeforeUnmount(() => {
               style="font-size: 11px; color: var(--accent); white-space: nowrap;"
             >✓ 已配置</span>
           </div>
+          <span
+            v-if="errors.api_key"
+            style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
+          >{{ errors.api_key }}</span>
         </div>
         <div style="display: flex; gap: 8px; align-self: flex-start; flex-wrap: wrap;">
           <button
@@ -727,10 +743,6 @@ onBeforeUnmount(() => {
                 @blur="validateField('model')"
                 @input="errors.model = ''"
               >
-              <span
-                v-if="errors.model"
-                style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
-              >{{ errors.model }}</span>
               <button
                 v-if="modelOptions.length"
                 type="button"
@@ -741,6 +753,10 @@ onBeforeUnmount(() => {
                 返回从列表选择
               </button>
             </template>
+            <span
+              v-if="errors.model"
+              style="color: var(--err); font-size: 11px; margin-top: 4px; display: block;"
+            >{{ errors.model }}</span>
           </div>
           <div>
             <label
@@ -825,7 +841,7 @@ onBeforeUnmount(() => {
               funasr
             </button>
           </div>
-          <div style="font-size: 12px; color: var(--fg-dim); line-height: 1.5;">
+          <div style="font-size: 12px; color: var(--fg-muted); line-height: 1.5;">
             <span v-if="asrEngine === 'funasr'">
               当前引擎: funasr。paraformer-zh 直接输出简体中文。
             </span>
@@ -837,7 +853,7 @@ onBeforeUnmount(() => {
             v-if="asrHardware"
             style="font-size: 12px; padding: 8px 12px; border-radius: 6px; background: var(--ink-2); display: flex; align-items: center; justify-content: space-between;"
           >
-            <span style="color: var(--fg-dim);">硬件加速探测:</span>
+            <span style="color: var(--fg-muted);">硬件加速探测:</span>
             <span
               v-if="asrHardware.cuda_available"
               style="color: var(--ok); font-weight: 500;"
@@ -846,7 +862,7 @@ onBeforeUnmount(() => {
             </span>
             <span
               v-else
-              style="color: var(--fg-dim);"
+              style="color: var(--fg-muted);"
             >
               CPU 模式 (未检测到独立 GPU)
             </span>
@@ -893,7 +909,7 @@ onBeforeUnmount(() => {
             <span :style="{ color: modelStatusColor(selectedStoreModel.status) }">
               {{ MODEL_STATUS_LABELS[selectedStoreModel.status] || selectedStoreModel.status }}
             </span>
-            <span style="color: var(--fg-dim); font-size: 12px;">
+            <span style="color: var(--fg-muted); font-size: 12px;">
               {{ fmtBytes(selectedStoreModel.installed_bytes) }} / {{ fmtBytes(selectedStoreModel.expected_bytes) }}
             </span>
             <template v-if="selectedStoreModel.status === 'installing'">
@@ -1004,7 +1020,7 @@ onBeforeUnmount(() => {
         <h3 style="font-size: 14px; font-weight: 600;">
           模型管理
         </h3>
-        <p style="font-size: 12px; color: var(--fg-dim); margin: 0;">
+        <p style="font-size: 12px; color: var(--fg-muted); margin: 0;">
           本地 ASR 模型存放在 <code style="font-size: 12px;">{{ storeDir || '…' }}</code>。
           首次转写时自动下载，也可在此或命令行 <code style="font-size: 12px;">vidsight models install --all</code> 预先安装。
         </p>
@@ -1015,8 +1031,8 @@ onBeforeUnmount(() => {
             style="display: grid; grid-template-columns: 1fr 120px 110px 150px; align-items: center; gap: 10px; padding: 8px 12px; background: var(--ink-2); border-radius: 8px; font-size: 13px;"
           >
             <span style="color: var(--fg);">{{ m.id }}</span>
-            <span style="color: var(--fg-dim);">{{ m.backend }}</span>
-            <span style="color: var(--fg-dim);">{{ fmtBytes(m.installed_bytes) }}</span>
+            <span style="color: var(--fg-muted);">{{ m.backend }}</span>
+            <span style="color: var(--fg-muted);">{{ fmtBytes(m.installed_bytes) }}</span>
             <span style="display: flex; justify-content: flex-end; align-items: center; gap: 8px;">
               <span
                 v-if="m.status === 'installing'"
@@ -1044,7 +1060,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
         </div>
-        <span style="font-size: 12px; color: var(--fg-dim);">合计: {{ fmtBytes(storeTotalBytes) }}</span>
+        <span style="font-size: 12px; color: var(--fg-muted);">合计: {{ fmtBytes(storeTotalBytes) }}</span>
       </div>
 
       <div

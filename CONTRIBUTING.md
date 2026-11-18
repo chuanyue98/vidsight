@@ -7,7 +7,7 @@
 uv sync --group dev
 
 # Install frontend deps
-npm install
+npm ci
 ```
 
 ## Running Tests
@@ -30,7 +30,7 @@ uv run pytest && npm run test
 
 ```bash
 # Python (ruff is included in the dev dependency group)
-uv run ruff check
+uv run ruff check .
 
 # Frontend
 npm run lint      # ESLint
@@ -41,7 +41,7 @@ npm run format     # Prettier
 ## Before Committing
 
 1. Run `uv run pytest && npm run test` — all must pass
-2. Run `npm run lint` — 0 errors expected
+2. Run `uv run ruff check . && npm run lint && npm run typecheck` — 0 errors expected
 3. `web/static/` (the frontend build) is gitignored, not committed — `./serve` and the Dockerfile build it themselves, so there's nothing to build-and-commit here anymore
 
 ## Commit Conventions

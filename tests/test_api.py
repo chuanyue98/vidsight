@@ -23,10 +23,6 @@ def test_db(tmp_path):
         init_db()
         yield str(db_file)
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
 
 def test_merge_legacy_archive_item_merges_existing_directory(tmp_path):
     source = tmp_path / "legacy" / "item"

@@ -1,3 +1,9 @@
+from __future__ import annotations
+
+import codecs
+import contextlib
+import http.client
+import inspect
 import ipaddress
 import os
 import queue
@@ -12,9 +18,13 @@ import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Any
 
 from core.models import VideoSummaryError
 from core.textproc import normalize_url
+
+_ALLOWED_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"})
+_NON_VIDEO_SUFFIXES = frozenset({".xml", ".json", ".part", ".ytdl", ".srt", ".vtt", ".ass", ".jpg", ".jpeg", ".png", ".webp"})
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -113,12 +123,14 @@ def require_command(name: str, install_hint: str) -> str:
     path = shutil.which(name)
     if path:
         return path
-    # Windows venv: Scripts/ vs bin/
+    # Windows venv: Scripts/ with .exe/.cmd vs POSIX bin/
     venv_dir = PROJECT_DIR / ".venv"
+    candidates = (name, f"{name}.exe", f"{name}.cmd") if os.name == "nt" else (name,)
     for subdir in ("bin", "Scripts"):
-        venv_path = venv_dir / subdir / name
-        if venv_path.exists():
-            return str(venv_path)
+        for candidate in candidates:
+            venv_path = venv_dir / subdir / candidate
+            if venv_path.exists():
+                return str(venv_path)
     raise VideoSummaryError(f"缺少命令 `{name}`。\n安装参考:\n{install_hint}")
 
 
@@ -155,6 +167,46 @@ def check_url_safety(url: str) -> None:
         raise VideoSummaryError(f"禁止访问本地或私有内网地址: {host}")
 
 
+def decode_text_bytes(data: bytes, charset: str | None = "utf-8") -> str:
+    encoding = (charset or "utf-8").strip() or "utf-8"
+    try:
+        codecs.lookup(encoding)
+    except LookupError:
+        encoding = "utf-8"
+    return data.decode(encoding, errors="replace")
+
+
+def read_limited_response_bytes(
+    response: Any,
+    url: str,
+    max_bytes: int = MAX_TEXT_FETCH_BYTES,
+) -> bytes:
+    read_fn = response.read
+    try:
+        params = [
+            p for p in inspect.signature(read_fn).parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL
+            for p in inspect.signature(read_fn).parameters.values()
+        )
+        accepts_size = has_varargs or len(params) >= 1
+    except (ValueError, TypeError):
+        accepts_size = True
+    data = read_fn(max_bytes + 1) if accepts_size else read_fn()
+    if len(data) > max_bytes:
+        raise VideoSummaryError(f"响应内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}")
+    return data
+
+
+def sanitize_image_suffix(url: str) -> str:
+    """Return a safe lowercase image extension for *url*, stripping CDN params."""
+    raw_path = urllib.parse.urlparse(url).path.split("!", 1)[0]
+    suffix = Path(raw_path).suffix.lower()
+    return suffix if suffix in _ALLOWED_IMAGE_SUFFIXES else ".jpg"
+
+
 def fetch_text(
     url: str,
     referer: str | None = None,
@@ -175,17 +227,15 @@ def fetch_text(
     request = urllib.request.Request(url, headers=all_headers)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            data = response.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise VideoSummaryError(
-                    f"响应内容超过 {max_bytes // 1024 // 1024}MB 大小限制: {url}"
-                )
+            data = read_limited_response_bytes(response, url, max_bytes=max_bytes)
             charset = response.headers.get_content_charset() or "utf-8"
-            return data.decode(charset, errors="replace")
+            return decode_text_bytes(data, charset)
     except urllib.error.HTTPError as exc:
         raise VideoSummaryError(f"请求失败: HTTP {exc.code} {url}") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"请求失败: {exc.reason} {url}") from exc
+    except (TimeoutError, http.client.HTTPException) as exc:
+        raise VideoSummaryError(f"请求失败: {exc} {url}") from exc
 
 
 def run_command(
@@ -252,6 +302,13 @@ def parse_download_progress(line: str) -> tuple[float, float] | None:
     return downloaded, total
 
 
+def _close_pipe(pipe: Any) -> None:
+    close_fn = getattr(pipe, "close", None)
+    if callable(close_fn):
+        with contextlib.suppress(OSError, ValueError):
+            close_fn()
+
+
 def run_command_with_progress(
     command: list[str],
     error_prefix: str,
@@ -270,6 +327,8 @@ def run_command_with_progress(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
     except OSError as exc:
@@ -312,6 +371,8 @@ def run_command_with_progress(
         except OSError:
             pass
         process.wait()
+        feeder.join(timeout=1.0)
+        _close_pipe(process.stdout)
         raise
     if stalled:
         try:
@@ -319,12 +380,16 @@ def run_command_with_progress(
         except OSError:
             pass
         process.wait()
+        feeder.join(timeout=1.0)
+        _close_pipe(process.stdout)
         raise VideoSummaryError(
             f"{error_prefix}，进程超过 {int(stall_timeout)} 秒无输出，已终止。"
         )
     # Normal completion: reap the child for its exit status (no `with`
     # statement anymore, see above).
     process.wait()
+    feeder.join(timeout=1.0)
+    _close_pipe(process.stdout)
     if process.returncode != 0:
         raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
 
@@ -336,8 +401,8 @@ def download_audio(
 ) -> Path:
     if not url or not url.strip():
         raise VideoSummaryError("URL 不能为空")
-    check_url_safety(url)
     url = normalize_url(url)
+    check_url_safety(url)
     output_template = str(work_dir / "audio.%(ext)s")
     command = build_ytdlp_download_command(
         url,
@@ -393,8 +458,8 @@ def download_video_and_audio(
     """
     if not url or not url.strip():
         raise VideoSummaryError("URL 不能为空")
-    check_url_safety(url)
     url = normalize_url(url)
+    check_url_safety(url)
     # Use different templates to avoid collisions
     video_template = str(work_dir / "video.%(ext)s")
 
@@ -419,8 +484,11 @@ def download_video_and_audio(
 
     video_path = work_dir / "video.mp4"
     if not video_path.exists():
-        # Fallback to check what was actually downloaded
-        candidates = list(work_dir.glob("video.*"))
+        # Fallback to check what was actually downloaded, skipping sidecars
+        candidates = [
+            p for p in work_dir.glob("video.*")
+            if p.suffix.lower() not in _NON_VIDEO_SUFFIXES
+        ]
         if candidates:
             video_path = max(candidates, key=lambda p: p.stat().st_size)
         else:
@@ -466,7 +534,7 @@ def stream_download(
                         )
                     handle.write(chunk)
             partial.replace(dest)
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
         raise VideoSummaryError(f"下载失败: {exc}") from exc
     finally:
         if partial is not None:
@@ -476,7 +544,7 @@ def stream_download(
 def download_image(url: str, work_dir: Path, filename: str | None = None) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
     if filename is None:
-        suffix = Path(urllib.parse.urlparse(url).path).suffix or ".jpg"
+        suffix = sanitize_image_suffix(url)
         filename = f"image_{hash(url) & 0xFFFFFFFFFFFFFFFF}{suffix}"
     dest = work_dir / filename
     stream_download(url, dest, timeout=30)
@@ -499,7 +567,7 @@ def download_images_concurrent(
     dest_map: dict[int, Path] = {}
 
     def _task(idx: int, img_url: str) -> tuple[int, Path | None]:
-        suffix = Path(urllib.parse.urlparse(img_url).path).suffix or ".jpg"
+        suffix = sanitize_image_suffix(img_url)
         filename = f"image_{idx:03d}_{hash(img_url) & 0xFFFFFFFF}{suffix}"
         dest = work_dir / filename
         try:

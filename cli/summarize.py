@@ -18,11 +18,17 @@ from pathlib import Path
 import core.asr
 import web.library
 import web.summarization
-from cli.client import delegate_api_call, is_server_available
+from cli.client import (
+    delegate_api_call,
+    is_explicit_local_path,
+    is_server_available,
+    resolve_cli_api_key,
+)
 from core.export import to_markdown
 from core.models import VideoSummaryError
 from core.textproc import (
     load_transcript_file,
+    normalize_url,
     transcript_lines_to_prompt_text,
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
@@ -52,8 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bullets", type=int, default=6, help="Number of summary bullets")
     parser.add_argument("--output", "-o", help="Write summary to a markdown file")
     parser.add_argument("--no-asr", action="store_true", help="Do not fallback to local Whisper when subtitles are missing")
-    parser.add_argument("--asr-model", default="base", help="Whisper model for local ASR, e.g. tiny/base/small/medium")
+    parser.add_argument("--asr-model", default="base", help="Whisper/ASR model, e.g. tiny/base/small/medium")
     parser.add_argument("--asr-language", default="Chinese", help="Whisper language name, default: Chinese")
+    parser.add_argument("--asr-backend", default="", help="ASR backend: faster-whisper, funasr, or cloud")
+    parser.add_argument("--asr-api-base", default="", help="Cloud ASR API base URL")
+    parser.add_argument("--asr-api-key", default="", help="Cloud ASR API key")
+    parser.add_argument("--force", action="store_true", help="Bypass server reuse cache and re-analyze")
     parser.add_argument("--work-dir", help="Directory for downloaded audio and transcript")
     parser.add_argument("--keep-files", action="store_true", help="Keep temporary ASR files")
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"LLM model name (default: {DEFAULT_MODEL})")
@@ -87,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         platform = "local"
         entry_id = ""
         content = None
+        used_asr = False
 
         if args.transcript_file:
             tf_path = Path(args.transcript_file)
@@ -104,12 +115,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             target = args.url
             tp = Path(target)
-            is_url = target.startswith(("http://", "https://"))
-            if not is_url and tp.is_dir():
+            target_is_dir = tp.is_dir()
+            target_is_file = tp.is_file()
+            target_exists_local = target_is_dir or target_is_file
+            normalized_target = target if target_exists_local else normalize_url(target)
+            is_url = not target_exists_local and normalized_target.startswith(("http://", "https://"))
+            resolve_target = normalized_target if is_url else target
+            if target_is_dir:
                 print(f"错误: 目标路径是一个目录，不是文件: {target}", file=sys.stderr)
                 return 1
 
-            if not is_url and tp.is_file():
+            asr_kwargs: dict = {}
+            if args.asr_backend:
+                asr_kwargs["backend"] = args.asr_backend
+            if args.asr_api_base:
+                asr_kwargs["api_base"] = args.asr_api_base
+            if args.asr_api_key:
+                asr_kwargs["api_key"] = args.asr_api_key
+
+            if target_is_file:
                 hasher = hashlib.sha256()
                 with open(tp, "rb") as f:
                     while chunk := f.read(65536):
@@ -123,24 +147,23 @@ def main(argv: list[str] | None = None) -> int:
                 work_dir_path = Path(args.work_dir) if args.work_dir else None
                 if work_dir_path is not None:
                     work_dir_path.mkdir(parents=True, exist_ok=True)
+                used_asr = True
                 lines = core.asr.transcribe_local_file(
                     tp,
                     work_dir=work_dir_path,
                     model=args.asr_model,
                     language=args.asr_language,
+                    **asr_kwargs,
                 )
-            elif not is_url and not tp.exists() and (
-                target.startswith("/") or target.startswith("./") or target.startswith("../")
-                or any(target.lower().endswith(ext) for ext in [".mp3", ".mp4", ".wav", ".m4a", ".flac", ".ogg", ".webm", ".mkv", ".aac"])
-            ):
+            elif not is_url and not tp.exists() and is_explicit_local_path(target):
                 print(f"错误: 本地文件不存在 (not found): {target}", file=sys.stderr)
                 return 1
             else:
                 try:
                     from platforms import resolve_content
-                    content = resolve_content(target)
+                    content = resolve_content(resolve_target)
                 except VideoSummaryError as exc:
-                    if not target.startswith("http://") and not target.startswith("https://"):
+                    if not is_url:
                         print(f"错误: 目标文件不存在或链接无效: {target}", file=sys.stderr)
                         return 1
                     print(f"错误: {exc}", file=sys.stderr)
@@ -155,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
                     if args.no_asr:
                         print("错误: 该内容没有可直接读取的字幕/文本，且已指定 --no-asr。", file=sys.stderr)
                         return 1
+                    used_asr = True
                     print(f"正在分析 {content.platform} 内容: {info.title}", file=sys.stderr)
                     lines = core.asr.transcribe_video_url(
                         content.media_url or content.source_url,
@@ -162,20 +186,16 @@ def main(argv: list[str] | None = None) -> int:
                         keep_files=args.keep_files,
                         model=args.asr_model,
                         language=args.asr_language,
+                        **asr_kwargs,
                     )
 
         if not lines:
             print("错误: 没有可用于总结的文本内容。", file=sys.stderr)
             return 1
 
-        api_key = (
-            args.api_key
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or os.environ.get("DeepSeek-API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        )
+        api_key = resolve_cli_api_key(args.api_key, args.api_base)
         model = args.model or DEFAULT_MODEL
+        bullet_count = max(1, args.bullets)
 
         summary: dict
         if api_key:
@@ -184,18 +204,24 @@ def main(argv: list[str] | None = None) -> int:
                 "url": source,
                 "api_key": api_key,
                 "model": model,
-                "key_point_count": max(1, args.bullets),
+                "key_point_count": bullet_count,
             }
             if args.api_base:
                 cfg_kwargs["api_base"] = args.api_base
             config = AnalyzeRequest(**cfg_kwargs)
             try:
                 summary = web.summarization.summarize_with_llm(info, transcript_text, config)
+                summary.setdefault("mode", "llm")
+                summary.setdefault("llm_model", model)
             except Exception as exc:
                 print(f"LLM 总结调用失败 ({exc})，降级为本地抽取式摘要。", file=sys.stderr)
-                summary = web.summarization.summarize_locally(info, lines)
+                summary = web.summarization.summarize_locally(info, lines, bullet_count=bullet_count)
         else:
-            summary = web.summarization.summarize_locally(info, lines)
+            summary = web.summarization.summarize_locally(info, lines, bullet_count=bullet_count)
+
+        if used_asr:
+            summary.setdefault("asr_model", args.asr_model)
+            summary.setdefault("asr_backend", args.asr_backend or os.environ.get("VIDSIGHT_ASR") or "faster-whisper")
 
         video_title = info.title if info.title else (summary.get("title") or "Untitled")
         plain_text = transcript_lines_to_text(lines)
@@ -230,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
                 "plain_text": plain_text,
                 "timestamped_text": timestamped_text,
                 "lines": lines_dicts,
+                "line_count": len(lines_dicts),
                 "blocks": content.blocks if content else None,
             },
             "summary": summary,

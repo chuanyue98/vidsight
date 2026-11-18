@@ -324,6 +324,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
 }
+.vs-recent-grid .lib-card .rp.expanded {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+}
+.vs-recent-grid .lib-card .rp .expand-toggle {
+    color: var(--accent);
+    margin-left: 4px;
+    font-weight: 500;
+}
 .vs-recent-grid .lib-card .rk {
     display: flex;
     flex-wrap: wrap;
@@ -600,6 +610,7 @@
   min-height: 40px;
 }
 .vs-chat .compose .bar { display: flex; align-items: center; gap: 6px; }
+.vs-chat .compose .bar .right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .vs-chat .compose .toggle {
   display: inline-flex; align-items: center; gap: 6px;
   font-family: var(--font-mono); font-size: 10px;
@@ -753,7 +764,7 @@
   /* Reserve space at the bottom of the scroll area so content isn't
      hidden behind the fixed bottom nav. */
   #screens {
-    padding-bottom: 64px;
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
   .vs-mobile-nav {
     position: fixed;
@@ -770,15 +781,20 @@
   .vs-mobile-nav-btn {
     border: 0;
     background: transparent;
-    color: var(--fg-subtle);
+    color: var(--fg-muted);
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 2px;
+    min-height: 44px;
     padding: 6px 4px;
     font-size: 10.5px;
+    font-family: var(--font-mono);
+    letter-spacing: 0.04em;
     border-radius: 6px;
     cursor: pointer;
+    transition: color 0.15s var(--ease-out);
   }
   .vs-mobile-nav-btn .material-symbols-outlined {
     font-size: 20px;
@@ -786,6 +802,11 @@
   .vs-mobile-nav-btn.active {
     color: var(--accent);
     background: var(--accent-tint);
+  }
+  /* Touch ergonomics: on mobile every tappable control must have a >=44px hit area. */
+  .vs-btn.icon, .vs-banner-close, .vs-side-tool {
+    min-width: 44px;
+    min-height: 44px;
   }
   .vs-home {
     padding: 32px 16px;
@@ -877,10 +898,10 @@
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  background: rgba(255, 255, 255, 0.85);
+  background: rgba(30, 32, 40, 0.85);
   backdrop-filter: blur(4px);
-  color: var(--ink-6);
-  border: 1px solid rgba(0, 0, 0, 0.05);
+  color: var(--fg);
+  border: 1px solid var(--line);
   border-radius: 50%;
   width: 36px;
   height: 36px;
@@ -893,18 +914,26 @@
   box-shadow: var(--sh-1);
 }
 
-.theme-dark .vs-carousel-btn {
-  background: rgba(30, 32, 40, 0.85);
+.theme-light .vs-carousel-btn {
+  background: rgba(255, 255, 255, 0.88);
   color: var(--fg);
+  border-color: rgba(0, 0, 0, 0.08);
 }
 
 .vs-carousel-btn:hover {
-  background: #ffffff;
+  background: var(--ink-3);
   transform: translateY(-50%) scale(1.05);
 }
 
-.theme-dark .vs-carousel-btn:hover {
-  background: var(--ink-3);
+.theme-light .vs-carousel-btn:hover {
+  background: #ffffff;
+}
+
+.vs-carousel-error {
+  padding: 48px 24px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  text-align: center;
 }
 
 .vs-carousel-btn.left {
@@ -1015,65 +1044,5 @@
   .xhs-split-right {
     max-height: none;
     overflow-y: visible;
-  }
-}
-
-/* ===== 移动端底部导航条 (<=720px) ===== */
-.vs-mobile-nav {
-  display: none;
-}
-.vs-mobile-nav-btn {
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  padding: 8px 4px;
-  background: transparent;
-  border: none;
-  color: var(--fg-muted);
-  font-size: 11px;
-  font-family: var(--font-mono);
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  transition: color 0.15s var(--ease-out);
-}
-.vs-mobile-nav-btn .material-symbols-outlined {
-  font-size: 20px;
-}
-.vs-mobile-nav-btn.active {
-  color: var(--accent);
-}
-@media (max-width: 720px) {
-  .vs-mobile-nav {
-    display: flex;
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 50;
-    height: 56px;
-    background: var(--ink-2);
-    border-top: 1px solid var(--line);
-    padding: 0 4px;
-    padding-bottom: env(safe-area-inset-bottom, 0);
-  }
-  .vs-mobile-nav-btn {
-    min-height: 44px;
-  }
-  body {
-    padding-bottom: 56px;
-  }
-  /* Touch ergonomics: on mobile every tappable control must have a ≥44px hit
-     area. Icon-only ghost buttons (drawer/toolbar close, side tools) get extra
-     padding so their invisible ripple zone meets that minimum. */
-  .vs-btn.icon, .vs-banner-close {
-    min-width: 44px;
-    min-height: 44px;
-  }
-  .vs-side-tool {
-    min-width: 44px;
-    min-height: 44px;
   }
 }

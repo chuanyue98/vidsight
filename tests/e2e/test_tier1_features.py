@@ -52,7 +52,7 @@ class TestFeature1DefaultDeepSeekModel:
     def test_f1_03_auxiliary_request_models_default(self):
         """Verify AskRequest, RewriteRequest, ProofreadRequest, ReanalyzeRequest default to 'deepseek-chat'."""
         assert AskRequest(question="test").model == "deepseek-chat"
-        assert RewriteRequest(action="shorter").model == "deepseek-chat"
+        assert RewriteRequest().model == "deepseek-chat"
         assert ProofreadRequest().model == "deepseek-chat"
         assert ReanalyzeRequest().model == "deepseek-chat"
 
@@ -807,12 +807,13 @@ class TestFeature8HybridClientServer:
 
     def test_f8_03_cli_delegates_to_server_when_available(self, run_cli, monkeypatch):
         """When server is detected, CLI commands delegate to HTTP endpoints."""
-        import cli.client as cli_client
+        import cli.list_cmd as list_cmd
 
-        monkeypatch.setattr(cli_client, "is_server_available", lambda *a, **k: True)
-        with patch("cli.client.delegate_api_call", return_value=0) as mock_delegate:
+        monkeypatch.setattr(list_cmd, "is_server_available", lambda *a, **k: True)
+        with patch.object(list_cmd, "delegate_api_call", return_value=0) as mock_delegate:
             res = run_cli(["list"])
-            assert mock_delegate.called or res.exit_code == 0
+            mock_delegate.assert_called_once()
+            assert res.exit_code == 0
 
     def test_f8_04_cli_executes_locally_when_server_down(self, run_cli, monkeypatch, e2e_db):
         """When server is not available, CLI commands execute via local Python libraries."""

@@ -30,10 +30,10 @@ function collectReferences(filePath) {
   visited.add(filePath);
 
   const content = fs.readFileSync(filePath, "utf8");
-  for (const match of content.matchAll(/\/static\/assets\/([^"'\s<>]+)/g)) {
+  for (const match of content.matchAll(/\/static\/assets\/([^"'\s<>)]+)/g)) {
     addAsset(match[1]);
   }
-  for (const match of content.matchAll(/(?:\.\/)?([A-Za-z0-9_.-]+\.(?:js|css|png|jpe?g|svg|webp|woff2?))/g)) {
+  for (const match of content.matchAll(/(?:\/static\/assets\/|(?:assets|\.)\/)?([A-Za-z0-9_.-]+\.(?:js|css|png|jpe?g|svg|webp|woff2?))/g)) {
     addAsset(match[1]);
   }
 }

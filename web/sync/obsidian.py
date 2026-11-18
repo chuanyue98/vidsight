@@ -41,7 +41,7 @@ def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
         raise ValueError("Obsidian 仓库路径必须位于用户主目录下或 WSL 挂载目录 (/mnt/) 下，且不能是敏感系统/配置目录")
 
     sensitive_dirs = {".ssh", ".gnupg", ".config", ".gemini"}
-    if any(part in sensitive_dirs for part in path.parts):
+    if any(part.lower() in sensitive_dirs for part in path.parts):
         raise ValueError("Obsidian 仓库路径包含敏感配置目录")
 
     if not path.exists():
@@ -62,7 +62,12 @@ def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
     file_path = path / f"{filename}.md"
     if file_path.exists():
         ts = datetime.now().strftime("%Y%m%d%H%M%S")
-        file_path = path / f"{filename}_{ts}.md"
+        candidate = path / f"{filename}_{ts}.md"
+        counter = 1
+        while candidate.exists():
+            candidate = path / f"{filename}_{ts}_{counter}.md"
+            counter += 1
+        file_path = candidate
 
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(md_content)

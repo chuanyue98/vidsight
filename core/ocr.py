@@ -2,24 +2,29 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
 from core.models import VideoSummaryError
 
 _ocr: Any = None
+_ocr_lock = threading.Lock()
 
 
 def _get_ocr() -> Any:
     global _ocr
-    if _ocr is None:
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-        except ImportError as exc:
-            raise VideoSummaryError(
-                "缺少 Python 包 `rapidocr-onnxruntime`。\n安装参考:\n  pip install rapidocr-onnxruntime"
-            ) from exc
-        _ocr = RapidOCR()
+    if _ocr is not None:
+        return _ocr
+    with _ocr_lock:
+        if _ocr is None:
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+            except ImportError as exc:
+                raise VideoSummaryError(
+                    "缺少 Python 包 `rapidocr-onnxruntime`。\n安装参考:\n  uv sync"
+                ) from exc
+            _ocr = RapidOCR()
     return _ocr
 
 

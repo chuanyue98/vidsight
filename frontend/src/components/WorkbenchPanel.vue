@@ -71,7 +71,6 @@ watch(() => props.videoId, () => {
   ownerPicError.value = false;
   galleryErrors.clear();
 }, { immediate: true });
-watch(() => transcript.value, (t) => { store.transcript = t; }, { immediate: true });
 watch(() => props.videoId, (id) => { store.readingVideoId = id; }, { immediate: true });
 
 // --- Player ---
@@ -174,10 +173,23 @@ const douyinProxySrc = computed(() =>
 const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
 
 watch([playerKind, () => video.value?.embed_url], ([kind]) => {
-  if (kind !== "iframe") return;
+  if (kind !== "iframe") {
+    embedSrc.value = "about:blank";
+    return;
+  }
   let url = video.value?.embed_url || "about:blank";
-  if (url.includes("youtube.com") && !url.includes("enablejsapi=1")) {
-    url += (url.includes("?") ? "&" : "?") + "enablejsapi=1";
+  if (url !== "about:blank") {
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (!["http:", "https:"].includes(parsed.protocol)) {
+        url = "about:blank";
+      } else if (parsed.hostname.includes("youtube.com") && !parsed.searchParams.has("enablejsapi")) {
+        parsed.searchParams.set("enablejsapi", "1");
+        url = parsed.toString();
+      }
+    } catch {
+      url = "about:blank";
+    }
   }
   embedSrc.value = url;
 }, { immediate: true });
@@ -274,7 +286,7 @@ async function onReanalyze() {
   });
   if (!confirmed) return;
   reanalyzing.value = true;
-  emit("reanalyze", props.data.video?.id || props.videoId);
+  emit("reanalyze", props.data?.video?.id || props.videoId);
   setTimeout(() => { reanalyzing.value = false; }, 1500);
 }
 async function onRetranscribe() {
@@ -288,13 +300,15 @@ async function onRetranscribe() {
   });
   if (!confirmed) return;
   retranscribing.value = true;
-  emit("retranscribe", props.data.video?.id || props.videoId);
+  emit("retranscribe", props.data?.video?.id || props.videoId);
   setTimeout(() => { retranscribing.value = false; }, 1500);
 }
 
 function wbExport(format) {
   moreMenuOpen.value = false;
-  if (props.videoId) window.open(`/api/analyses/${props.videoId}/export/${format}`, "_blank");
+  if (props.videoId) {
+    openUrl(`/api/analyses/${encodeURIComponent(props.videoId)}/export/${encodeURIComponent(format)}`);
+  }
 }
 
 function onCopyOverview() {
@@ -308,10 +322,13 @@ function onOpenSource() {
 }
 
 async function onProofread() {
-  if (!props.videoId) return;
+  const targetId = props.videoId;
+  if (!targetId) return;
   moreMenuOpen.value = false;
   await readingPanelRef.value?.requestProofread?.();
-  emit("refresh");
+  if (String(props.videoId) === String(targetId)) {
+    emit("refresh");
+  }
 }
 
 function onOpenRewrite() {
@@ -353,7 +370,7 @@ const chapters = computed(() => {
 const highlights = computed(() => {
   const list = summary.value?.key_points || [];
   return list.map((p, i) => {
-    const tsMatch = p.match(/^\[(\d{1,2}:\d{2}(?::\d{2})?)\]/);
+    const tsMatch = p.match(/^\[(\d{1,3}:\d{2}(?::\d{2})?)\]/);
     const ts = tsMatch ? tsMatch[1] : null;
     return {
       idx: ts || String(i + 1).padStart(2, "0"),
@@ -380,7 +397,10 @@ function filterByKeyword(keyword) {
     readingPanelRef.value?.setSearchQuery?.(keyword);
   });
 }
-const parsedAtLabel = computed(() => formatDate(summary.value?.created_at || new Date()));
+const parsedAtLabel = computed(() => {
+  const raw = video.value?.created_at || summary.value?.created_at;
+  return raw ? formatDate(raw) : "—";
+});
 const modelLabel = computed(() => {
   const m = summary.value;
   if (!m) return "";
@@ -850,7 +870,6 @@ defineExpose({
             </div>
             <div
               class="vs-statstrip"
-              style="margin-top: 26px;"
             >
               <div
                 v-show="!docMode"
@@ -878,14 +897,13 @@ defineExpose({
             <div
               v-if="summary?.truncated_input"
               id="wb-summary-truncated-warning"
-              style="margin-top: 26px; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px;"
+              style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px;"
             >
               <span class="material-symbols-outlined mi-sm">warning</span>
               <span>内容过长，本次总结只覆盖了前面一部分，后续内容未参与总结。</span>
             </div>
             <section
               class="vs-block"
-              style="margin-top: 26px;"
             >
               <header class="h">
                 <span class="ix">01</span><h2>摘要</h2><span class="rule" />
@@ -896,7 +914,6 @@ defineExpose({
             </section>
             <section
               class="vs-block"
-              style="margin-top: 26px;"
             >
               <header class="h">
                 <span class="ix">02</span><h2>亮点</h2><span class="rule" /><span class="meta"><span id="wb-hl-count">{{ highlights.length }}</span> 条</span>
@@ -930,7 +947,6 @@ defineExpose({
             <div
               id="wb-tags-list"
               class="vs-tags-inline"
-              style="margin-top: 26px;"
             >
               <span
                 v-for="(k, i) in keywords"
@@ -947,7 +963,6 @@ defineExpose({
             </div>
             <section
               class="vs-block"
-              style="margin-top: 26px;"
             >
               <header class="h">
                 <span class="ix">03</span><h2>思考</h2><span class="rule" />

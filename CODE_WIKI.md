@@ -78,7 +78,7 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
                 ┌───────▼───────────────────────▼───────────┐
                 │           核心层 (core/)                   │
                 │ textproc / net / asr / archive /          │
-                │ export / ocr / models / main              │
+                │ export / ocr / models / models_store      │
                 └───────▲───────────────────────▲───────────┘
                         │                       │
                 ┌───────┴────────┐     ┌────────┴─────────┐
@@ -132,10 +132,11 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
 ├── index.html                  # Vite HTML 入口
 ├── .env.example                # 环境变量示例
 │
-├── core/                       # 转写、下载、摘要、导出等共享逻辑
-│   ├── __init__.py             # 公开 API 再导出
-│   ├── main.py                 # CLI 编排入口
+├── core/                       # 转写、下载、模型库、摘要、导出等共享逻辑
+│   ├── __init__.py             # 公开 API 懒加载再导出
+│   ├── main.py                 # 旧 CLI 兼容入口
 │   ├── models.py               # SubtitleLine、异常基类
+│   ├── models_store.py         # 统一 ASR 模型管理与校验
 │   ├── textproc.py             # URL 规范化、文本清洗、抽取式摘要
 │   ├── net.py                  # HTTP 抓取、yt-dlp 命令、媒体下载
 │   ├── asr.py                  # 三后端 ASR（faster-whisper/funasr/cloud）
@@ -177,11 +178,18 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
 │       ├── obsidian.py
 │       └── feishu.py
 │
-├── cli/                        # CLI 命令行入口
+├── cli/                        # CLI 命令行入口（8 个子命令）
 │   ├── __init__.py
-│   ├── __main__.py             # 命令分发
+│   ├── __main__.py             # 命令分发（懒加载各子命令）
+│   ├── client.py               # 运行中服务 HTTP 委托客户端
+│   ├── summarize.py            # summarize 子命令
 │   ├── download.py             # download 子命令
-│   └── summarize.py            # summarize 子命令（薄封装 core.main）
+│   ├── transcribe.py           # transcribe 子命令
+│   ├── ask.py                  # ask 子命令
+│   ├── export_cmd.py           # export 子命令
+│   ├── list_cmd.py             # list 子命令
+│   ├── models.py               # models 子命令
+│   └── search.py               # search 子命令
 │
 ├── frontend/                   # Vue 3 前端
 │   └── src/
@@ -189,11 +197,11 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
 │       ├── App.vue             # 根组件（多屏容器）
 │       ├── router.js           # Vue Router（hash history）
 │       ├── stores/app.js       # Pinia 全局状态
-│       ├── components/         # 11 个 Vue 组件
+│       ├── components/         # 13 个 Vue 组件
 │       ├── lib/                # API 客户端、工具函数
 │       └── *.css               # 样式（tokens/components/panels/base）
 │
-├── tests/                      # Python 测试（39 个文件）
+├── tests/                      # Python 测试（含单元测试与 e2e 测试）
 ├── scripts/                    # 构建辅助脚本
 ├── skills/vidsight/SKILL.md    # Agent Skill 定义
 ├── docs/                       # 设计文档与 incident 记录
@@ -208,7 +216,7 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
 
 `core` 是 Vidsight 的业务核心，提供从 URL 解析、字幕提取、ASR 转写、文本摘要到内容归档的完整能力。各模块刻意保持职责单一，`__init__.py` 把所有公开 API 集中再导出。
 
-#### 4.1.1 数据模型 — [models.py](file:///workspace/core/models.py)
+#### 4.1.1 数据模型 — [models.py](core/models.py)
 
 | 名称 | 类型 | 说明 |
 |---|---|---|
@@ -216,7 +224,7 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
 | `VideoSummaryError` | `RuntimeError` | 全包通用运行时错误基类 |
 | `MissingSubtitleError` | `VideoSummaryError` | 找不到可用字幕/文本的错误 |
 
-#### 4.1.2 文本处理 — [textproc.py](file:///workspace/core/textproc.py)
+#### 4.1.2 文本处理 — [textproc.py](core/textproc.py)
 
 纯函数式文本处理模块，仅依赖 stdlib + `core.models`，避免拖入 HTTP/yt-dlp/Whisper。
 
@@ -244,7 +252,7 @@ Vidsight 采用**分层 + 适配器**架构，CLI 与 Web 双入口共享同一�
 | `build_document_outline` | `(text, sections=None, max_sections=8) -> list[dict]` | 纯文本文档大纲（无时间轴） |
 | `render_summary` | `(info, result, source) -> str` | 渲染最终 Markdown 摘要 |
 
-#### 4.1.3 网络与下载 — [net.py](file:///workspace/core/net.py)
+#### 4.1.3 网络与下载 — [net.py](core/net.py)
 
 HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 
@@ -270,14 +278,14 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 | `stream_download(url, dest, *, headers=None, max_bytes=..., timeout=30)` | 流式分块下载，超 max_bytes 抛错 |
 | `download_image(url, work_dir, filename=None) -> Path` | 基于 `stream_download` 的便利封装 |
 
-#### 4.1.4 ASR 转写 — [asr.py](file:///workspace/core/asr.py)
+#### 4.1.4 ASR 转写 — [asr.py](core/asr.py)
 
 支持三种后端：本地 `faster-whisper`、本地 `funasr`（子进程协议）、云端 OpenAI 兼容 ASR。
 
 **关键配置**：
-- `VIDSIGHT_ASR_DEVICE`（默认 `cpu`）、`VIDSIGHT_ASR_COMPUTE_TYPE`（默认 `int8`）
+- `VIDSIGHT_ASR_DEVICE`（默认 `auto`）、`VIDSIGHT_ASR_COMPUTE_TYPE`（默认 `auto`）
 - `_MAX_CACHED_WHISPER_MODELS = 2` — Whisper 模型 LRU 缓存上限
-- `_FUNASR_IDLE_TIMEOUT = 300`、`_FUNASR_READ_TIMEOUT = 3600`
+- `_FUNASR_IDLE_TIMEOUT = 300`、`_FUNASR_READ_TIMEOUT = 1800`
 
 **关键类**：
 
@@ -298,7 +306,7 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 | `transcribe_video_url(url, work_dir, keep_files, model, language, ...)` | URL 转写：下载音频 → transcribe_audio |
 | `transcribe_local_file(file_path, work_dir, model, language, ...)` | 本地文件转写 |
 
-#### 4.1.5 归档 — [archive.py](file:///workspace/core/archive.py)
+#### 4.1.5 归档 — [archive.py](core/archive.py)
 
 把原始内容归档到本地，生成 `/static/archives/...` 路径。
 
@@ -309,7 +317,7 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 
 **安全**：`_safe_id` 过滤危险字符防目录穿越；拒绝 `file://` 协议；`stream_download` 有字节上限。
 
-#### 4.1.6 导出 — [export.py](file:///workspace/core/export.py)
+#### 4.1.6 导出 — [export.py](core/export.py)
 
 | 函数 | 说明 |
 |---|---|
@@ -320,7 +328,7 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 
 无第三方依赖，`_format_time` 用单次总毫秒数进位避免 `59.9997s → ...,1000` 非法值。
 
-#### 4.1.7 OCR — [ocr.py](file:///workspace/core/ocr.py)
+#### 4.1.7 OCR — [ocr.py](core/ocr.py)
 
 基于 `rapidocr-onnxruntime` 的轻量封装。
 
@@ -331,14 +339,14 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 
 懒加载 `RapidOCR()` 单例，缺包抛带安装提示的 `VideoSummaryError`。
 
-#### 4.1.8 CLI 编排 — [main.py](file:///workspace/core/main.py)
+#### 4.1.8 CLI 编排 — [main.py](core/main.py)
 
 | 函数 | 说明 |
 |---|---|
 | `build_parser() -> argparse.ArgumentParser` | 构造 `vidsight summarize` 参数解析器（`url`、`--transcript-file`、`--bullets`、`--output`、`--no-asr`、`--asr-model`、`--asr-language`、`--work-dir`、`--keep-files`） |
 | `main(argv) -> int` | CLI 主流程：解析 → `resolve_content` → 取字幕（无字幕则 `transcribe_video_url`）→ `summarize` → `render_summary` |
 
-#### 4.1.9 包导出 — [__init__.py](file:///workspace/core/__init__.py)
+#### 4.1.9 包导出 — [__init__.py](core/__init__.py)
 
 集中再导出各子模块的公开符号，按分组：`models`、`textproc`、`net`、`asr`、`archive`、`cli`。便于 `from core import X` 旧调用方式。
 
@@ -350,7 +358,7 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 
 **抽取器执行顺序**：`douyin → bilibili → xiaohongshu → weixin → zhihu → netease → twitter → ytdlp`（ytdlp 兜底，匹配所有 http/https）。
 
-#### 4.2.1 数据模型 — [base.py](file:///workspace/platforms/base.py)
+#### 4.2.1 数据模型 — [base.py](platforms/base.py)
 
 `@dataclass ContentInfo` — 视频/文章元信息（平台无关）：
 - `title`、`content_type`（`video`/`article`/`note`/`answer`/`post`）、`external_id`、`author`、`owner`、`description`、`pic`、`owner_pic`、`duration`、`embed_url`、`metadata: dict`（平台特定字段）
@@ -358,9 +366,9 @@ HTTP 抓取、`yt-dlp` 命令构造与媒体下载。
 `@dataclass ContentItem` — 抽取结果完整载体：
 - `platform`、`info: ContentInfo`、`source_url`、`media_url`、`embed_url`、`images`、`blocks`（结构化正文块）、`transcript: list[SubtitleLine]`、`transcript_source`（`subtitle`/`lyric`/`text`）、`requires_asr`
 
-辅助函数：`register_match_extract`、`extract_numeric_id_from_url`、`extract_text_content`、`blocks_from_html`。
+辅助函数：`extract_text_content`（其余 HTML/块解析位于 `platforms.htmlblocks`）。
 
-#### 4.2.2 调度器 — [resolver.py](file:///workspace/platforms/resolver.py)
+#### 4.2.2 调度器 — [resolver.py](platforms/resolver.py)
 
 ```python
 def resolve_content(url: str, raw_cookies: str | None = None) -> ContentItem
@@ -373,7 +381,7 @@ def resolve_content(url: str, raw_cookies: str | None = None) -> ContentItem
 
 #### 4.2.3 横切关注点
 
-**[cookies.py](file:///workspace/platforms/cookies.py)** — 4 级优先级 cookie 管理：
+**[cookies.py](platforms/cookies.py)** — 4 级优先级 cookie 管理：
 显式 `raw_cookies` 参数 > 运行时内存存储 > 平台特定环境变量文件 > 通用环境变量文件（`VIDSIGHT_COOKIE_FILE`）。
 
 | 函数 | 说明 |
@@ -383,7 +391,7 @@ def resolve_content(url: str, raw_cookies: str | None = None) -> ContentItem
 | `cookie_header(platform, raw_cookies=None) -> str` | 按 4 级优先级返回扁平 `name=value; ...` 头 |
 | `parse_cookie_header(raw_cookies) -> str` | 解析 Netscape cookie 文件或扁平字符串 |
 
-**[signing.py](file:///workspace/platforms/signing.py)** — 可插拔请求签名钩子（预留接口，当前 no-op）：
+**[signing.py](platforms/signing.py)** — 可插拔请求签名钩子（预留接口，当前 no-op）：
 
 ```python
 Signer = Callable[[dict, str], dict]  # (params, url) -> params_to_send
@@ -391,7 +399,7 @@ def register_signer(platform, signer) -> None
 def sign(platform, params, url="") -> dict  # 无 signer 时原样返回
 ```
 
-**[htmlblocks.py](file:///workspace/platforms/htmlblocks.py)** — HTML → 结构化块解析（`heading` / `text` / `image`），基于 `HTMLParser`，保留阅读顺序，处理懒加载图片（`data-original` / `data-src` / `src`）。
+**[htmlblocks.py](platforms/htmlblocks.py)** — HTML → 结构化块解析（`heading` / `text` / `image`），基于 `HTMLParser`，保留阅读顺序，处理懒加载图片（`data-original` / `data-src` / `src`）。
 
 | 函数 | 说明 |
 |---|---|
@@ -400,7 +408,7 @@ def sign(platform, params, url="") -> dict  # 无 signer 时原样返回
 | `blocks_to_sections(blocks) -> list[dict]` | 按前导 heading 分组为 `{title, text}` |
 | `images_from_blocks(blocks) -> list[str]` | 去重提取所有 image src |
 
-**[collections.py](file:///workspace/platforms/collections.py)** — 合集/收藏夹解析（仅知乎收藏夹注册）：
+**[collections.py](platforms/collections.py)** — 合集/收藏夹解析（知乎收藏夹、抖音用户主页，以及 `/api/playlist/resolve` 中的小红书个人主页与播放列表支持）：
 
 ```python
 def resolve_collection(url, raw_cookies=None) -> list[dict] | None
@@ -414,14 +422,14 @@ def resolve_collection(url, raw_cookies=None) -> list[dict] | None
 
 | 平台 | URL 匹配 | content_type | transcript_source | requires_asr | 特殊处理 |
 |---|---|---|---|---|---|
-| [bilibili](file:///workspace/platforms/extractors/bilibili.py) | `b23.tv` / `*.bilibili.com` + `/video/` | `video` | `subtitle` | False/True | 官方 API 取字幕；BV/av 号；分 P `?p=N`；`_CaptureRedirect` 解 b23 短链 |
-| [douyin](file:///workspace/platforms/extractors/douyin.py) | `is_douyin_url` | video/article/note | 无/text | True/False | 三态分支（视频/图文/长文章）；签名钩子；API 失败回退分享页；播放 URL 缓存（TTL 300s） |
-| [xiaohongshu](file:///workspace/platforms/extractors/xiaohongshu.py) | `xiaohongshu.com` / `xhslink.com` | video/note | 无/text(含OCR) | True/False | 桌面 UA 强制；INITIAL_STATE 解析；图片 URL 多场景优选；图文 OCR（最多 20 张） |
-| [weixin](file:///workspace/platforms/extractors/weixin.py) | `mp.weixin.qq.com` | article | text | False | `#js_content` 嵌套深度计数提取；article_id 跨 URL 形态稳定 |
-| [zhihu](file:///workspace/platforms/extractors/zhihu.py) | `*.zhihu.com`（排除 `link.`） | answer/article | text | False | 接受 `raw_cookies`；两步 `/udid` 取 `d_c0`；gzip 解压；403 反爬识别；收藏夹分页（上限 500/60 页） |
-| [netease](file:///workspace/platforms/extractors/netease.py) | `music.163.com` / `163cn.tv` | video | lyric | False | 把音乐当视频；LRC 歌词作字幕；`parse_lrc` 支持多时间戳行 |
-| [twitter](file:///workspace/platforms/extractors/twitter.py) | `TWITTER_HOSTS` + status id | video/article/post | 无/text | True/False | 四层回退：yt-dlp → syndication → fxtwitter → OG meta；article 检测；头像升级 |
-| [ytdlp](file:///workspace/platforms/extractors/ytdlp.py) | 任意 http/https | video | 无 | True | 兜底通用；`--dump-single-json`；`extract_playlist` 解播放列表 |
+| [bilibili](platforms/extractors/bilibili.py) | `b23.tv` / `*.bilibili.com` + `/video/` | `video` | `subtitle` | False/True | 官方 API 取字幕；BV/av 号；分 P `?p=N`；`_CaptureRedirect` 解 b23 短链 |
+| [douyin](platforms/extractors/douyin.py) | `is_douyin_url` | video/article/note | 无/text | True/False | 三态分支（视频/图文/长文章）；签名钩子；API 失败回退分享页；播放 URL 缓存（TTL 300s） |
+| [xiaohongshu](platforms/extractors/xiaohongshu.py) | `xiaohongshu.com` / `xhslink.com` | video/note | 无/text(含OCR) | True/False | 桌面 UA 强制；INITIAL_STATE 解析；图片 URL 多场景优选；图文 OCR（最多 20 张） |
+| [weixin](platforms/extractors/weixin.py) | `mp.weixin.qq.com` | article | text | False | `#js_content` 嵌套深度计数提取；article_id 跨 URL 形态稳定 |
+| [zhihu](platforms/extractors/zhihu.py) | `*.zhihu.com`（排除 `link.`） | answer/article | text | False | 接受 `raw_cookies`；两步 `/udid` 取 `d_c0`；gzip 解压；403 反爬识别；收藏夹分页（上限 500/60 页） |
+| [netease](platforms/extractors/netease.py) | `music.163.com` / `163cn.tv` | video | lyric | False | 把音乐当视频；LRC 歌词作字幕；`parse_lrc` 支持多时间戳行 |
+| [twitter](platforms/extractors/twitter.py) | `TWITTER_HOSTS` + status id | video/article/post | 无/text | True/False | 四层回退：yt-dlp → syndication → fxtwitter → OG meta；article 检测；头像升级 |
+| [ytdlp](platforms/extractors/ytdlp.py) | 任意 http/https | video | 无 | True | 兜底通用；`--dump-single-json`；`extract_playlist` 解播放列表 |
 
 **Extractor 接口契约**（鸭子类型，无抽象基类）：
 
@@ -432,7 +440,7 @@ def resolve_collection(url, raw_cookies=None) -> list[dict] | None
 | `match_collection` | 否 | `match_collection(url: str) -> bool` |
 | `extract_collection` | 否 | `extract_collection(url, raw_cookies=None) -> list[dict]` |
 
-**共享工具** — [extractors/__init__.py](file:///workspace/platforms/extractors/__init__.py) 提供 `extract_script_json(html, prefix_pattern, raw_processor=None)`，从 HTML `<script>` 提取嵌入 JSON，核心鲁棒性：遍历每个 `</script>` 边界返回首个能 `json.loads` 成功的载荷（避免 JSON 内含字面 `</script>` 时提前截断）。
+**共享工具** — [extractors/__init__.py](platforms/extractors/__init__.py) 提供 `extract_script_json(html, prefix_pattern, raw_processor=None)`，从 HTML `<script>` 提取嵌入 JSON，核心鲁棒性：遍历每个 `</script>` 边界返回首个能 `json.loads` 成功的载荷（避免 JSON 内含字面 `</script>` 时提前截断）。
 
 ---
 
@@ -440,7 +448,7 @@ def resolve_collection(url, raw_cookies=None) -> list[dict] | None
 
 基于 FastAPI 的视频/图文内容摘要与笔记同步服务。通过解析平台链接或本地上传，调用 ASR + LLM 生成结构化摘要，落库 SQLite，支持导出与同步。
 
-#### 4.3.1 主应用 — [app.py](file:///workspace/web/app.py)
+#### 4.3.1 主应用 — [app.py](web/app.py)
 
 - 创建 FastAPI `app`（`title="Video Summarizer"`，带 `lifespan`）
 - 手动加载 `.env`（不依赖 python-dotenv）
@@ -490,9 +498,13 @@ def resolve_collection(url, raw_cookies=None) -> list[dict] | None
 | GET | `/api/analyses/{id}/export/{format}` | 导出（markdown/srt/vtt/text） |
 | POST | `/api/analyses/export/batch` | 批量 zip 导出（最多 200 条） |
 | POST | `/api/playlist/resolve` | 解析播放列表/收藏夹/单条 |
+| POST | `/api/transcript/extract` | 流式 SSE 提取文案（支持纯文本 / 带时间戳 / SRT） |
+| GET | `/api/models` | 查看本地 ASR 模型清单与安装状态 |
+| POST | `/api/models/install` | 启动指定 ASR 模型下载任务 |
+| POST | `/api/models/remove` | 删除已下载的 ASR 模型文件 |
 | GET | `/api/media-proxy` | 仅 `platform=douyin`，防盗链媒体代理 |
 
-#### 4.3.2 Agent API — [agent.py](file:///workspace/web/agent.py)
+#### 4.3.2 Agent API — [agent.py](web/agent.py)
 
 为自治 Agent（Claude Code 等）设计的异步任务驱动接口，前缀 `/api/agent`。
 
@@ -526,7 +538,7 @@ def resolve_collection(url, raw_cookies=None) -> list[dict] | None
 | GET | `/api/agent/jobs/{job_id}` | 200 | 轮询状态（`queued`/`running`/`done`/`cancelled`/`error`） |
 | DELETE | `/api/agent/jobs/{job_id}` | 202 | 取消任务 |
 
-#### 4.3.3 分析编排 — [analysis.py](file:///workspace/web/analysis.py)
+#### 4.3.3 分析编排 — [analysis.py](web/analysis.py)
 
 `AnalysisService` 把「解析 → 封面归档 → ASR → 摘要 → 落库 → 后台归档 → 后台同步」串成异步事件流（SSE）。同时服务于前端 SSE 和 Agent 后台 job。
 
@@ -570,7 +582,7 @@ resolve_content ─▶ archive_cover (前置) ─▶ [requires_asr?] _run_remote
 
 **SSE 断连感知**：ASR 轮询循环中检测 `request.is_disconnected()`，命中即 `future.cancel()` + 抛 `ClientDisconnected`，避免继续浪费 LLM/ASR。
 
-#### 4.3.4 SQLite 持久层 — [library.py](file:///workspace/web/library.py)
+#### 4.3.4 SQLite 持久层 — [library.py](web/library.py)
 
 维护 `analyses` 主表 + `analyses_fts` FTS5 虚表 + `analysis_jobs` 表。
 
@@ -578,7 +590,7 @@ resolve_content ─▶ archive_cover (前置) ─▶ [requires_asr?] _run_remote
 
 | 列 | 类型 | 说明 |
 |---|---|---|
-| id | TEXT PK | `platform:external_id[:p{n}]` 或 `local_<sha256[:16]>` |
+| id | TEXT PK | `platform:external_id[:p{n}]` 或完整 64 位 `local_<sha256>` |
 | title / owner / owner_pic / description / pic | TEXT | 元信息 |
 | duration | INTEGER | 秒 |
 | source_url / embed_url | TEXT | |
@@ -621,28 +633,28 @@ FTS5/trigram 不可用时静默降级到 LIKE 检索。
 | `infer_platform(source_url, stored_source=None)` | 按 `PLATFORM_DOMAINS` 匹配 |
 | `save_job / load_job / delete_expired_jobs / mark_incomplete_jobs_interrupted` | Agent job 持久化 |
 
-#### 4.3.5 请求模型 — [schemas.py](file:///workspace/web/schemas.py)
+#### 4.3.5 请求模型 — [schemas.py](web/schemas.py)
 
 **默认值常量**：
 - `DEFAULT_API_BASE = "https://api.deepseek.com/v1"`
-- `DEFAULT_MODEL = "deepseek-v4-flash"`
+- `DEFAULT_MODEL = "deepseek-chat"`
 - `DEFAULT_ASR_BACKEND = "faster-whisper"`
 - `DEFAULT_ASR_API_BASE = "https://api.openai.com/v1"`
 
 **SSRF 防护函数**：
 - `get_allowed_api_bases() -> tuple[str, ...] | None` — 读 `VIDSIGHT_ALLOWED_API_BASES` 白名单
-- `validate_api_base(api_base) -> str` — 白名单校验
+- `validate_api_base(api_base) -> str` — 校验 http(s) + 主机与白名单
 - `resolve_api_key(client_key, api_base="") -> str` — 客户端 key 优先；仅默认 base 才回退 env key（防 env key 外泄到第三方）
 - `resolve_asr_api_key(client_key, api_base="")` — 同上
 
-**Pydantic 模型**：`AnalyzeRequest`、`AskRequest`、`SyncRequest`、`RewriteRequest`、`RewriteCommitRequest`、`ProofreadRequest`、`ModelListRequest`、`DeleteRequest`、`ReanalyzeRequest`、`PlaylistItem`。
+**Pydantic 模型**：`AnalyzeRequest`、`AskRequest`、`SyncRequest`、`RewriteRequest`、`RewriteCommitRequest`、`ProofreadRequest`、`ModelListRequest`、`DeleteRequest`、`ReanalyzeRequest`、`PlaylistResolveRequest`。
 
 `AnalyzeRequest` 关键校验：
 - `@field_validator("work_dir")` — 拒绝路径穿越与系统目录（`/etc /usr /bin ...`）
 - `@field_validator("api_base")` / `asr_api_base` — 调 `validate_api_base`
 - `effective_api_key()` / `effective_asr_api_key()` — 解析最终 key
 
-#### 4.3.6 LLM 摘要 — [summarization.py](file:///workspace/web/summarization.py)
+#### 4.3.6 LLM 摘要 — [summarization.py](web/summarization.py)
 
 封装 OpenAI 兼容 `/chat/completions` 调用（含重试/退避）、长文本 map-reduce 摘要、单记录问答、摘要改写、字幕校对、本地兜底摘要。
 
@@ -672,16 +684,16 @@ FTS5/trigram 不可用时静默降级到 LIKE 检索。
 | `rewrite_summary(title, current_summary, style, custom_prompt, config) -> dict` | 4 种风格改写（concise/professional/colloquial/detailed） |
 | `proofread_subtitles(title, lines, config) -> list[dict]` | 按块校对字幕（保持 start/end 不变，只改 text） |
 
-#### 4.3.7 笔记同步 — [sync/](file:///workspace/web/sync)
+#### 4.3.7 笔记同步 — [sync/](web/sync)
 
-[sync/__init__.py](file:///workspace/web/sync/__init__.py) 提供 `sync_analysis(analysis_id, sync_req, db_path) -> dict[str, str]` 编排函数：
+[sync/__init__.py](web/sync/__init__.py) 提供 `sync_analysis(analysis_id, sync_req, db_path) -> dict[str, str]` 编排函数：
 1. 标 `syncing` → load detail → 按 `sync_req` 字段选适配器
 2. 三个适配器独立调用，单平台失败不影响其他
 3. 全成功标 `success` + `sync_platforms`，有错标 `failed`
 
 **三个适配器对比**：
 
-| 维度 | [notion.py](file:///workspace/web/sync/notion.py) | [obsidian.py](file:///workspace/web/sync/obsidian.py) | [feishu.py](file:///workspace/web/sync/feishu.py) |
+| 维度 | [notion.py](web/sync/notion.py) | [obsidian.py](web/sync/obsidian.py) | [feishu.py](web/sync/feishu.py) |
 |---|---|---|---|
 | 凭证 | `api_key`（Bearer） | 无（本地 FS） | `app_id` + `app_secret`（换 tenant_access_token） |
 | 目标 | Notion page（database/page parent） | 本地 `.md` 文件 | 飞书 docx 文档 |
@@ -701,10 +713,17 @@ CLI 是轻量入口层，业务逻辑下沉到 `core` 与 `platforms`。
 
 | 文件 | 职责 |
 |---|---|
-| [__init__.py](file:///workspace/cli/__init__.py) | 包标记（仅 docstring） |
-| [__main__.py](file:///workspace/cli/__main__.py) | 命令分发器：`summarize` → `summarize_main`，`download` → `download_main`，未知命令返回 2 |
-| [download.py](file:///workspace/cli/download.py) | `download_content(url, output_dir=".")`：`resolve_content` 解析 → 构造 yt-dlp 命令下载 |
-| [summarize.py](file:///workspace/cli/summarize.py) | 薄封装，直接 `from core import main` 重导出 |
+| [__init__.py](cli/__init__.py) | 包标记（仅 docstring） |
+| [__main__.py](cli/__main__.py) | 命令分发器：懒加载 8 个子命令（`summarize`、`download`、`transcribe`、`ask`、`list`、`search`、`export`、`models`），未知命令返回 2 |
+| [client.py](cli/client.py) | 检测并委托运行中的 Web 服务处理，不可达时回退本地执行 |
+| [download.py](cli/download.py) | `download` 子命令：`resolve_content` 解析 → SSRF 校验 → yt-dlp 下载 |
+| [summarize.py](cli/summarize.py) | `summarize` 子命令（URL / 本地文件转写与摘要） |
+| [transcribe.py](cli/transcribe.py) | `transcribe` 子命令（文本 / 时间戳 / SRT 导出） |
+| [ask.py](cli/ask.py) | `ask` 子命令（针对历史记录问答） |
+| [list_cmd.py](cli/list_cmd.py) | `list` 子命令（列出已保存分析记录） |
+| [search.py](cli/search.py) | `search` 子命令（FTS5 全文检索） |
+| [export_cmd.py](cli/export_cmd.py) | `export` 子命令（Markdown/SRT/VTT/纯文本导出） |
+| [models.py](cli/models.py) | `models` 子命令（`list` / `install` / `remove` / `verify`） |
 
 #### CLI 用法
 
@@ -713,15 +732,21 @@ CLI 是轻量入口层，业务逻辑下沉到 `core` 与 `platforms`。
 ./vidsight summarize --asr-model small 'https://www.bilibili.com/video/BV...'
 ./vidsight summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
+./vidsight transcribe lecture.mp4 --format srt -o lecture.srt
+./vidsight list --json
+./vidsight search '关键词'
+./vidsight export '<record-id>' markdown -o note.md
+./vidsight ask '<record-id>' '主要结论是什么？'
+./vidsight models list
 ```
 
 #### 启动脚本
 
-[vidsight](file:///workspace/vidsight) — 通过 `uv` 在隔离环境运行 `python -m cli`，`VIDSIGHT_ASR=funasr` 时加 `--group funasr`。
+[vidsight](vidsight) — 通过 `uv` 在隔离环境运行 `python -m cli`，`VIDSIGHT_ASR=funasr` 时加 `--group funasr`。
 
-[serve](file:///workspace/serve) — 启动 `uvicorn web.app:app --host 127.0.0.1 --port 8527`，启动前自动重建前端（nvm 兼容处理 + `npm run build`）。
+[serve](serve) — 启动 `uvicorn web.app:app --host 127.0.0.1 --port 8527`，启动前自动重建前端（nvm 兼容处理 + `npm run build`）。
 
-[install_local_deps.sh](file:///workspace/install_local_deps.sh) — 检查 ffmpeg + 安装 uv + `uv sync`。
+[install_local_deps.sh](install_local_deps.sh) — 检查 ffmpeg + 安装 uv + `uv sync`。
 
 ---
 
@@ -731,16 +756,16 @@ CLI 是轻量入口层，业务逻辑下沉到 `core` 与 `platforms`。
 
 #### 4.5.1 应用入口与根组件
 
-**[main.js](file:///workspace/frontend/src/main.js)** — `createApp(App)` + `app.use(router)` + `app.use(createPinia())` + 全局错误处理 + `app.mount("#app")`。读 `localStorage.vidsight_theme` 设置 light 主题。
+**[main.js](frontend/src/main.js)** — `createApp(App)` + `app.use(router)` + `app.use(createPinia())` + 全局错误处理 + `app.mount("#app")`。读 `localStorage.vidsight_theme` 设置 light 主题。
 
-**[App.vue](file:///workspace/frontend/src/App.vue)** — 根组件，承载：
+**[App.vue](frontend/src/App.vue)** — 根组件，承载：
 - 侧边栏（品牌、新建解析按钮、浏览历史列表、内容库/设置入口、版本号）
-- 六个屏幕容器（home/collection/library/processing/workbench/settings）
+- 七个屏幕容器（home/collection/library/processing/transcript/workbench/settings）
 - `ChatDrawer`、`RewriteModal`、确认弹窗、toast root
 
 关键函数：`onResolveList`、`onCollectionBatchParse`、`loadLibrary`、`showScreen`、`viewDetail`（防重入）、`onReanalyze`、`onRetranscribe`、`onMessage`（监听 iframe postMessage，校验 origin）。
 
-#### 4.5.2 路由 — [router.js](file:///workspace/frontend/src/router.js)
+#### 4.5.2 路由 — [router.js](frontend/src/router.js)
 
 Hash history。**路由组件均为空渲染 `{ render: () => null }`**——实际屏幕显隐由 `App.vue` 的 `activeScreen` 驱动，Router 仅用于 URL 同步与守卫。
 
@@ -751,20 +776,21 @@ Hash history。**路由组件均为空渲染 `{ render: () => null }`**——实
 | `/processing` | processing |
 | `/collection` | collection |
 | `/settings` | settings |
+| `/transcript` | transcript |
 | `/workbench/:id` | workbench |
 | `/:pathMatch(.*)*` | redirect → `/` |
 
 `beforeEach` 守卫：设置未保存（`settingsDirty`）弹确认；字幕校对中（`isProofreading`）拦截跳转。
 
-#### 4.5.3 全局状态 — [stores/app.js](file:///workspace/frontend/src/stores/app.js)
+#### 4.5.3 全局状态 — [stores/app.js](frontend/src/stores/app.js)
 
 Pinia store `"app"`（组合式风格）。
 
-**State**：`activeScreen`、`currentVideoId`、`workbenchData`、`libraryItems`、`libraryTotal`、`chatOpen`、`rewriteOpen`、`currentlyLoadingId`、`libraryRefreshTick`、`transcript`、`readingVideoId`、`isProofreading`、`proofreadingTargetId`、`settingsDirty`。
+**State**：`activeScreen`、`currentVideoId`、`workbenchData`、`libraryItems`、`libraryTotal`、`chatOpen`、`rewriteOpen`、`currentlyLoadingId`、`libraryRefreshTick`、`readingVideoId`、`isProofreading`、`proofreadingTargetId`、`settingsDirty`、`hasEnvApiKey`、`configVersion`。
 
 **Actions**：`refreshLibrary()`（自增 tick 触发刷新）、`async loadLibrary()`（`listAnalyses({limit:20})`）。
 
-#### 4.5.4 API 客户端与配置 — [lib/api.js](file:///workspace/frontend/src/lib/api.js)
+#### 4.5.4 API 客户端与配置 — [lib/api.js](frontend/src/lib/api.js)
 
 **Provider 管理**（localStorage `vidsight_providers` + `vidsight_active_provider`）：`getProviders`、`getActiveProvider`、`setActiveProvider`、`saveProvider`、`deleteProvider`，自动从旧版单 provider 配置迁移。
 
@@ -801,28 +827,30 @@ Pinia store `"app"`（组合式风格）。
 
 | 文件 | 职责 |
 |---|---|
-| [content.js](file:///workspace/frontend/src/lib/content.js) | 平台/类型标签、分类、时长/日期格式化、HTML 转义、`renderInlineMarkdown`（占位符隔离代码 span 防正则误伤） |
-| [stream.js](file:///workspace/frontend/src/lib/stream.js) | `abortableSleep(signal, ms)`、`createRunTracker()`（单活跃运行追踪，防竞态） |
-| [debug.js](file:///workspace/frontend/src/lib/debug.js) | `debugLog`/`debugWarn`（DEV 或 localStorage 门控）、`reportError` |
-| [ui.js](file:///workspace/frontend/src/lib/ui.js) | `notify`、`confirmDialog`、`promptDialog`、`openUrl`（仅 http/https 防 XSS）、`copyToClipboard` |
-| [analysisConfigSchema.js](file:///workspace/frontend/src/lib/analysisConfigSchema.js) | `CONFIG_FIELDS` schema（驱动设置表单与序列化） |
-| [debounce.js](file:///workspace/frontend/src/lib/debounce.js) | `debounce(fn, delayMs)`（带 `.cancel()`） |
+| [content.js](frontend/src/lib/content.js) | 平台/类型标签、分类、时长/日期格式化、HTML 转义、`renderInlineMarkdown`（占位符隔离代码 span 防正则误伤） |
+| [stream.js](frontend/src/lib/stream.js) | `abortableSleep(signal, ms)`、`createRunTracker()`（单活跃运行追踪，防竞态） |
+| [debug.js](frontend/src/lib/debug.js) | `debugLog`/`debugWarn`（DEV 或 localStorage 门控）、`reportError` |
+| [ui.js](frontend/src/lib/ui.js) | `notify`、`confirmDialog`、`promptDialog`、`openUrl`（仅 http/https 防 XSS）、`copyToClipboard` |
+| [analysisConfigSchema.js](frontend/src/lib/analysisConfigSchema.js) | `CONFIG_FIELDS` schema（驱动设置表单与序列化） |
+| [debounce.js](frontend/src/lib/debounce.js) | `debounce(fn, delayMs)`（带 `.cancel()`） |
 
 #### 4.5.6 Vue 组件
 
 | 组件 | 职责 |
 |---|---|
-| [HomeScreen.vue](file:///workspace/frontend/src/components/HomeScreen.vue) | 首页：URL 输入、本地文件上传（拖拽）、来源快捷入口、最近记录、播放列表入口 |
-| [CollectionPanel.vue](file:///workspace/frontend/src/components/CollectionPanel.vue) | 合集解析屏：条目列表、批量勾选、批量解析（默认全选未入库条目） |
-| [LibraryPanel.vue](file:///workspace/frontend/src/components/LibraryPanel.vue) | 内容库浏览：搜索/筛选/分页/批量模式/清空 |
-| [LibraryCard.vue](file:///workspace/frontend/src/components/LibraryCard.vue) | 单条记录卡片：缩略图、标题、平台、概览折叠、标签、导出 |
-| [ProcessingPanel.vue](file:///workspace/frontend/src/components/ProcessingPanel.vue) | 解析进度屏：提交任务、轮询状态、步骤进度/ASR 进度/日志 |
-| [WorkbenchPanel.vue](file:///workspace/frontend/src/components/WorkbenchPanel.vue) | 工作台详情屏：元信息、AI 总结、章节、观点、逐字稿/字幕多 Tab、同步/删除/重解析 |
-| [ReadingPanel.vue](file:///workspace/frontend/src/components/ReadingPanel.vue) | 逐字稿/阅读视图：搜索高亮、blocks 渲染、连续 image 合并轮播、AI 字幕校对 |
-| [ImageCarousel.vue](file:///workspace/frontend/src/components/ImageCarousel.vue) | 多图轮播组件 |
-| [ChatDrawer.vue](file:///workspace/frontend/src/components/ChatDrawer.vue) | AI 问答抽屉（含白名单 HTML 消毒器，防 localStorage 预渲染 XSS） |
-| [RewriteModal.vue](file:///workspace/frontend/src/components/RewriteModal.vue) | AI 改写弹窗：选风格、生成预览、确认保存 |
-| [SettingsPanel.vue](file:///workspace/frontend/src/components/SettingsPanel.vue) | 系统设置：主题、LLM Provider 管理、ASR、总结偏好、Cookie、归档与同步 |
+| [HomeScreen.vue](frontend/src/components/HomeScreen.vue) | 首页：URL 输入、本地文件上传（拖拽）、来源快捷入口、最近记录、播放列表入口 |
+| [CollectionPanel.vue](frontend/src/components/CollectionPanel.vue) | 合集解析屏：条目列表、批量勾选、批量解析（默认全选未入库条目） |
+| [LibraryPanel.vue](frontend/src/components/LibraryPanel.vue) | 内容库浏览：搜索/筛选/分页/批量模式/清空 |
+| [LibraryCard.vue](frontend/src/components/LibraryCard.vue) | 单条记录卡片：缩略图、标题、平台、概览折叠、标签、导出 |
+| [ProcessingPanel.vue](frontend/src/components/ProcessingPanel.vue) | 解析进度屏：提交任务、轮询状态、步骤进度/ASR 进度/日志 |
+| [TranscriptPanel.vue](frontend/src/components/TranscriptPanel.vue) | 文案提取屏：单条与列表批量提取视频文案/字幕 |
+| [VidsightEmpty.vue](frontend/src/components/VidsightEmpty.vue) | 通用空状态组件 |
+| [WorkbenchPanel.vue](frontend/src/components/WorkbenchPanel.vue) | 工作台详情屏：元信息、AI 总结、章节、观点、逐字稿/字幕多 Tab、同步/删除/重解析 |
+| [ReadingPanel.vue](frontend/src/components/ReadingPanel.vue) | 逐字稿/阅读视图：搜索高亮、blocks 渲染、连续 image 合并轮播、AI 字幕校对 |
+| [ImageCarousel.vue](frontend/src/components/ImageCarousel.vue) | 多图轮播组件 |
+| [ChatDrawer.vue](frontend/src/components/ChatDrawer.vue) | AI 问答抽屉（含白名单 HTML 消毒器，防 localStorage 预渲染 XSS） |
+| [RewriteModal.vue](frontend/src/components/RewriteModal.vue) | AI 改写弹窗：选风格、生成预览、确认保存 |
+| [SettingsPanel.vue](frontend/src/components/SettingsPanel.vue) | 系统设置：主题、LLM Provider 管理、ASR、总结偏好、Cookie、归档与同步 |
 
 #### 4.5.7 路由 ↔ 屏 ↔ 组件映射
 
@@ -832,6 +860,7 @@ Pinia store `"app"`（组合式风格）。
 | `/collection` | collection | CollectionPanel |
 | `/library` | library | LibraryPanel → LibraryCard |
 | `/processing` | processing | ProcessingPanel |
+| `/transcript` | transcript | TranscriptPanel |
 | `/workbench/:id` | workbench | WorkbenchPanel → ReadingPanel → ImageCarousel |
 | `/settings` | settings | SettingsPanel |
 | (全局浮层) | — | ChatDrawer / RewriteModal |
@@ -974,7 +1003,7 @@ stdout 或 --output 文件
 
 ## 6. 依赖关系
 
-### 6.1 Python 依赖（[pyproject.toml](file:///workspace/pyproject.toml)）
+### 6.1 Python 依赖（[pyproject.toml](pyproject.toml)）
 
 **运行时依赖**：
 - `fastapi>=0.139.2` — Web 框架
@@ -983,21 +1012,22 @@ stdout 或 --output 文件
 - `yt-dlp>=2025.5.22` — 媒体下载
 - `python-multipart>=0.0.32` — multipart 解析
 - `rapidocr-onnxruntime>=1.3.0` — OCR
+- `opencc>=1.1.9` — 繁简转换（Whisper / 正文简体化）
 - `httpx>=0.27.0` — 异步 HTTP（媒体代理）
 
 **可选依赖组**：
 - `dev`：`pytest`、`pytest-cov`、`ruff`
+- `playwright`：`playwright`（抖音用户主页列表导入可选无头浏览器）
 - `funasr`：`funasr`、`torch`、`torchaudio`（~2GB，需 `VIDSIGHT_ASR=funasr` 启用）
 
 **系统依赖**：`ffmpeg`（音视频抽取与 ASR）。
 
-### 6.2 前端依赖（[package.json](file:///workspace/package.json)）
+### 6.2 前端依赖（[package.json](package.json)）
 
 **dependencies**：
 - `vue@^3.5.39`、`vue-router@^5.1.0`、`pinia@^3.0.4`
-- `vite@^8.1.4`、`@vitejs/plugin-vue@^6.0.7`
 
-**devDependencies**：`eslint`、`prettier`、`vitest`、`@vue/test-utils`、`jsdom`、`vue-tsc`、`typescript`。
+**devDependencies**：`vite@^8.1.4`、`@vitejs/plugin-vue@^6.0.7`、`eslint`、`prettier`、`vitest`、`@vue/test-utils`、`jsdom`、`vue-tsc`、`typescript`。
 
 ### 6.3 模块间依赖图
 
@@ -1102,8 +1132,8 @@ npm run build
 | `VIDSIGHT_DB_PATH` | `library.db` | SQLite 内容库路径 |
 | `VIDSIGHT_ARCHIVE_DIR` | `data/archives` | 本地归档目录 |
 | `VIDSIGHT_LOG_LEVEL` | `INFO` | 后端日志等级 |
-| `VIDSIGHT_ASR_DEVICE` | `cpu` | Faster Whisper 设备 |
-| `VIDSIGHT_ASR_COMPUTE_TYPE` | `int8` | Faster Whisper compute type |
+| `VIDSIGHT_ASR_DEVICE` | `auto` | Faster Whisper 设备 |
+| `VIDSIGHT_ASR_COMPUTE_TYPE` | `auto` | Faster Whisper compute type |
 | `VIDSIGHT_ASR` | — | 设为 `funasr` 启用 funasr 后端 |
 | `VIDSIGHT_FUNASR_PYTHON` | — | 指定装 funasr 的解释器路径 |
 | `ASR_API_KEY` | 无 | 云端 ASR 服务端兜底 Key（仅默认 base 才用） |
@@ -1122,7 +1152,7 @@ docker compose up --build -d
 # 访问 http://127.0.0.1:8527
 ```
 
-**多阶段构建**（[Dockerfile](file:///workspace/Dockerfile)）：
+**多阶段构建**（[Dockerfile](Dockerfile)）：
 1. **阶段一（前端构建）**：`node:22-slim`，`npm ci` + `npm run build` → `web/static/`
 2. **阶段二（运行时）**：`python:3.12-slim` + `ffmpeg` + `uv`，`uv sync --frozen --no-dev`，拷入代码 + 前端产物，启动 `uvicorn web.app:app --host 0.0.0.0 --port 8527`
 
@@ -1159,7 +1189,7 @@ Vidsight 是**单用户工作台，自身无登录与用户隔离**。不要直�
 # 或 uv run pytest
 ```
 
-测试根目录 [tests/](file:///workspace/tests/)，共 39 个测试文件 + `conftest.py`（仅把项目根加入 `sys.path`）。多数用 `httpx.ASGITransport` 做进程内 ASGI 测试。
+测试根目录 [tests/](tests/) 包含单元测试与 `e2e/` 端到端测试 + `conftest.py`（环境与数据库隔离 fixture），多数用 `httpx.ASGITransport` 做进程内 ASGI 测试。
 
 **按模块归类**：
 
@@ -1178,9 +1208,9 @@ Vidsight 是**单用户工作台，自身无登录与用户隔离**。不要直�
 npm run test   # Vitest (jsdom)
 ```
 
-测试位于 `frontend/src/**/__tests__/*.spec.js`，与组件/lib 一一对应（11 个组件测试 + 9 个 lib 测试 + 4 个顶层测试）。
+测试位于 `frontend/src/**/__tests__/*.spec.js`，覆盖组件、工具模块、Store 与路由守卫。
 
-### 8.3 CI 流水线（[.github/workflows/tests.yml](file:///workspace/.github/workflows/tests.yml)）
+### 8.3 CI 流水线（[.github/workflows/tests.yml](.github/workflows/tests.yml)）
 
 触发：push 到 `main` + 针对 `main` 的 PR。两个并行 Job：
 
@@ -1200,14 +1230,15 @@ npm run test   # Vitest (jsdom)
 2. setup Node 24
 3. `npm ci`
 4. **Lint**：`npm run lint`（ESLint）
-5. **测试**：`npm run test`（Vitest）
-6. **构建**：`npm run build`
+5. **Typecheck**：`npm run typecheck`（vue-tsc）
+6. **测试**：`npm run test`（Vitest）
+7. **构建**：`npm run build`
 
 ### 8.4 Lint 配置
 
-**Python**（[pyproject.toml](file:///workspace/pyproject.toml)）：ruff，`line-length=100`，`select=["F","E9","I"]`（pyflakes、语法、import 顺序）。
+**Python**（[pyproject.toml](pyproject.toml)）：ruff，`line-length=100`，`select=["F","E9","I"]`（pyflakes、语法、import 顺序）。
 
-**前端**（[eslint.config.js](file:///workspace/eslint.config.js)）：flat config，`@eslint/js recommended` + `eslint-plugin-vue flat/recommended`，作用域 `frontend/src/**/*.{js,vue}`。
+**前端**（[eslint.config.js](eslint.config.js)）：flat config，`@eslint/js recommended` + `eslint-plugin-vue flat/recommended`，作用域 `frontend/src/**/*.{js,vue}`。
 
 ---
 
@@ -1226,21 +1257,21 @@ Vidsight 作为本地工作台，安全设计集中在「防 SSRF、防 CSRF、�
 
 ### 9.2 CSRF 防护
 
-- **`RejectCrossOriginWritesMiddleware`**（[app.py](file:///workspace/web/app.py)）：所有 `POST/PUT/PATCH/DELETE` 校验 `Origin`/`Referer` 的 netloc 与 `Host` 一致，不一致返回 403。opaque origin（`null`）视为不匹配。
-- **`verify_agent_token` 同源豁免**（[agent.py](file:///workspace/web/agent.py)）：Agent API 用 Bearer token 鉴权，但同源浏览器请求豁免（操作者 UI 无需知道 secret）。
+- **`RejectCrossOriginWritesMiddleware`**（[app.py](web/app.py)）：所有 `POST/PUT/PATCH/DELETE` 校验 `Origin`/`Referer` 的 netloc 与 `Host` 一致，不一致返回 403。opaque origin（`null`）视为不匹配。
+- **`verify_agent_token` 同源豁免**（[agent.py](web/agent.py)）：Agent API 用 Bearer token 鉴权，但同源浏览器请求豁免（操作者 UI 无需知道 secret）。
 
 ### 9.3 路径穿越防护
 
-- **`work_dir` 校验**（[schemas.py](file:///workspace/web/schemas.py)）：拒绝 `/etc /usr /bin /sbin /var /sys /proc /boot /dev /root /lib` 与 `/`。
+- **`work_dir` 校验**（[schemas.py](web/schemas.py)）：拒绝 `/etc /usr /bin /sbin /var /sys /proc /boot /dev /root /lib` 与 `/`。
 - **`archive._safe_id`**：`re.sub(r"[^a-zA-Z0-9_-]", "", external_id)` 过滤危险字符。
-- **Obsidian vault 路径白名单**（[sync/obsidian.py](file:///workspace/web/sync/obsidian.py)）：必须相对 `Path.home()` 或 `/mnt`；拒绝 `.ssh/.gnupg/.config/.gem` 等敏感目录；`/mnt` 根或 `/mnt/{drive}` 根拒绝。
+- **Obsidian vault 路径白名单**（[sync/obsidian.py](web/sync/obsidian.py)）：必须相对 `Path.home()` 或 `/mnt`；拒绝 `.ssh/.gnupg/.config/.gem` 等敏感目录；`/mnt` 根或 `/mnt/{drive}` 根拒绝。
 - **导出文件名清洗**：`re.sub(r'[^a-zA-Z0-9_一-龥-]', '_', ...)`。
 
 ### 9.4 前端安全
 
-- **`openUrl`**（[lib/ui.js](file:///workspace/frontend/src/lib/ui.js)）：仅允许 http/https（防 `javascript:`/`data:` XSS），`window.open` 加 `noopener,noreferrer` 清 opener（防反向 tabnabbing）。
+- **`openUrl`**（[lib/ui.js](frontend/src/lib/ui.js)）：仅允许 http/https（防 `javascript:`/`data:` XSS），`window.open` 加 `noopener,noreferrer` 清 opener（防反向 tabnabbing）。
 - **`ChatDrawer.vue` 白名单 HTML 消毒器**：从 localStorage 还原预渲染聊天历史时，用 `DOMParser` + 白名单标签/属性 + 危险 URL/CSS 过滤。
-- **`renderInlineMarkdown`**（[lib/content.js](file:///workspace/frontend/src/lib/content.js)）：全程基于 `escapeHtml` 转义输入，用占位符隔离代码 span 防正则误伤。
+- **`renderInlineMarkdown`**（[lib/content.js](frontend/src/lib/content.js)）：全程基于 `escapeHtml` 转义输入，用占位符隔离代码 span 防正则误伤。
 - **`App.vue onMessage`**：校验 `event.origin === window.location.origin` 才处理 iframe postMessage。
 
 ### 9.5 容器与部署安全
@@ -1314,7 +1345,7 @@ Vidsight 作为本地工作台，安全设计集中在「防 SSRF、防 CSRF、�
 
 ## 附录：Agent Skill
 
-[skills/vidsight/SKILL.md](file:///workspace/skills/vidsight/SKILL.md) 定义了供 Claude Code 等 AI 助手调用的 Skill。
+[skills/vidsight/SKILL.md](skills/vidsight/SKILL.md) 定义了供 Claude Code 等 AI 助手调用的 Skill。
 
 **安装**：
 ```bash
@@ -1328,11 +1359,11 @@ npx skills add https://github.com/chuanyue98/vidsight/tree/main/skills/vidsight
 4. **导出字幕**：`/export/srt`、`/export/vtt`
 
 **配置**：
-- `VIDSIGHT_BASE_URL`（默认 `http://127.0.0.1:8000`）
+- `VIDSIGHT_BASE_URL`（默认 `http://127.0.0.1:8527`）
 - `VIDSIGHT_AGENT_TOKEN`（可选 Bearer token）
 
-详细 API 文档见 [docs/agent-api.md](file:///workspace/docs/agent-api.md)。
+详细 API 文档见 [docs/agent-api.md](docs/agent-api.md)。
 
 ---
 
-> 本文档基于代码库当前状态生成，如代码有重大变更请同步更新。贡献指南见 [CONTRIBUTING.md](file:///workspace/CONTRIBUTING.md)。
+> 本文档基于代码库当前状态生成，如代码有重大变更请同步更新。贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。

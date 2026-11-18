@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   renderInlineMarkdown, escapeHtml, formatDuration, formatDate,
   platformLabel, contentTypeLabel, isDocument, isDocumentItem,
-  firstImage, displayTitle, isCollectionUrl,
+  firstImage, displayTitle, extractFirstUrl, isCollectionUrl,
 } from "../content.js";
 
 describe("renderInlineMarkdown", () => {
@@ -140,8 +140,14 @@ describe("platformLabel", () => {
     expect(platformLabel({ source: "bilibili" })).toBe("B站");
   });
 
+  it("returns label for youtube and netease", () => {
+    expect(platformLabel({ platform: "youtube" })).toBe("YouTube");
+    expect(platformLabel({ platform: "Youtube" })).toBe("YouTube");
+    expect(platformLabel({ platform: "netease" })).toBe("网易云");
+  });
+
   it("returns platform value as fallback if not in labels", () => {
-    expect(platformLabel({ platform: "youtube" })).toBe("youtube");
+    expect(platformLabel({ platform: "dailymotion" })).toBe("dailymotion");
   });
 
   it("returns source value as fallback if platform not in labels", () => {
@@ -218,9 +224,11 @@ describe("displayTitle", () => {
 });
 
 describe("isCollectionUrl", () => {
-  it("detects douyin user homepages", () => {
+  it("detects douyin user homepages but excludes modal_id/aweme_id video URLs", () => {
     expect(isCollectionUrl("https://www.douyin.com/user/MS4wLjABAAAAabc")).toBe(true);
     expect(isCollectionUrl("https://www.douyin.com/user/MS4wLjABAAAAabc?from_tab_name=main")).toBe(true);
+    expect(isCollectionUrl("https://www.douyin.com/user/MS4wLjABAAAAabc?modal_id=7300000")).toBe(false);
+    expect(isCollectionUrl("https://www.douyin.com/user/MS4wLjABAAAAabc?aweme_id=7300000")).toBe(false);
   });
 
   it("detects zhihu collections", () => {
@@ -252,5 +260,26 @@ describe("isCollectionUrl", () => {
     expect(isCollectionUrl("not a url")).toBe(false);
     expect(isCollectionUrl("")).toBe(false);
     expect(isCollectionUrl(null)).toBe(false);
+  });
+});
+
+describe("formatDate UTC regression", () => {
+  it("parses naive SQLite UTC timestamps identically to explicit Z suffix", () => {
+    expect(formatDate("2026-07-07 10:00:00")).toBe(formatDate("2026-07-07T10:00:00Z"));
+  });
+});
+
+describe("extractFirstUrl edge cases", () => {
+  it("preserves balanced parentheses inside Wikipedia-style URLs", () => {
+    expect(extractFirstUrl("see https://en.wikipedia.org/wiki/Python_(programming_language)")).toBe(
+      "https://en.wikipedia.org/wiki/Python_(programming_language)",
+    );
+    expect(extractFirstUrl("参考(https://en.wikipedia.org/wiki/Python_(programming_language))。")).toBe(
+      "https://en.wikipedia.org/wiki/Python_(programming_language)",
+    );
+  });
+
+  it("stops before unspaced CJK text followed by digits", () => {
+    expect(extractFirstUrl("分享 https://v.douyin.com/abc/看看123")).toBe("https://v.douyin.com/abc/");
   });
 });

@@ -3,7 +3,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: block;
-  src: url(/static/MaterialSymbolsOutlined.woff2) format('woff2');
+  src: url('./MaterialSymbolsOutlined.woff2') format('woff2');
 }
 
 .material-symbols-outlined {
@@ -19,4 +19,7 @@
   word-wrap: normal;
   direction: ltr;
   -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'liga';
+  -webkit-font-feature-settings: 'liga';
+  user-select: none;
 }

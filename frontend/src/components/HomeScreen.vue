@@ -3,8 +3,10 @@ import { reactive, ref, computed } from "vue";
 import { contentTypeLabel, displayTitle, extractFirstUrl, firstImage, formatDate, formatDuration, isCollectionUrl, isDocumentItem, platformLabel } from "../lib/content.js";
 import { getActiveProvider } from "../lib/api.js";
 import { notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
+import { useAppStore } from "../stores/app.js";
 import VidsightEmpty from "./VidsightEmpty.vue";
 
+const store = useAppStore();
 const props = defineProps({
   items: { type: Array, default: () => [] },
   total: { type: Number, default: 0 },
@@ -15,6 +17,8 @@ const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-setti
 // 在首页顶部展示一条温和的 banner，引导用户前往设置。用户可关闭，
 // 关闭后持久化，避免每次都打扰。
 const llmReady = computed(() => {
+  void store.configVersion;
+  if (store.hasEnvApiKey) return true;
   const provider = getActiveProvider();
   return !!(provider && provider.api_key);
 });
@@ -106,6 +110,7 @@ function onDropKeydown(e) {
 
 function onFileChange() {
   if (fileInputRef.value.files.length) emit("upload", fileInputRef.value.files[0]);
+  fileInputRef.value.value = "";
 }
 </script>
 
@@ -222,7 +227,7 @@ function onFileChange() {
       aria-label="拖拽本地视频或音频文件到此，或按回车选择文件"
       @click="fileInputRef?.click()"
       @dragover.prevent="dropHover = true"
-      @dragleave="dropHover = false"
+      @dragleave="(e) => { if (!e.currentTarget.contains(e.relatedTarget)) dropHover = false; }"
       @drop.prevent="onDrop"
       @keydown="onDropKeydown"
     >
@@ -247,7 +252,7 @@ function onFileChange() {
         <span
           id="recent-count-label"
           class="vs-mono"
-          style="font-size: 10px; color: var(--fg-subtle); marginLeft: auto;"
+          style="font-size: 10px; color: var(--fg-subtle); margin-left: auto;"
         >共 {{ total }} 条</span>
         <button
           v-if="items.length > 0"

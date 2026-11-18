@@ -1,6 +1,38 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import HomeScreen from "../HomeScreen.vue";
+import { useAppStore } from "../../stores/app.js";
+
+beforeEach(() => {
+  localStorage.clear();
+  setActivePinia(createPinia());
+});
+
+describe("HomeScreen store reactivity", () => {
+  it("hides config warning banner when hasEnvApiKey is true or configVersion increments after saving API key", async () => {
+    const store = useAppStore();
+    const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
+    expect(wrapper.find(".vs-config-banner").exists()).toBe(true);
+
+    store.hasEnvApiKey = true;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".vs-config-banner").exists()).toBe(false);
+
+    store.hasEnvApiKey = false;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".vs-config-banner").exists()).toBe(true);
+
+    localStorage.setItem(
+      "vidsight_providers",
+      JSON.stringify([{ id: "p1", name: "Default", api_key: "sk-live" }]),
+    );
+    localStorage.setItem("vidsight_active_provider", "p1");
+    store.configVersion += 1;
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find(".vs-config-banner").exists()).toBe(false);
+  });
+});
 
 const ITEM = {
   id: "v1",

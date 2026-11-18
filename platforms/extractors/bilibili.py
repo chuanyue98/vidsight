@@ -16,6 +16,7 @@ from core import (
     fetch_text,
     normalize_url,
 )
+from core.net import check_url_safety
 
 from ..base import ContentInfo, ContentItem
 
@@ -39,17 +40,26 @@ def _fetch_json(url: str, referer: str = "") -> dict:
 
 
 def resolve_b23_short_url(url: str) -> str:
-    """Resolve a b23.tv short link to its canonical bilibili URL by reading the
-    first redirect target."""
+    """Resolve a b23.tv short link to its canonical bilibili URL."""
     opener = urllib.request.build_opener(_CaptureRedirect)
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with opener.open(request, timeout=15):
-            return url
-    except _Redirected as exc:
-        return exc.url
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"b23.tv 短链解析失败: {exc.reason}") from exc
+    current = url
+    for _ in range(3):
+        check_url_safety(current)
+        request = urllib.request.Request(current, headers={"User-Agent": USER_AGENT})
+        try:
+            with opener.open(request, timeout=15):
+                return current
+        except _Redirected as exc:
+            next_url = urllib.parse.urljoin(current, exc.url)
+            check_url_safety(next_url)
+            current = next_url
+            if not _is_b23(current):
+                return current
+        except urllib.error.URLError as exc:
+            raise VideoSummaryError(f"b23.tv 短链解析失败: {exc.reason}") from exc
+        except (TimeoutError, OSError) as exc:
+            raise VideoSummaryError(f"b23.tv 短链解析失败: {exc}") from exc
+    return current
 
 
 def _host(url: str) -> str:
@@ -59,14 +69,30 @@ def _host(url: str) -> str:
         return ""
 
 
+def _parsed_scheme_and_host(url: str) -> tuple[str, str]:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        return parsed.scheme.lower(), (parsed.hostname or "").lower()
+    except ValueError:
+        return "", ""
+
+
 def _is_b23(url: str) -> bool:
+    scheme, _ = _parsed_scheme_and_host(url)
     host = _host(url)
-    return host == "b23.tv" or host.endswith(".b23.tv")
+    return scheme in ("http", "https") and (host == "b23.tv" or host.endswith(".b23.tv"))
 
 
 def _is_bilibili(url: str) -> bool:
+    scheme, _ = _parsed_scheme_and_host(url)
     host = _host(url)
-    return host == "bilibili.com" or host.endswith(".bilibili.com")
+    return scheme in ("http", "https") and (host == "bilibili.com" or host.endswith(".bilibili.com"))
+
+
+def _upgrade_https(url: str | None) -> str | None:
+    if isinstance(url, str) and url.startswith("http://"):
+        return "https://" + url[len("http://") :]
+    return url
 
 
 def choose_page(pages: list[dict], requested_page: int | None) -> dict:
@@ -102,10 +128,12 @@ def parse_bilibili_url(url: str) -> tuple[str, int | None]:
         except ValueError:
             pass
 
-    match = re.search(r"/video/(BV[a-zA-Z0-9]+|av\d+)", parsed.path)
+    match = re.search(r"/video/(BV[a-zA-Z0-9]+|av\d+)", parsed.path, re.I)
     if not match:
         raise VideoSummaryError("当前只支持形如 https://www.bilibili.com/video/BV... 的链接。")
-    return match.group(1), requested_page
+    vid = match.group(1)
+    canonical_id = ("BV" + vid[2:]) if vid.lower().startswith("bv") else vid.lower()
+    return canonical_id, requested_page
 
 
 def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
@@ -126,7 +154,7 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
     owner_pic = None
     if isinstance(video.get("owner"), dict):
         owner = video["owner"].get("name")
-        owner_pic = video["owner"].get("face")
+        owner_pic = _upgrade_https(video["owner"].get("face"))
 
     # Bilibili-specific identifiers (bvid/aid/cid/page) live in metadata so
     # ContentInfo stays platform-agnostic; the subtitle/embed helpers read them.
@@ -138,7 +166,7 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
         owner=owner,
         owner_pic=owner_pic,
         description=html.unescape(video.get("desc") or "") or None,
-        pic=video.get("pic"),
+        pic=_upgrade_https(video.get("pic")),
         duration=page.get("duration") or video.get("duration"),
         metadata={
             "bvid": bvid,
@@ -229,6 +257,7 @@ def extract(url: str) -> ContentItem:
     source_url = canonical_bilibili_url(video_id, requested_page)
     info = get_bilibili_info(video_id, requested_page)
     embed_url = video_embed_url(info)
+    info.embed_url = embed_url
     try:
         lines = load_bilibili_subtitles(info)
     except MissingSubtitleError:

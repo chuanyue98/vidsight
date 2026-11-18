@@ -9,22 +9,55 @@ from __future__ import annotations
 import json
 import os
 import sys
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 DEFAULT_SERVER_URL = "http://127.0.0.1:8527"
+_LOCAL_MEDIA_SUFFIXES = (
+    ".mp3", ".mp4", ".wav", ".m4a", ".flac", ".ogg",
+    ".webm", ".mkv", ".aac", ".mov", ".avi", ".m4v", ".opus",
+)
 
 
 def get_server_url(server_url: str | None = None) -> str:
     """Resolve active server base URL."""
     if server_url:
         return server_url.rstrip("/")
-    env_url = os.environ.get("VIDSIGHT_SERVER_URL")
+    env_url = os.environ.get("VIDSIGHT_SERVER_URL") or os.environ.get("VIDSIGHT_BASE_URL")
     if env_url:
-        return env_url.rstrip("/")
+        return env_url.strip().rstrip("/")
     return DEFAULT_SERVER_URL
+
+
+def resolve_cli_api_key(explicit_key: str = "", api_base: str = "") -> str:
+    """Resolve CLI LLM key without leaking OPENAI_API_KEY to api.deepseek.com."""
+    key = (explicit_key or "").strip()
+    if key:
+        return key
+    base = (api_base or "").strip().lower()
+    if not base or "deepseek.com" in base:
+        return os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("DeepSeek-API_KEY") or ""
+    return (
+        os.environ.get("OPENAI_API_KEY")
+        or os.environ.get("DEEPSEEK_API_KEY")
+        or os.environ.get("DeepSeek-API_KEY")
+        or ""
+    )
+
+
+def is_explicit_local_path(target: str) -> bool:
+    """True when *target* looks like an explicit filesystem path rather than a URL/share text."""
+    if not target or target.startswith(("http://", "https://")):
+        return False
+    return (
+        target.startswith(("/", "./", "../", "~", "\\"))
+        or Path(target).is_absolute()
+        or target.lower().endswith(_LOCAL_MEDIA_SUFFIXES)
+    )
 
 
 def is_server_available(server_url: str | None = None, timeout: float = 0.5) -> bool:
@@ -55,17 +88,22 @@ def is_server_available(server_url: str | None = None, timeout: float = 0.5) -> 
         return False
 
 
-def _parse_sse_events(response_fp):
-    """Yield parsed JSON data payloads from an SSE event stream."""
-    for line_bytes in response_fp:
-        line = line_bytes.decode("utf-8", errors="replace")
-        if line.startswith("data:"):
-            data_str = line[5:].strip()
-            if data_str:
-                try:
-                    yield json.loads(data_str)
-                except json.JSONDecodeError:
-                    yield {"raw": data_str}
+def _display_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+
+def _pad_display(text: str, width: int) -> str:
+    if _display_width(text) > width:
+        out: list[str] = []
+        used = 0
+        for ch in text:
+            w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+            if used + w > max(0, width - 3):
+                break
+            out.append(ch)
+            used += w
+        text = "".join(out) + "..."
+    return text + " " * max(0, width - _display_width(text))
 
 
 def _render_analyses_table(items: list[dict[str, Any]]) -> str:
@@ -77,8 +115,6 @@ def _render_analyses_table(items: list[dict[str, Any]]) -> str:
     for item in items:
         item_id = str(item.get("id") or "")
         title = str(item.get("title") or "Untitled")
-        if len(title) > 38:
-            title = title[:35] + "..."
         source = str(item.get("platform") or item.get("source") or "unknown")
         dur = item.get("duration") or 0
         try:
@@ -88,7 +124,11 @@ def _render_analyses_table(items: list[dict[str, Any]]) -> str:
         except (ValueError, TypeError):
             dur_str = "00:00"
         created_at = str(item.get("created_at") or "")[:19]
-        out.append(f"{item_id:<20} {title:<40} {source:<10} {dur_str:<10} {created_at}")
+        id_col = item_id + " " * max(0, 20 - _display_width(item_id))
+        out.append(
+            f"{id_col} {_pad_display(title, 40)} "
+            f"{_pad_display(source, 10)} {dur_str:<10} {created_at}"
+        )
     return "\n".join(out)
 
 
@@ -112,6 +152,8 @@ def delegate_api_call(
             parser.add_argument("--local-only", action="store_true")
             parser.add_argument("--no-server", action="store_true")
             parsed, _ = parser.parse_known_args(args)
+            if parsed.limit < 1 or parsed.limit > 500 or parsed.offset < 0:
+                return None
 
             query_params = urllib.parse.urlencode({
                 "limit": parsed.limit,
@@ -139,6 +181,8 @@ def delegate_api_call(
             parser.add_argument("--local-only", action="store_true")
             parser.add_argument("--no-server", action="store_true")
             parsed, _ = parser.parse_known_args(args)
+            if parsed.limit < 1 or parsed.limit > 500 or parsed.offset < 0:
+                return None
 
             query_params = urllib.parse.urlencode({
                 "q": parsed.query,
@@ -158,7 +202,6 @@ def delegate_api_call(
 
         elif command == "export":
             import argparse
-            from pathlib import Path
             parser = argparse.ArgumentParser(prog="vidsight export")
             parser.add_argument("id")
             parser.add_argument("format")
@@ -173,7 +216,7 @@ def delegate_api_call(
             elif fmt == "txt":
                 fmt = "text"
 
-            url = f"{base}/api/analyses/{urllib.parse.quote(parsed.id)}/export/{fmt}"
+            url = f"{base}/api/analyses/{urllib.parse.quote(parsed.id, safe='')}/export/{fmt}"
             req = urllib.request.Request(url, headers={"Host": urllib.parse.urlparse(base).netloc or "127.0.0.1:8527"})
             try:
                 with urllib.request.urlopen(req, timeout=30) as resp:
@@ -204,11 +247,11 @@ def delegate_api_call(
             parser.add_argument("--no-server", action="store_true")
             parsed, _ = parser.parse_known_args(args)
 
-            url = f"{base}/api/analyses/{urllib.parse.quote(parsed.id)}/ask"
+            url = f"{base}/api/analyses/{urllib.parse.quote(parsed.id, safe='')}/ask"
             body: dict[str, Any] = {
                 "question": parsed.question,
                 "model": parsed.model,
-                "api_key": parsed.api_key or os.environ.get("DEEPSEEK_API_KEY", ""),
+                "api_key": resolve_cli_api_key(parsed.api_key, parsed.api_base),
             }
             if parsed.api_base:
                 body["api_base"] = parsed.api_base
@@ -224,8 +267,10 @@ def delegate_api_call(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
+                with urllib.request.urlopen(req, timeout=120) as resp:
                     res_json = json.loads(resp.read().decode("utf-8"))
+                    if res_json.get("truncated"):
+                        print("提示: 视频转写内容较长，问答仅基于前段截断内容。", file=sys.stderr)
                     print(res_json.get("answer", ""))
                 return 0
             except urllib.error.HTTPError as exc:
@@ -237,38 +282,45 @@ def delegate_api_call(
                 return 1
 
         elif command == "summarize":
-            from pathlib import Path
-
             import httpx
 
             from cli.summarize import build_parser
             from core.export import to_markdown
+            from core.textproc import normalize_url
 
             parsed = build_parser().parse_args(args)
-            # Transcript files already contain text; the media-upload endpoint
-            # runs ASR, so keep this input on the local text workflow.
-            if parsed.transcript_file:
+            # Transcript files, --keep-files, and --work-dir require local filesystem access.
+            if parsed.transcript_file or parsed.keep_files or parsed.work_dir:
                 return None
             target = parsed.url
             if not target:
                 return None
-            target_path = None if target.startswith(("http://", "https://")) else Path(target)
-            if target_path is not None and not target_path.is_file():
-                return None
+            normalized_target = normalize_url(target)
+            if normalized_target.startswith(("http://", "https://")):
+                target_path = None
+                target = normalized_target
+            else:
+                target_path = Path(target)
+                if not target_path.is_file():
+                    return None
 
-            payload = {
+            payload: dict[str, Any] = {
                 "model": parsed.model,
-                "api_key": parsed.api_key or os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("DeepSeek-API_KEY") or os.environ.get("OPENAI_API_KEY") or "",
+                "api_key": resolve_cli_api_key(parsed.api_key, parsed.api_base),
                 "key_point_count": max(1, parsed.bullets),
                 "allow_asr": not parsed.no_asr,
                 "asr_model": parsed.asr_model,
                 "asr_language": parsed.asr_language,
-                "keep_files": parsed.keep_files,
+                "force": bool(getattr(parsed, "force", False)),
             }
+            if getattr(parsed, "asr_backend", ""):
+                payload["asr_backend"] = parsed.asr_backend
+            if getattr(parsed, "asr_api_base", ""):
+                payload["asr_api_base"] = parsed.asr_api_base
+            if getattr(parsed, "asr_api_key", ""):
+                payload["asr_api_key"] = parsed.asr_api_key
             if parsed.api_base:
                 payload["api_base"] = parsed.api_base
-            if parsed.work_dir:
-                payload["work_dir"] = parsed.work_dir
 
             headers = {"Host": urllib.parse.urlparse(base).netloc or "127.0.0.1:8527"}
             result = None
@@ -325,9 +377,8 @@ def delegate_api_call(
                 return 1
 
         elif command == "transcribe":
-            from cli.transcribe import main as local_transcribe_main
-            # Execute locally directly with --local-only to prevent recursion
-            return local_transcribe_main(args + ["--local-only"])
+            # Execute via caller's local flow without double-parsing or recursion.
+            return None
 
     except Exception as exc:
         print(f"服务端调用异常 ({exc})，将降级为本地直接处理...", file=sys.stderr)

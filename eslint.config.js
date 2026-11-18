@@ -22,6 +22,6 @@ export default [
     },
   },
   {
-    ignores: ["frontend/coverage/**", "web/static/**", "node_modules/**"],
+    ignores: ["frontend/coverage/**", "web/static/**", "node_modules/**", "video/**"],
   },
 ];

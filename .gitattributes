@@ -10,7 +10,15 @@
 *.ico binary
 *.woff binary
 *.woff2 binary
+*.ttf binary
+*.otf binary
+*.zip binary
+*.webp binary
+*.webm binary
 *.mp4 binary
 *.mp3 binary
 *.wav binary
+*.m4a binary
+*.flac binary
+*.ogg binary
 *.db binary

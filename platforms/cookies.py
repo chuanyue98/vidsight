@@ -83,19 +83,27 @@ def parse_cookie_header(raw_cookies: str) -> str:
     """Build a "name=value; ..." Cookie header from a Netscape cookie file or
     an already-flat cookie string."""
     pairs: dict[str, str] = {}
-    for line in raw_cookies.splitlines():
-        line = line.strip()
+    for raw_line in raw_cookies.splitlines():
+        line = raw_line.rstrip("\r\n").lstrip()
         if line.startswith("#HttpOnly_"):
             line = line[len("#HttpOnly_"):]
         if not line or line.startswith("#"):
             continue
-        parts = line.split("\t") if "\t" in line else line.split()
+        if "\t" in line:
+            parts = line.split("\t", 6)
+            if len(parts) >= 7:
+                parts[5] = parts[5].strip()
+                parts[6] = parts[6].strip()
+        else:
+            line = line.strip()
+            parts = line.split()
         # Netscape format: domain, flag, path, secure, expires, name, value.
         # Columns 2 (include-subdomains) and 4 (secure) are always TRUE/FALSE —
         # check them so a spaced flat cookie string isn't misread as Netscape.
         if len(parts) >= 7 and parts[1].upper() in ("TRUE", "FALSE") and parts[3].upper() in ("TRUE", "FALSE"):
             name, value = parts[5], parts[6]
-            pairs[name] = value
+            if name:
+                pairs[name] = value
             continue
         # Fall back to flat "name=value; name2=value2" form on this line
         for chunk in line.split(";"):

@@ -7,10 +7,10 @@ import os
 import sys
 from pathlib import Path
 
-from cli.client import delegate_api_call, is_server_available
+from cli.client import delegate_api_call, is_server_available, resolve_cli_api_key
 from core.models import VideoSummaryError
 from web.library import AnalysisNotFound, init_db, load_analysis_detail
-from web.schemas import DEFAULT_MODEL, AskRequest
+from web.schemas import DEFAULT_API_BASE, DEFAULT_MODEL, AskRequest
 from web.summarization import answer_question
 
 
@@ -57,13 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     title = (data.get("video") or {}).get("title") or ""
-    api_key = (
-        args.api_key
-        or os.environ.get("DEEPSEEK_API_KEY")
-        or os.environ.get("DeepSeek-API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    )
+    api_key = resolve_cli_api_key(args.api_key, args.api_base)
 
     req_kwargs: dict = {
         "question": args.question,
@@ -73,14 +67,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.api_base:
         req_kwargs["api_base"] = args.api_base
     config = AskRequest(**req_kwargs)
+    if not config.effective_api_key() and config.api_base.strip().rstrip("/") == DEFAULT_API_BASE:
+        print("错误: 未配置 API Key，请传入 --api-key 或设置 DEEPSEEK_API_KEY。", file=sys.stderr)
+        return 1
 
     try:
-        answer, _ = answer_question(title, context, args.question, [], config)
+        answer, truncated = answer_question(title, context, args.question, [], config)
+        if truncated:
+            print("提示: 视频转写内容较长，问答仅基于前段截断内容。", file=sys.stderr)
         print(answer)
         return 0
     except VideoSummaryError as exc:
         print(f"错误: 问答失败: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("已中断。", file=sys.stderr)
+        return 130
     except Exception as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 1

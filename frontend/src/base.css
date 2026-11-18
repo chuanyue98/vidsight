@@ -1,5 +1,3 @@
-@import url("tokens.css");
-
 html, body { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; background: var(--ink-0); }
 body {
   font-family: var(--font-sans);
@@ -32,9 +30,13 @@ body {
 .col-right { padding: 20px 28px; }
 .mi-sm { font-size: 14px !important; }
 .mi-md { font-size: 18px !important; }
+.mi-lg { font-size: 24px !important; }
 
 /* Global, uniform keyboard focus ring — every interactive element must show
    a visible focus so keyboard/tab users always know where they are. */
+:focus:not(:focus-visible) {
+  outline: none;
+}
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

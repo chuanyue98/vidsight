@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from core import VideoSummaryError
 from core.models import SubtitleLine
 
 from .htmlblocks import blocks_to_text, html_to_blocks
@@ -39,29 +37,6 @@ class ContentItem:
     requires_asr: bool = False
 
 
-def register_match_extract(match_func, extract_func):
-    """Helper decorator to register match and extract functions."""
-    def wrapper(url, **kwargs):
-        if match_func(url):
-            return extract_func(url, **kwargs)
-        raise VideoSummaryError("URL not matched")
-    return wrapper
-
-
-def extract_numeric_id_from_url(url: str, patterns: list[str]) -> int | str | None:
-    """Extract numeric ID from URL using provided patterns."""
-    for pattern in patterns:
-        match = re.search(pattern, url)
-        if match and match.group(1).isdigit():
-            return int(match.group(1))
-    return None
-
-
-def extract_text_content(html: str) -> str | None:
+def extract_text_content(html: str) -> str:
     """Extract text content from HTML."""
-    return blocks_to_text(blocks_from_html(html))
-
-
-def blocks_from_html(html: str) -> list[dict]:
-    """Convert HTML to blocks."""
-    return html_to_blocks(html)
+    return blocks_to_text(html_to_blocks(html))

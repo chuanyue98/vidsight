@@ -127,20 +127,23 @@ describe("ReadingPanel search", () => {
   });
 
   it("shows a match count and enables prev/next once a search term matches something", async () => {
+    vi.useFakeTimers();
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     await wrapper.find(".vs-reading-search-input").setValue("句子1");
-    await new Promise((r) => setTimeout(r, 160));
+    vi.advanceTimersByTime(200);
     await wrapper.vm.$nextTick();
     // "句子1" only appears in paragraph 0 (lines 句子0..句子4); paragraph 1
     // (句子5, 句子6) doesn't contain it, so there's exactly 1 match, not 2.
     expect(wrapper.find(".vs-search-nav-count").text()).toBe("1 / 1");
     expect(wrapper.find(".vs-search-nav-next").attributes("disabled")).toBeUndefined();
+    vi.useRealTimers();
   });
 
   it("next/prev wrap around and scroll the matched paragraph into view", async () => {
+    vi.useFakeTimers();
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     await wrapper.find(".vs-reading-search-input").setValue("句子");
-    await new Promise((r) => setTimeout(r, 160));
+    vi.advanceTimersByTime(200);
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".vs-search-nav-count").text()).toBe("1 / 2");
     await wrapper.find(".vs-search-nav-next").trigger("click");
@@ -150,11 +153,33 @@ describe("ReadingPanel search", () => {
     await wrapper.vm.$nextTick();
     expect(wrapper.find(".vs-search-nav-count").text()).toBe("1 / 2");
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it("shows no match-nav controls when the search box is empty", () => {
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     expect(wrapper.find(".vs-search-nav-count").exists()).toBe(false);
+  });
+
+  it("focuses search input on '/' only when workbench reading/subs tab is active", () => {
+    const store = useAppStore();
+    store.activeScreen = "home";
+    const wrapper = mount(ReadingPanel, {
+      props: { transcript: linesTranscript, activeTab: "reading" },
+      attachTo: document.body,
+    });
+    const input = wrapper.find("input.vs-reading-search-input").element;
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    expect(document.activeElement).not.toBe(input);
+
+    store.activeScreen = "workbench";
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", ctrlKey: true, bubbles: true }));
+    expect(document.activeElement).not.toBe(input);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true }));
+    expect(document.activeElement).toBe(input);
+    wrapper.unmount();
   });
 });
 

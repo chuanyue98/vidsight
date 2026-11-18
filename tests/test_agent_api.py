@@ -41,7 +41,8 @@ def app():
 
 @pytest.fixture
 def sync_client(app):
-    return TestClient(app)
+    with TestClient(app) as client:
+        yield client
 
 def test_imports():
     assert JobManager is not None, "JobManager class is not implemented"
@@ -456,8 +457,9 @@ async def test_job_manager_background_tasks_execution(clean_env):
         if task:
             await task
             
-        # Give asyncio loop a tick to execute background tasks
-        await asyncio.sleep(0.01)
+        # Await spawned background tasks
+        if jm._background_tasks:
+            await asyncio.gather(*list(jm._background_tasks))
         assert task_executed is True
 
 
@@ -685,10 +687,6 @@ def test_db(tmp_path):
     with patch("web.app.DB_PATH", db_file):
         init_db()
         yield str(db_file)
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
 
 @pytest.fixture
 async def client(test_db):

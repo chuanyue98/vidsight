@@ -1,6 +1,14 @@
 from __future__ import annotations
 
+import re
 from typing import Any
+
+_BLANK_LINES_RE = re.compile(r"\n{2,}")
+
+
+def _clean_cue_text(raw: Any) -> str:
+    text = str(raw or "").replace("\r\n", "\n").strip()
+    return _BLANK_LINES_RE.sub("\n", text)
 
 
 def _format_time(seconds: float, sep: str = ",") -> str:
@@ -28,7 +36,7 @@ def to_srt(lines: list[dict[str, Any]]) -> str:
     for i, line in enumerate(lines, 1):
         start = _format_time(line.get("start", 0))
         end = _format_time(line.get("end", 0))
-        text = line.get("text", "").strip()
+        text = _clean_cue_text(line.get("text"))
         srt_output.append(f"{i}\n{start} --> {end}\n{text}\n")
     return "\n".join(srt_output)
 
@@ -39,7 +47,7 @@ def to_vtt(lines: list[dict[str, Any]]) -> str:
     for line in lines or []:
         start = _format_time(line.get("start", 0), sep=".")
         end = _format_time(line.get("end", 0), sep=".")
-        text = line.get("text", "").strip()
+        text = _clean_cue_text(line.get("text"))
         output.append(f"{start} --> {end}\n{text}\n")
     return "\n".join(output)
 
@@ -92,10 +100,10 @@ def to_markdown(data: dict[str, Any]) -> str:
     
     md.append("## 📑 Chapter Outline")
     for chap in summary.get("chapter_outline") or []:
-        ts = chap.get("timestamp") or "00:00"
+        ts = (chap.get("timestamp") or "").strip()
         title = chap.get("title") or "Untitled"
         summ = chap.get("summary") or ""
-        md.append(f"### [{ts}] {title}")
+        md.append(f"### [{ts}] {title}" if ts else f"### {title}")
         if summ:
             md.append(summ)
         md.append("")

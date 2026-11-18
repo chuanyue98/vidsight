@@ -33,6 +33,10 @@ web/static/archives/
 web/static/assets/
 web/static/index.html
 
+.claude/
+.agents/
+.superpowers/
+
 # Local git worktrees for isolated branch work
 .worktrees/
 

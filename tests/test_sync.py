@@ -26,11 +26,6 @@ def sample_data():
 
 
 @pytest.fixture
-def mock_library(mock_load_analysis_detail, mock_update_status):
-    return
-
-
-@pytest.fixture
 def mock_load_analysis_detail(sample_data):
     with patch("web.library.load_analysis_detail") as m:
         m.return_value = sample_data

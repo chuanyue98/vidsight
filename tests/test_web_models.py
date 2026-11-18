@@ -9,11 +9,6 @@ from web.app import app
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 async def client(tmp_path, monkeypatch):
     monkeypatch.setenv("VIDSIGHT_MODELS_DIR", str(tmp_path))
     transport = httpx.ASGITransport(app=app)

@@ -27,11 +27,6 @@ def test_db(tmp_path):
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
 async def client(test_db):
     import httpx
     transport = httpx.ASGITransport(app=app)

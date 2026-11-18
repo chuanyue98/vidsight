@@ -11,6 +11,7 @@ import urllib.request
 from typing import Any
 
 from core import USER_AGENT, SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
+from core.net import check_url_safety, url_has_domain
 
 from .. import signing
 from ..base import ContentInfo, ContentItem
@@ -39,7 +40,7 @@ def extract(url: str) -> ContentItem:
     aweme_id, page_url = resolve_aweme(url)
     detail = fetch_detail(aweme_id)
 
-    title = clean_text(detail.get("desc") or "抖音内容")
+    title = clean_text(detail.get("desc") or "") or "抖音内容"
     author_data = detail.get("author") or {}
     author = author_data.get("nickname")
     avatar = author_avatar_url(author_data)
@@ -73,6 +74,9 @@ def extract(url: str) -> ContentItem:
 def build_video(detail: dict, base_info: dict, page_url: str) -> ContentItem:
     video = detail.get("video") or {}
     play_url = pick_play_url(((video.get("play_addr") or {}).get("url_list")) or [])
+    aweme_id = base_info.get("external_id")
+    if aweme_id and play_url:
+        _cache_play_url(str(aweme_id), play_url, time.time())
 
     duration_ms = video.get("duration") or 0
     info = ContentInfo(
@@ -115,16 +119,21 @@ def build_article(detail: dict, base_info: dict, page_url: str, markdown: str) -
 
 
 def build_image_album(detail: dict, base_info: dict, page_url: str, images: list[str]) -> ContentItem:
-    desc = base_info.get("description") or ""
+    desc_clean = base_info.get("description") or ""
+    raw_desc = detail.get("desc") or desc_clean
     blocks: list[dict] = [{"type": "image", "src": src} for src in images]
-    for para in desc.split("\n"):
-        para = para.strip()
-        if para:
-            blocks.append({"type": "text", "text": para})
+    for para in raw_desc.split("\n"):
+        cleaned_para = clean_text(para)
+        if cleaned_para:
+            blocks.append({"type": "text", "text": cleaned_para})
 
     transcript = None
-    if desc:
-        text = f"{base_info['title']}\n\n{desc}" if base_info["title"] else desc
+    if desc_clean:
+        title = base_info.get("title") or ""
+        if title and title != desc_clean:
+            text = f"{title}\n\n{desc_clean}"
+        else:
+            text = desc_clean
         transcript = [SubtitleLine(start=0, end=0, text=text)]
 
     info = ContentInfo(content_type="note", pic=images[0], **base_info)
@@ -183,23 +192,24 @@ def play_url_reachable(url: str) -> bool:
 def resolve_aweme(url: str) -> tuple[str, str]:
     """Return ``(aweme_id, canonical_page_url)`` for any Douyin link form."""
     target = url
-    if "v.douyin.com" in url:
+    if url_has_domain(url, "v.douyin.com"):
         target = follow_short_link(url)
+
+    match_obj = re.search(r"/(?:video|note|slides)/(\d+)", target) or re.search(
+        r"(?:^|[?&])(?:modal_id|aweme_id|item_ids?)=(\d+)", target
+    )
+    if match_obj:
+        aweme_id = match_obj.group(1)
+        return aweme_id, f"https://www.douyin.com/video/{aweme_id}"
 
     # A user homepage URL has no single aweme to resolve — tell the user the
     # playlist/collection flow is the way to import it, instead of a cryptic
     # "no ID" error from the single-video path.
-    if re.search(r"/user/[A-Za-z0-9_-]+", target):
+    if _USER_URL_RE.search(urllib.parse.urlparse(target).path):
         raise VideoSummaryError(
             "这是抖音用户主页链接，请使用首页「播放列表/收藏夹」模式导入视频列表。"
         )
-    match_obj = re.search(r"/(?:video|note)/(\d+)", target) or re.search(
-        r"(?:modal_id|aweme_id|item_ids?)=(\d+)", target
-    )
-    if not match_obj:
-        raise VideoSummaryError("未能从抖音链接中解析作品 ID。")
-    aweme_id = match_obj.group(1)
-    return aweme_id, f"https://www.douyin.com/video/{aweme_id}"
+    raise VideoSummaryError("未能从抖音链接中解析作品 ID。")
 
 
 # Douyin's signed play URLs expire within minutes, so the address stored at
@@ -209,6 +219,15 @@ _PLAY_URL_CACHE: dict[str, tuple[float, str]] = {}
 _PLAY_URL_TTL = 300
 _PLAY_URL_MAX = 100
 _PLAY_URL_LOCK = threading.Lock()
+
+
+def _cache_play_url(aweme_id: str, play_url: str, now: float) -> None:
+    with _PLAY_URL_LOCK:
+        # Evict oldest entries when at capacity (amortized O(1) since we pop one per insert)
+        if len(_PLAY_URL_CACHE) >= _PLAY_URL_MAX:
+            oldest = min(_PLAY_URL_CACHE, key=lambda k: _PLAY_URL_CACHE[k][0])
+            del _PLAY_URL_CACHE[oldest]
+        _PLAY_URL_CACHE[aweme_id] = (now, play_url)
 
 
 def fresh_play_url(aweme_id: str, now: float | None = None) -> str:
@@ -221,30 +240,36 @@ def fresh_play_url(aweme_id: str, now: float | None = None) -> str:
     detail = fetch_detail(aweme_id)
     video = detail.get("video") or {}
     play_url = pick_play_url((video.get("play_addr") or {}).get("url_list") or [])
-    with _PLAY_URL_LOCK:
-        # Evict oldest entries when at capacity (amortized O(1) since we pop one per insert)
-        if len(_PLAY_URL_CACHE) >= _PLAY_URL_MAX:
-            oldest = min(_PLAY_URL_CACHE, key=lambda k: _PLAY_URL_CACHE[k][0])
-            del _PLAY_URL_CACHE[oldest]
-        _PLAY_URL_CACHE[aweme_id] = (now, play_url)
+    _cache_play_url(aweme_id, play_url, now)
     return play_url
 
 
 def follow_short_link(url: str) -> str:
-    """Read the first redirect target of a ``v.douyin.com`` short link without
-    fetching the final page (which 404s for unauthenticated clients)."""
+    """Follow ``v.douyin.com`` short link redirects without fetching the final
+    target page (which 404s for unauthenticated clients)."""
     opener = urllib.request.build_opener(_NoRedirect)
-    request = urllib.request.Request(url, headers={"User-Agent": MOBILE_UA})
-    try:
-        with opener.open(request, timeout=15):
-            pass
-    except _RedirectError as exc:
-        return exc.url
-    except urllib.error.HTTPError as exc:
-        raise VideoSummaryError(f"抖音短链解析失败: HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise VideoSummaryError(f"抖音短链解析失败: {exc.reason}") from exc
-    raise VideoSummaryError("抖音短链解析失败: 未发生重定向")
+    current = url
+    for hop in range(3):
+        check_url_safety(current)
+        request = urllib.request.Request(current, headers={"User-Agent": MOBILE_UA})
+        try:
+            with opener.open(request, timeout=15):
+                if hop == 0:
+                    raise VideoSummaryError("抖音短链解析失败: 未发生重定向")
+                return current
+        except _RedirectError as exc:
+            next_url = urllib.parse.urljoin(current, exc.url)
+            check_url_safety(next_url)
+            current = next_url
+            if not url_has_domain(current, "v.douyin.com"):
+                return current
+        except urllib.error.HTTPError as exc:
+            raise VideoSummaryError(f"抖音短链解析失败: HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            raise VideoSummaryError(f"抖音短链解析失败: {exc.reason}") from exc
+        except (TimeoutError, OSError) as exc:
+            raise VideoSummaryError(f"抖音短链解析失败: {exc}") from exc
+    return current
 
 
 def fetch_detail(aweme_id: str) -> dict:
@@ -376,10 +401,10 @@ def fetch_detail_from_share_page(aweme_id: str) -> dict:
     # First check the prefix is present so we can distinguish
     # # page layout changed (no _ROUTER_DATA) from JSON malformed.
     if not re.search(r"window\._ROUTER_DATA\s*=", html):
-        raise VideoSummaryError("抛音分享页中未找到作品数据。")
+        raise VideoSummaryError("抖音分享页中未找到作品数据。")
     data = extract_script_json(html, r"window\._ROUTER_DATA\s*=\s*")
     if not isinstance(data, dict):
-        raise VideoSummaryError("抛音分享页面数据解析失败。")
+        raise VideoSummaryError("抖音分享页面数据解析失败。")
     for value in (data.get("loaderData") or {}).values():
         if not isinstance(value, dict):
             continue
@@ -424,9 +449,11 @@ def fetch_detail_from_browser(aweme_id: str) -> dict:
                 )
                 page.goto(page_url, wait_until="domcontentloaded", timeout=60_000)
                 waited = 0
+                checked_idx = 0
                 while waited < _BROWSER_DETAIL_TIMEOUT_MS:
-                    for response in responses:
-                        detail = _detail_from_body(_safe_body(response))
+                    while checked_idx < len(responses):
+                        detail = _detail_from_body(_safe_body(responses[checked_idx]))
+                        checked_idx += 1
                         if detail is not None:
                             return detail
                     page.wait_for_timeout(250)
@@ -447,6 +474,10 @@ def fetch_detail_from_browser(aweme_id: str) -> dict:
     raise VideoSummaryError("抖音页面没有发出详情请求（可能作品已删除或页面结构变了）。")
 
 
+_NATIVE_BROWSER_UA: str | None = None
+_BROWSER_UA_LOCK = threading.Lock()
+
+
 def _browser_user_agent(browser: Any) -> str:
     """The browser's real UA minus the ``Headless`` marker.
 
@@ -455,13 +486,20 @@ def _browser_user_agent(browser: Any) -> str:
     native UA passes (verified 2026-10-03). So keep the native OS/version and
     only drop the token that names headless mode.
     """
+    global _NATIVE_BROWSER_UA
+    with _BROWSER_UA_LOCK:
+        if _NATIVE_BROWSER_UA:
+            return _NATIVE_BROWSER_UA
     context = browser.new_context()
     try:
         page = context.new_page()
         native = page.evaluate("navigator.userAgent")
     finally:
         context.close()
-    return str(native).replace("HeadlessChrome", "Chrome")
+    ua = str(native).replace("HeadlessChrome", "Chrome")
+    with _BROWSER_UA_LOCK:
+        _NATIVE_BROWSER_UA = ua
+    return ua
 
 
 def _is_detail_response(url: str, aweme_id: str) -> bool:
@@ -580,13 +618,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 # (pyproject.toml); the chromium binary is a one-time `playwright install`.
 # ---------------------------------------------------------------------------
 
-USER_POST_API = "/aweme/v1/web/aweme/post/"
 _USER_URL_RE = re.compile(r"/user/([A-Za-z0-9_-]+)")
 _PLAYWRIGHT_INSTALL_HINT = (
     "uv sync --group playwright && uv run python -m playwright install chromium"
 )
 _MAX_USER_POSTS = 500
 _USER_POSTS_TTL = 1800  # seconds; repeat resolves of the same homepage hit the cache
+_USER_POSTS_MAX = 50
 _USER_POSTS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _USER_POSTS_LOCK = threading.Lock()
 # Serialise headless browser sessions (homepage lists and single-video
@@ -654,7 +692,12 @@ async (args) => {
 def match_collection(url: str) -> bool:
     """Claim Douyin user-homepage URLs (``/user/{sec_user_id}``) for the
     collection/playlist flow. Single-video URLs keep using ``match``/``extract``."""
-    return is_douyin_url(url) and _USER_URL_RE.search(url) is not None
+    if not is_douyin_url(url):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if _USER_URL_RE.search(parsed.path) is None:
+        return False
+    return not re.search(r"(?:^|[?&])(?:modal_id|aweme_id|item_ids?)=\d+", url)
 
 
 def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[str, Any]]:
@@ -687,7 +730,7 @@ def fetch_user_posts(
     with _USER_POSTS_LOCK:
         cached = _USER_POSTS_CACHE.get(sec_user_id)
         if cached and time.time() - cached[0] < _USER_POSTS_TTL:
-            return cached[1]
+            return [dict(item) for item in cached[1]]
 
     if not _playwright_available():
         raise VideoSummaryError(
@@ -705,7 +748,7 @@ def fetch_user_posts(
             with _USER_POSTS_LOCK:
                 cached = _USER_POSTS_CACHE.get(sec_user_id)
             if cached and time.time() - cached[0] < _USER_POSTS_TTL:
-                return cached[1]
+                return [dict(item) for item in cached[1]]
 
             with sync_playwright() as p:
                 browser = p.chromium.launch(
@@ -742,9 +785,16 @@ def fetch_user_posts(
         raise VideoSummaryError(
             "未能获取到该用户的视频列表（可能是私密账号、或需要登录抖音 Cookie）。"
         )
+    now = time.time()
     with _USER_POSTS_LOCK:
-        _USER_POSTS_CACHE[sec_user_id] = (time.time(), items)
-    return items
+        expired = [k for k, (ts, _) in _USER_POSTS_CACHE.items() if now - ts >= _USER_POSTS_TTL]
+        for k in expired:
+            del _USER_POSTS_CACHE[k]
+        while len(_USER_POSTS_CACHE) >= _USER_POSTS_MAX:
+            oldest = min(_USER_POSTS_CACHE, key=lambda k: _USER_POSTS_CACHE[k][0])
+            del _USER_POSTS_CACHE[oldest]
+        _USER_POSTS_CACHE[sec_user_id] = (now, items)
+    return [dict(item) for item in items]
 
 
 def user_post_items(awemes: list[dict[str, Any]]) -> list[dict[str, Any]]:

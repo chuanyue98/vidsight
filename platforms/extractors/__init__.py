@@ -1,7 +1,12 @@
 """Per-site content extractors. Each module exposes match(url) and extract(url)."""
+
+from __future__ import annotations
+
 import json
 import re
 from typing import Callable, Optional
+
+_SCRIPT_END_RE = re.compile(r"</script\s*>", re.I)
 
 
 def extract_script_json(
@@ -11,21 +16,27 @@ def extract_script_json(
 ) -> Optional[object]:
     """Extract a JSON payload embedded inside a ``<script>`` tag.
 
-    The naive ``prefix + (.*?)</script>`` regex stops at the first
-    ``</script>``, which breaks when the JSON payload itself contains
-    the literal string ``</script>`` (e.g. inside article content).
-    We iterate over every ``</script>`` boundary after the prefix and
-    return the first payload that parses as JSON, so embedded
-    ``</script>`` literals are handled correctly.
+    Uses ``JSONDecoder.raw_decode`` directly when no post-processing is needed,
+    falling back to ``</script>`` boundary slices when a ``raw_processor``
+    must clean non-JSON tokens before parsing (handling embedded
+    ``</script>`` literals inside article content).
     """
+    decoder = json.JSONDecoder()
     for prefix_match in re.finditer(prefix_pattern, html):
         body_start = prefix_match.end()
-        for stop in re.finditer(r"</script\s*>", html[body_start:], re.I):
-            raw = html[body_start: body_start + stop.start()].strip().rstrip(";")
-            if raw_processor is not None:
-                raw = raw_processor(raw)
+        if raw_processor is None:
+            candidate = html[body_start:].lstrip()
             try:
-                return json.loads(raw)
+                value, _ = decoder.raw_decode(candidate)
+                return value
+            except json.JSONDecodeError:
+                continue
+        for stop in _SCRIPT_END_RE.finditer(html, body_start):
+            raw = html[body_start : stop.start()].strip().rstrip(";")
+            raw = raw_processor(raw)
+            try:
+                value, _ = decoder.raw_decode(raw.lstrip())
+                return value
             except json.JSONDecodeError:
                 continue
     return None

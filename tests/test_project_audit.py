@@ -39,11 +39,6 @@ from web.analysis import AnalysisDependencies, AnalysisService, sse_message
 from web.schemas import AnalyzeRequest, ProofreadRequest
 
 
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
 def payload(record_id="record", **video):
     return {
         "video": {

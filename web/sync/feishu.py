@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.error
 import urllib.request
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _read_http_error(exc: urllib.error.HTTPError) -> str:
+    try:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        body = ""
+    return f"HTTP {exc.code}: {body[:400]}" if body else f"HTTP {exc.code}"
 
 
 def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_token: str | None = None) -> str:
@@ -33,6 +42,8 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             token = res_json.get("tenant_access_token")
             if not token:
                 raise Exception(f"Failed to retrieve tenant_access_token: {res_json.get('msg')}")
+    except urllib.error.HTTPError as exc:
+        raise Exception(f"Feishu authentication failed: {_read_http_error(exc)}") from exc
     except Exception as exc:
         raise Exception(f"Feishu authentication failed: {exc}") from exc
 
@@ -62,6 +73,8 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             doc_id = doc_info.get("document_id")
             if not doc_id:
                 raise Exception("document_id missing from response")
+    except urllib.error.HTTPError as exc:
+        raise Exception(f"Feishu document creation failed: {_read_http_error(exc)}") from exc
     except Exception as exc:
         raise Exception(f"Feishu document creation failed: {exc}") from exc
 
@@ -106,13 +119,14 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             }
         })
         for chap in chapters:
-            ts = chap.get("timestamp") or "00:00"
+            ts = (chap.get("timestamp") or "").strip()
             c_title = chap.get("title") or "Untitled"
             c_sum = chap.get("summary") or ""
+            heading_text = f"[{ts}] {c_title}" if ts else c_title
             children.append({
                 "block_type": 5,
                 "heading3": {
-                    "elements": [{"text_run": {"content": f"[{ts}] {c_title}", "text_element_style": {}}}]
+                    "elements": [{"text_run": {"content": heading_text, "text_element_style": {}}}]
                 }
             })
             if c_sum:
@@ -159,6 +173,8 @@ def sync_to_feishu(data: dict[str, Any], app_id: str, app_secret: str, folder_to
             res_json = json.loads(res.read().decode("utf-8"))
             if res_json.get("code") != 0:
                 raise Exception(f"Failed to append blocks: {res_json.get('msg')}")
+    except urllib.error.HTTPError as exc:
+        raise Exception(f"Feishu block append failed: {_read_http_error(exc)}") from exc
     except Exception as exc:
         raise Exception(f"Feishu block append failed: {exc}") from exc
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import http.client
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
 
 logger = logging.getLogger(__name__)
 
-DOCUMENT_TYPES = {"article", "answer", "note", "post"}
+DOCUMENT_TYPES = {"article", "answer", "note", "post", "profile"}
 
 # Matches the [mm:ss] / [h:mm:ss] marks that transcript_lines_to_prompt_text
 # prefixes onto timed transcript lines.
@@ -114,7 +115,7 @@ def openai_chat_completion(
     model: str,
     messages: list[dict[str, str]],
     temperature: float,
-    max_tokens: int,
+    max_tokens: int | None,
     timeout: float = 60.0,
     max_retries: int = 3,
 ) -> str:
@@ -123,12 +124,13 @@ def openai_chat_completion(
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
     }
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers
     )
@@ -195,15 +197,15 @@ def openai_chat_completion(
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)
             continue
-        except TimeoutError:
+        except (TimeoutError, http.client.HTTPException, OSError) as exc:
             host = urllib.parse.urlparse(url).netloc
             logger.warning(
-                "LLM request timeout (will retry): "
-                "model=%s, host=%s, timeout=%ss",
-                model, host, timeout,
+                "LLM request timeout/transport error (will retry): "
+                "model=%s, host=%s, timeout=%ss, error=%s",
+                model, host, timeout, exc,
             )
             last_err = VideoSummaryError(
-                f"模型接口请求超时 (model={model}, host={host}, timeout={timeout}s)"
+                f"模型接口请求失败 (model={model}, host={host}): {exc}"
             )
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)
@@ -279,6 +281,8 @@ def list_openai_models(api_base: str, api_key: str, timeout: float = 15.0) -> li
         raise VideoSummaryError(f"获取模型列表失败: {exc.reason}") from exc
     except TimeoutError as exc:
         raise VideoSummaryError("获取模型列表超时") from exc
+    except (json.JSONDecodeError, http.client.HTTPException, OSError, ValueError) as exc:
+        raise VideoSummaryError(f"获取模型列表失败: {exc}") from exc
 
     try:
         ids = [item["id"] for item in res["data"] if isinstance(item, dict) and item.get("id")]
@@ -619,8 +623,12 @@ def answer_question(
     return answer, truncated
 
 
-def summarize_locally(info: ContentInfo, lines: list[Any]) -> dict[str, Any]:
-    local = summarize(lines, 8, video_duration=info.duration)
+def summarize_locally(
+    info: ContentInfo,
+    lines: list[Any],
+    bullet_count: int = 8,
+) -> dict[str, Any]:
+    local = summarize(lines, max(1, bullet_count), video_duration=info.duration)
     if is_document(info):
         full_text = "\n".join(line.text for line in lines)
         sections = (info.metadata or {}).get("sections")
@@ -767,6 +775,63 @@ def chunk_lines_by_char_limit(lines: list[dict], max_chars: int = 1200, max_line
     return chunks
 
 
+def _proofread_chunk(system_prompt: str, chunk: list[dict], config: Any) -> list[dict]:
+    chunk_json = json.dumps(chunk, ensure_ascii=False)
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"请校对以下字幕行：\n{chunk_json}"},
+    ]
+    raw_response = openai_chat_completion(
+        api_base=config.api_base,
+        api_key=config.effective_api_key(),
+        model=config.model,
+        messages=messages,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+        timeout=config.request_timeout,
+    )
+    try:
+        corrected_chunk = extract_json_list(raw_response)
+    except (json.JSONDecodeError, ValueError):
+        corrected_chunk = None
+
+    if not isinstance(corrected_chunk, list) or not all(isinstance(c, dict) for c in corrected_chunk):
+        logger.warning("Proofreading chunk failed or returned mismatched list, falling back to original lines.")
+        return list(chunk)
+
+    if len(corrected_chunk) != len(chunk):
+        timestamps_aligned = all(
+            isinstance(corr.get("start"), (int, float))
+            and not isinstance(corr.get("start"), bool)
+            and abs(float(corr["start"]) - float(orig.get("start") or 0.0)) <= 0.5
+            for orig, corr in zip(chunk, corrected_chunk)
+        )
+        if not timestamps_aligned or len(corrected_chunk) > len(chunk):
+            logger.warning(
+                "Proofreading chunk length mismatch (%d vs %d) with unaligned timestamps, falling back to original lines.",
+                len(corrected_chunk),
+                len(chunk),
+            )
+            return list(chunk)
+
+    result: list[dict] = []
+    matched_len = min(len(chunk), len(corrected_chunk))
+    for orig, corr in zip(chunk[:matched_len], corrected_chunk[:matched_len]):
+        result.append({
+            "start": orig["start"],
+            "end": orig["end"],
+            "text": corr["text"] if isinstance(corr.get("text"), str) and corr["text"].strip() else orig["text"],
+        })
+    if matched_len < len(chunk):
+        logger.warning(
+            "Proofread response truncated: matched %d/%d lines, falling back to original for the rest.",
+            matched_len,
+            len(chunk),
+        )
+        result.extend(chunk[matched_len:])
+    return result
+
+
 def proofread_subtitles(
     title: str,
     lines: list[dict],
@@ -777,10 +842,8 @@ def proofread_subtitles(
     """
     if not lines:
         return []
-        
+
     chunks = chunk_lines_by_char_limit(lines, max_chars=1200, max_lines=40)
-    proofread_lines = []
-    
     system_prompt = (
         f"你是一个专业的视频字幕校对助手。你需要对视频《{title}》的 Whisper 语音识别（ASR）文本进行校对。\n"
         "任务：纠正同音别字、拼写错误、错误的语气词、分词错误并优化标点。\n"
@@ -790,44 +853,13 @@ def proofread_subtitles(
         "3. 不要添加任何解释，只返回修改后的 JSON 列表。\n"
         "4. 输出必须是合法的 JSON 格式列表。"
     )
-    
-    for chunk in chunks:
-        chunk_json = json.dumps(chunk, ensure_ascii=False)
-        
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"请校对以下字幕行：\n{chunk_json}"}
-        ]
-        
-        raw_response = openai_chat_completion(
-            api_base=config.api_base,
-            api_key=config.effective_api_key(),
-            model=config.model,
-            messages=messages,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            timeout=config.request_timeout,
-        )
-        
-        try:
-            corrected_chunk = extract_json_list(raw_response)
-        except (json.JSONDecodeError, ValueError):
-            corrected_chunk = None
-                
-        if not isinstance(corrected_chunk, list) or not all(isinstance(c, dict) for c in corrected_chunk):
-            logger.warning("Proofreading chunk failed or returned mismatched list, falling back to original lines.")
-            proofread_lines.extend(chunk)
-        else:
-            matched_len = min(len(chunk), len(corrected_chunk))
-            for orig, corr in zip(chunk[:matched_len], corrected_chunk[:matched_len]):
-                proofread_lines.append({
-                    "start": orig["start"],
-                    "end": orig["end"],
-                    "text": corr["text"] if isinstance(corr.get("text"), str) and corr["text"].strip() else orig["text"]
-                })
-            if matched_len < len(chunk):
-                logger.warning(f"Proofread response truncated: matched {matched_len}/{len(chunk)} lines, falling back to original for the rest.")
-                proofread_lines.extend(chunk[matched_len:])
-                
+
+    if len(chunks) == 1:
+        return _proofread_chunk(system_prompt, chunks[0], config)
+
+    proofread_lines: list[dict] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
+        for chunk_result in pool.map(lambda c: _proofread_chunk(system_prompt, c, config), chunks):
+            proofread_lines.extend(chunk_result)
     return proofread_lines
 

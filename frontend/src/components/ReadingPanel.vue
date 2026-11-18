@@ -96,6 +96,17 @@ let lastActiveLineIndex = -1;
 watch(paragraphs, () => {
   paragraphRefs.length = 0;
   lastActiveLineIndex = -1;
+  activeParaIndex.value = -1;
+  activeLineIndex.value = -1;
+});
+watch(() => store.readingVideoId, () => {
+  onSearchInput.cancel?.();
+  searchQuery.value = "";
+  debouncedQuery.value = "";
+  currentMatchPos.value = -1;
+  activeParaIndex.value = -1;
+  activeLineIndex.value = -1;
+  lastActiveLineIndex = -1;
 });
 
 // Flat list of every line across all paragraphs, in order, mirroring the
@@ -262,13 +273,26 @@ function seek(seconds) {
 }
 
 function onSlashKey(e) {
-  if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+  const tag = e.target?.tagName;
+  if (
+    e.key === "/" &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    store.activeScreen === "workbench" &&
+    ["reading", "subs"].includes(props.activeTab) &&
+    !["INPUT", "TEXTAREA", "SELECT"].includes(tag) &&
+    !e.target?.isContentEditable
+  ) {
     e.preventDefault();
     searchInputRef.value?.focus();
   }
 }
-onMounted(() => document.addEventListener('keydown', onSlashKey));
-onUnmounted(() => document.removeEventListener('keydown', onSlashKey));
+onMounted(() => document.addEventListener("keydown", onSlashKey));
+onUnmounted(() => {
+  onSearchInput.cancel?.();
+  document.removeEventListener("keydown", onSlashKey);
+});
 </script>
 
 <template>

@@ -15,6 +15,7 @@ from core.net import (
     MAX_IMAGE_DOWNLOAD_BYTES,
     build_ytdlp_download_command,
     run_command,
+    sanitize_image_suffix,
     should_write_danmaku,
     stream_download,
 )
@@ -23,10 +24,13 @@ from core.textproc import normalize_url
 logger = logging.getLogger(__name__)
 
 
-def _safe_id(external_id: str) -> str:
+def safe_archive_id(external_id: str) -> str:
     """Sanitize an external id for use as a directory name (prevents path traversal)."""
     safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
     return safe_id or "unknown"
+
+
+_safe_id = safe_archive_id
 
 
 def _resolve_archive_base_dir(archive_base_dir: Path | None) -> Path:
@@ -48,26 +52,32 @@ def archive_content(
     external_id: str,
     images: list[str] | None = None,
     archive_base_dir: Path | None = None,
-    existing_video: Path | None = None
+    existing_video: Path | None = None,
+    content_type: str = "video",
 ) -> dict[str, Any]:
     """Archive original content (video, danmaku, images)."""
     url = normalize_url(url)
     # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
-    safe_id = _safe_id(external_id)
+    safe_id = safe_archive_id(external_id)
     archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
 
     archive_dir = archive_base_dir / safe_id
     archive_dir.mkdir(parents=True, exist_ok=True)
     results = {"files": [], "platform": platform}
 
-    # 1. 下载视频 (Bilibili/Douyin/etc via yt-dlp)
-    should_archive_video = platform in ("bilibili", "douyin", "ytdlp") or (
-        platform == "twitter" and existing_video and existing_video.exists()
+    # 1. 下载/归档视频 (已下载的 existing_video 总是归档；视频类容按平台归档)
+    platform_lower = (platform or "").strip().lower()
+    has_existing_video = bool(existing_video and existing_video.exists())
+    is_non_video_douyin = platform_lower == "douyin" and (content_type != "video" or bool(images))
+    should_archive_video = has_existing_video or (
+        platform_lower in ("bilibili", "douyin", "ytdlp", "yt-dlp", "youtube")
+        and content_type == "video"
+        and not is_non_video_douyin
     )
     if should_archive_video:
         video_out = archive_dir / "video.mp4"
         if not video_out.exists():
-            if existing_video and existing_video.exists():
+            if has_existing_video:
                 shutil.copy2(existing_video, video_out)
                 # If there are subtitles/danmaku in the existing dir, copy them too
                 existing_dir = existing_video.parent
@@ -82,16 +92,14 @@ def archive_content(
                 )
                 run_command(command, "归档视频失败")
 
-            if video_out.exists():
-                results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
-                # 检查弹幕
-                danmaku_file = archive_dir / "video.zh-Hans.danmaku.xml"
-                if not danmaku_file.exists():
-                        danmaku_file = archive_dir / "video.danmaku.xml"
-                if danmaku_file.exists():
-                    results["files"].append({"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_file.name}"})
-        else:
+        if video_out.exists():
             results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
+            # 检查弹幕 (包括首次归档和已归档重入)
+            danmaku_candidates = sorted(archive_dir.glob("*.danmaku.xml")) or sorted(archive_dir.glob("*.xml"))
+            if danmaku_candidates:
+                results["files"].append(
+                    {"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_candidates[0].name}"}
+                )
 
     # 2. 下载图片 (小红书/知乎 etc)
     # image_map keeps an explicit original-URL -> local-path mapping so callers can
@@ -105,8 +113,7 @@ def archive_content(
             if parsed_img_url.scheme not in ("http", "https"):
                 logger.warning("Skipping unsafe image URL: %s", img_url)
                 continue
-            raw_ext = Path(parsed_img_url.path).suffix.lower()
-            img_ext = raw_ext if raw_ext in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif") else ".jpg"
+            img_ext = sanitize_image_suffix(img_url)
             img_name = f"image_{i}{img_ext}"
             img_path = archive_dir / img_name
             local_path = f"/static/archives/{safe_id}/{img_name}"
@@ -148,11 +155,10 @@ def archive_cover(
             logger.warning("Skipping unsafe cover URL: %s", cover_url)
             return None
 
-        safe_id = _safe_id(external_id)
+        safe_id = safe_archive_id(external_id)
         archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
         archive_dir = archive_base_dir / safe_id
-        raw_ext = Path(parsed.path).suffix.lower()
-        ext = raw_ext if raw_ext in (".jpg", ".jpeg", ".png", ".gif", ".webp") else ".jpg"
+        ext = sanitize_image_suffix(cover_url)
         cover_path = archive_dir / f"cover{ext}"
         local_path = f"/static/archives/{safe_id}/cover{ext}"
 

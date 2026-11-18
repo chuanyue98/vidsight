@@ -3,12 +3,15 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import re
 import shutil
 import sqlite3
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+from core.archive import safe_archive_id
+from core.net import url_has_domain
 
 
 class AnalysisNotFound(LookupError):
@@ -20,11 +23,13 @@ logger = logging.getLogger(__name__)
 
 PLATFORM_DOMAINS = [
     ("bilibili", ["bilibili.com", "b23.tv"]),
+    ("youtube", ["youtube.com", "youtu.be"]),
     ("douyin", ["douyin.com"]),
     ("xiaohongshu", ["xiaohongshu.com", "xhslink.com"]),
     ("twitter", ["twitter.com", "x.com"]),
     ("zhihu", ["zhihu.com"]),
     ("weixin", ["weixin.qq.com"]),
+    ("netease", ["music.163.com", "163cn.tv"]),
 ]
 
 
@@ -35,7 +40,6 @@ def _connect(db_path: Path) -> Iterator[sqlite3.Connection]:
     # keeps the transaction semantics while `finally` guarantees a close.
     conn = sqlite3.connect(db_path, timeout=5.0)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
         with conn:
             yield conn
@@ -47,14 +51,32 @@ def _escape_like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+_ANALYSES_MIGRATIONS = (
+    ("archive_json", "TEXT"),
+    ("blocks_json", "TEXT"),
+    ("content_type", "TEXT"),
+    ("platform", "TEXT"),
+    ("media_url", "TEXT"),
+    ("images_json", "TEXT"),
+    ("owner_pic", "TEXT"),
+    ("sync_status", "TEXT"),
+    ("sync_error", "TEXT"),
+    ("sync_platforms", "TEXT"),
+    ("external_id", "TEXT"),
+    ("category", "TEXT"),
+)
+
+
 def init_db(db_path: Path) -> None:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     with _connect(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS analyses (
                 id TEXT PRIMARY KEY,
                 title TEXT,
                 owner TEXT,
+                owner_pic TEXT,
                 description TEXT,
                 pic TEXT,
                 duration INTEGER,
@@ -75,27 +97,16 @@ def init_db(db_path: Path) -> None:
                 sync_error TEXT,
                 sync_platforms TEXT,
                 external_id TEXT,
+                category TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        for column in (
-            "archive_json TEXT",
-            "blocks_json TEXT",
-            "content_type TEXT",
-            "platform TEXT",
-            "media_url TEXT",
-            "images_json TEXT",
-            "owner_pic TEXT",
-            "sync_status TEXT",
-            "sync_error TEXT",
-            "sync_platforms TEXT",
-            "external_id TEXT",
-            "category TEXT",
-        ):
-            try:
-                conn.execute(f"ALTER TABLE analyses ADD COLUMN {column}")
-            except sqlite3.OperationalError:
-                pass
+        existing_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(analyses)").fetchall()
+        }
+        for col_name, col_type in _ANALYSES_MIGRATIONS:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE analyses ADD COLUMN {col_name} {col_type}")
 
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_analyses_created_at"
@@ -104,6 +115,14 @@ def init_db(db_path: Path) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_analyses_source_url"
             " ON analyses (source_url)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_analyses_platform"
+            " ON analyses (platform)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_analyses_category"
+            " ON analyses (category)"
         )
 
         _init_fts(conn)
@@ -121,10 +140,16 @@ def _init_jobs(conn: sqlite3.Connection) -> None:
             video_json TEXT,
             record_id TEXT,
             error TEXT,
+            reused INTEGER DEFAULT 0,
             created_at REAL NOT NULL,
             completed_at REAL
         )
     """)
+    job_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(analysis_jobs)").fetchall()
+    }
+    if "reused" not in job_cols:
+        conn.execute("ALTER TABLE analysis_jobs ADD COLUMN reused INTEGER DEFAULT 0")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_analysis_jobs_completed_at"
         " ON analysis_jobs (completed_at)"
@@ -136,8 +161,8 @@ def save_job(job: dict[str, Any], db_path: Path) -> None:
         conn.execute("""
             INSERT INTO analysis_jobs (
                 id, status, message, step, video_json, record_id, error,
-                created_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                reused, created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 status=excluded.status,
                 message=excluded.message,
@@ -145,6 +170,7 @@ def save_job(job: dict[str, Any], db_path: Path) -> None:
                 video_json=excluded.video_json,
                 record_id=excluded.record_id,
                 error=excluded.error,
+                reused=excluded.reused,
                 completed_at=excluded.completed_at
         """, (
             job["id"],
@@ -154,6 +180,7 @@ def save_job(job: dict[str, Any], db_path: Path) -> None:
             json.dumps(job.get("video"), ensure_ascii=False) if job.get("video") else None,
             job.get("record_id"),
             job.get("error"),
+            1 if job.get("reused") else 0,
             job["created_at"],
             job.get("completed_at"),
         ))
@@ -165,6 +192,7 @@ def load_job(job_id: str, db_path: Path) -> dict[str, Any] | None:
         row = conn.execute("SELECT * FROM analysis_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None:
         return None
+    keys = set(row.keys())
     return {
         "id": row["id"],
         "status": row["status"],
@@ -173,6 +201,7 @@ def load_job(job_id: str, db_path: Path) -> dict[str, Any] | None:
         "video": _loads_json(row["video_json"], None),
         "record_id": row["record_id"],
         "error": row["error"],
+        "reused": bool(row["reused"]) if "reused" in keys else False,
         "created_at": row["created_at"],
         "completed_at": row["completed_at"],
     }
@@ -243,6 +272,11 @@ def _init_fts(conn: sqlite3.Connection) -> None:
     new_cols = ", ".join(f"new.{c}" for c in _FTS_COLUMNS)
     old_cols = ", ".join(f"old.{c}" for c in _FTS_COLUMNS)
     try:
+        au_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='analyses_fts_au'"
+        ).fetchone()
+        if au_row and "UPDATE OF" not in (au_row[0] or "").upper():
+            conn.execute("DROP TRIGGER IF EXISTS analyses_fts_au")
         conn.execute(
             f"""
             CREATE TRIGGER IF NOT EXISTS analyses_fts_ai AFTER INSERT ON analyses BEGIN
@@ -260,7 +294,7 @@ def _init_fts(conn: sqlite3.Connection) -> None:
         )
         conn.execute(
             f"""
-            CREATE TRIGGER IF NOT EXISTS analyses_fts_au AFTER UPDATE ON analyses BEGIN
+            CREATE TRIGGER IF NOT EXISTS analyses_fts_au AFTER UPDATE OF {cols} ON analyses BEGIN
                 INSERT INTO analyses_fts(analyses_fts, rowid, {cols})
                 VALUES ('delete', old.rowid, {old_cols});
                 INSERT INTO analyses_fts(rowid, {cols}) VALUES (new.rowid, {new_cols});
@@ -268,6 +302,9 @@ def _init_fts(conn: sqlite3.Connection) -> None:
             """
         )
     except sqlite3.OperationalError:
+        for trg in ("analyses_fts_ai", "analyses_fts_ad", "analyses_fts_au"):
+            conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
+        conn.execute("DROP TABLE IF EXISTS analyses_fts")
         return
 
     # Backfill: the FTS index was just created this run (so it holds no entries
@@ -326,9 +363,9 @@ def merge_legacy_archive_item(source: Path, target: Path) -> None:
 
 
 def infer_platform(source_url: str | None, stored_source: str | None = None) -> str:
-    url = (source_url or "").lower()
+    url = source_url or ""
     for platform, domains in PLATFORM_DOMAINS:
-        if any(domain in url for domain in domains):
+        if url_has_domain(url, *domains):
             return platform
     if stored_source == "asr":
         return "local"
@@ -337,19 +374,26 @@ def infer_platform(source_url: str | None, stored_source: str | None = None) -> 
 
 _PLATFORM_LABELS = {
     "bilibili": "B站",
+    "youtube": "YouTube",
+    "Youtube": "YouTube",
+    "yt-dlp": "网页视频",
     "douyin": "抖音",
     "xiaohongshu": "小红书",
     "twitter": "X",
     "zhihu": "知乎",
     "weixin": "微信",
+    "netease": "网易云",
     "local": "本地",
     "unknown": "未知",
 }
 
 
 def _compute_category(platform: str | None, content_type: str | None, source: str | None) -> str:
-    platform_label = _PLATFORM_LABELS.get(platform or source or "unknown", platform or source or "未知")
+    key = platform or source or "unknown"
+    platform_label = _PLATFORM_LABELS.get(key, platform or source or "未知")
     ct = (content_type or "video").lower()
+    if platform == "netease" and ct == "video":
+        return "网易云音乐"
     if ct == "video":
         return f"{platform_label}视频"
     if ct == "note":
@@ -360,6 +404,8 @@ def _compute_category(platform: str | None, content_type: str | None, source: st
         return f"{platform_label}回答"
     if ct == "post":
         return f"{platform_label}动态"
+    if ct == "profile":
+        return f"{platform_label}主页" if (platform_label and platform_label != "未知") else "个人主页"
     return f"{platform_label}内容"
 
 
@@ -499,53 +545,77 @@ def existing_analysis_records(ids: list[str], db_path: Path) -> dict[str, str]:
     return existing
 
 
+_REUSABLE_FIELDS = ("id", "title", "owner", "platform", "source", "duration")
+
+
+def _is_reusable_summary(raw_summary: str | None) -> bool:
+    if raw_summary is None or not raw_summary.strip():
+        return True
+    parsed = _loads_json(raw_summary, None)
+    if not isinstance(parsed, dict):
+        return False
+    if "raw" in parsed:
+        return False
+    if "overview" in parsed and not str(parsed.get("overview") or "").strip():
+        return False
+    return True
+
+
 def find_reusable_analysis(url: str, db_path: Path) -> dict[str, Any] | None:
-    """Return the saved record whose stored source_url is exactly ``url``, or
-    None. Deliberately offline and exact: resolving a URL to its platform id
-    needs the network, and a missed reuse only costs tokens while a wrong
-    match would hand back the wrong content. Only http(s) URLs are considered,
-    so local-file records (source_url = filename) can never match."""
+    """Return the saved record matching ``url`` (exact or trailing-slash variant),
+    skipping failed fallback summaries so retries are not stuck on cached errors."""
     url = url.strip()
     if not url.startswith(("http://", "https://")):
         return None
+    candidates = [url]
+    parsed = urllib.parse.urlparse(url)
+    if not parsed.query and not parsed.fragment:
+        base = url.rstrip("/")
+        for variant in (base, f"{base}/"):
+            if variant and variant not in candidates:
+                candidates.append(variant)
+    placeholders = ",".join("?" for _ in candidates)
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT id, title, owner, platform, source, duration FROM analyses"
-            " WHERE source_url = ? ORDER BY rowid DESC LIMIT 1",
-            (url,),
-        ).fetchone()
-    return dict(row) if row else None
+        rows = conn.execute(
+            f"SELECT id, title, owner, platform, source, duration, summary FROM analyses"
+            f" WHERE source_url IN ({placeholders}) ORDER BY rowid DESC",
+            candidates,
+        ).fetchall()
+    for row in rows:
+        if _is_reusable_summary(row["summary"]):
+            return {k: row[k] for k in _REUSABLE_FIELDS}
+    return None
 
 
 def find_reusable_local_analysis(entry_id: str, db_path: Path) -> dict[str, Any] | None:
-    """Return the saved analysis record for a local file by its entry ID or hash, or None.
-
-    Checks exact ID match, and also supports 16-character prefix or full sha256 matching.
-    """
+    """Return the saved analysis record for a local file by its entry ID or hash, or None."""
     entry_id = str(entry_id).strip()
     if not entry_id:
         return None
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT id, title, owner, platform, source, duration FROM analyses WHERE id = ? LIMIT 1",
+        rows = conn.execute(
+            "SELECT id, title, owner, platform, source, duration, summary FROM analyses WHERE id = ? ORDER BY rowid DESC",
             (entry_id,),
-        ).fetchone()
-        if not row and entry_id.startswith("local_"):
+        ).fetchall()
+        if not rows and entry_id.startswith("local_"):
             hex_part = entry_id[6:]
             if len(hex_part) == 64:
                 prefix_id = f"local_{hex_part[:16]}"
-                row = conn.execute(
-                    "SELECT id, title, owner, platform, source, duration FROM analyses WHERE id = ? LIMIT 1",
+                rows = conn.execute(
+                    "SELECT id, title, owner, platform, source, duration, summary FROM analyses WHERE id = ? ORDER BY rowid DESC",
                     (prefix_id,),
-                ).fetchone()
+                ).fetchall()
             elif len(hex_part) == 16:
-                row = conn.execute(
-                    "SELECT id, title, owner, platform, source, duration FROM analyses WHERE id LIKE ? ESCAPE '\\' LIMIT 1",
+                rows = conn.execute(
+                    "SELECT id, title, owner, platform, source, duration, summary FROM analyses WHERE id LIKE ? ESCAPE '\\' ORDER BY rowid DESC",
                     (f"local\\_{_escape_like(hex_part)}%",),
-                ).fetchone()
-    return dict(row) if row else None
+                ).fetchall()
+    for row in rows:
+        if _is_reusable_summary(row["summary"]):
+            return {k: row[k] for k in _REUSABLE_FIELDS}
+    return None
 
 
 def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
@@ -555,6 +625,15 @@ def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
         if not row:
             raise AnalysisNotFound(id)
         return dict(row)
+
+
+def load_analysis_summary(entry_id: str, db_path: Path) -> dict[str, Any]:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT summary FROM analyses WHERE id = ?", (entry_id,)).fetchone()
+        if not row:
+            raise AnalysisNotFound(entry_id)
+        parsed = _loads_json(row[0], {})
+        return parsed if isinstance(parsed, dict) else {}
 
 
 def update_analysis_summary(id: str, summary: dict[str, Any], db_path: Path) -> None:
@@ -628,10 +707,10 @@ def list_analyses(
             conditions.append(cat_clause)
             params.extend(cat_params)
 
-        if conditions:
-            query += " WHERE " + " AND ".join(conditions)
+        where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        query += where_sql
 
-        total = conn.execute(f"SELECT COUNT(*) FROM ({query})", params).fetchone()[0]
+        total = conn.execute(f"SELECT COUNT(*) FROM analyses{where_sql}", params).fetchone()[0]
         order = "created_at ASC, rowid ASC" if sort_order == "oldest" else "created_at DESC, rowid DESC"
         query += f" ORDER BY {order} LIMIT ? OFFSET ?"
         params.extend([limit, offset])
@@ -663,9 +742,21 @@ def _source_filter(alias: str, source: str) -> tuple[str, list[Any]]:
     platform_map = {platform: domains for platform, domains in PLATFORM_DOMAINS}
     if source_lower in platform_map:
         domains = platform_map[source_lower]
-        like_clauses = " OR ".join(f"{alias}.source_url LIKE ?" for _ in domains)
+        domain_clauses: list[str] = []
         params: list[Any] = [source_lower]
-        params.extend([f"%{domain}%" for domain in domains])
+        for domain in domains:
+            escaped = _escape_like(domain)
+            if source_lower == "twitter":
+                domain_clauses.append(
+                    f"{alias}.source_url LIKE ? ESCAPE '\\'"
+                    f" OR {alias}.source_url LIKE ? ESCAPE '\\'"
+                    f" OR {alias}.source_url LIKE ? ESCAPE '\\'"
+                )
+                params.extend([f"%://{escaped}/%", f"%://%.{escaped}/%", f"%://{escaped}"])
+            else:
+                domain_clauses.append(f"{alias}.source_url LIKE ? ESCAPE '\\'")
+                params.append(f"%{escaped}%")
+        like_clauses = " OR ".join(domain_clauses)
         return f"({alias}.platform = ? OR {like_clauses})", params
     if source_lower == "asr":
         return f"{alias}.source = 'asr'", []
@@ -847,9 +938,13 @@ def delete_analyses(ids: list[str], db_path: Path, archive_dir: Path) -> dict[st
         for i in range(0, len(ids), chunk_size):
             chunk = ids[i : i + chunk_size]
             placeholders = ",".join(["?"] * len(chunk))
-            cursor = conn.execute(f"DELETE FROM analyses WHERE id IN ({placeholders})", chunk)
-            total_deleted += cursor.rowcount
-            deleted_ids.extend(chunk)
+            cursor = conn.execute(
+                f"DELETE FROM analyses WHERE id IN ({placeholders}) RETURNING id",
+                chunk,
+            )
+            removed = [row[0] for row in cursor.fetchall()]
+            total_deleted += len(removed)
+            deleted_ids.extend(removed)
 
     # Delete archive files only after the DB transaction has committed.
     for entry_id in deleted_ids:
@@ -930,6 +1025,8 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
                 "external_id": row["external_id"],
                 "media_url": row["media_url"],
                 "content_type": row["content_type"],
+                "category": row["category"] or _compute_category(platform, row["content_type"], row["source"]),
+                "created_at": row["created_at"],
                 "images": images_data,
                 "sync_status": row["sync_status"],
                 "sync_error": row["sync_error"],
@@ -939,7 +1036,7 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
                 "plain_text": row["plain_text"],
                 "timestamped_text": row["timestamped_text"],
                 "lines": lines_data,
-                "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else 0,
+                "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else len(lines_data),
                 "blocks": blocks_data,
             },
             "summary": summary_data,
@@ -987,7 +1084,7 @@ def update_analysis_sync_status(
 
 
 def delete_archive(entry_id: str, archive_dir: Path) -> None:
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(entry_id))
+    safe_id = safe_archive_id(str(entry_id))
     if not safe_id:
         return
     path = archive_dir / safe_id

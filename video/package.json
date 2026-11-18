@@ -1,7 +1,7 @@
 {
-  "name": "video",
+  "name": "vidsight-video",
   "version": "1.0.0",
-  "description": "My Remotion video",
+  "description": "Vidsight Remotion promo video subproject",
   "repository": {},
   "license": "UNLICENSED",
   "private": true,

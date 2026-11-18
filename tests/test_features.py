@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -26,7 +25,10 @@ def test_extract_json_list():
         extract_json_list("not a list")
 
 
-def test_sync_to_obsidian_success():
+def test_sync_to_obsidian_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    vault_dir = tmp_path / "vault"
+    vault_dir.mkdir()
     data = {
         "video": {
             "title": "Obsidian Test Video",
@@ -43,16 +45,15 @@ def test_sync_to_obsidian_success():
         }
     }
 
-    with tempfile.TemporaryDirectory(dir=Path.home()) as temp_dir:
-        result_path = sync_to_obsidian(data, temp_dir)
-        path = Path(result_path)
-        assert path.exists()
-        assert path.name.startswith("Obsidian Test Video")
-        
-        content = path.read_text(encoding="utf-8")
-        assert "Test Overview" in content
-        assert "Point 1" in content
-        assert "tag1" in content
+    result_path = sync_to_obsidian(data, str(vault_dir))
+    path = Path(result_path)
+    assert path.exists()
+    assert path.name.startswith("Obsidian Test Video")
+
+    content = path.read_text(encoding="utf-8")
+    assert "Test Overview" in content
+    assert "Point 1" in content
+    assert "tag1" in content
 
 
 def test_sync_to_obsidian_forbidden_path():

@@ -65,7 +65,7 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `url` | string | **Required** | The target URL to analyze (e.g., Bilibili, YouTube, Douyin, web articles). |
+| `url` | string | **Required** | The target URL to analyze (e.g., Bilibili, YouTube, Douyin, NetEase Cloud Music, web articles). |
 | `use_llm` | boolean | `true` | Set to `true` to use Vidsight's LLM summarizing. Set to `false` for local extractive summarization without an LLM. |
 | `api_base` | string | `"https://api.deepseek.com/v1"` | Custom LLM provider base URL. |
 | `api_key` | string | `""` | Custom LLM API key. If empty **and `api_base` is left at its default**, falls back to the server's environment variable `DEEPSEEK_API_KEY`. A custom `api_base` must bring its own `api_key` — the server never forwards its env key to a caller-specified endpoint. |
@@ -74,7 +74,7 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `max_tokens` | integer | `4096` | Max output tokens for LLM generation. |
 | `allow_asr` | boolean | `true` | If true, enables ASR (speech-to-text) when no subtitles are found. |
 | `asr_backend` | string | `"faster-whisper"` | ASR backend: `faster-whisper` or `funasr` run locally; `cloud` calls an OpenAI-compatible `/audio/transcriptions` endpoint instead (no local model download/compute). |
-| `asr_model` | string | `"base"` | ASR model. For `faster-whisper`: `tiny`/`base`/`small`/`medium`/`large-v3`. For `funasr`: `paraformer-zh`/`SenseVoiceSmall`. For `cloud`: whatever model id the target endpoint expects (e.g. `whisper-1`). |
+| `asr_model` | string | `"base"` | ASR model. For `faster-whisper`: `tiny`/`base`/`small`/`medium`/`large-v3`/`large-v3-turbo`/`turbo`. For `funasr`: `paraformer-zh`/`SenseVoiceSmall`. For `cloud`: whatever model id the target endpoint expects (e.g. `whisper-1`). |
 | `asr_language` | string | `"Chinese"` | Targeted ASR language. |
 | `asr_api_base` | string | `"https://api.openai.com/v1"` | Only used when `asr_backend` is `cloud`. Base URL of the OpenAI-compatible ASR endpoint. |
 | `asr_api_key` | string | `""` | Only used when `asr_backend` is `cloud`. If empty **and `asr_api_base` is left at its default**, falls back to the server's environment variable `ASR_API_KEY`. A custom `asr_api_base` must bring its own `asr_api_key` — same reasoning as `api_key`/`api_base` above. |
@@ -155,7 +155,8 @@ Sent as multipart form fields (not JSON), since this endpoint accepts a file upl
 | `file` | file | **Required** | The audio/video file to transcribe. Subject to the server's configured upload size limit (`VIDSIGHT_MAX_UPLOAD_BYTES`, default 2GB). |
 | `use_llm`, `api_base`, `api_key`, `model`, `temperature`, `custom_prompt`, `key_point_count`, `show_emoji` | — | (same as `/analyze`) | Summarization config, identical semantics to the URL endpoint above. |
 | `asr_model`, `asr_language`, `asr_backend`, `asr_api_base`, `asr_api_key` | — | (same as `/analyze`) | ASR config, identical semantics to the URL endpoint above. |
-| `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token`, `sync_on_complete` | — | (same as `/analyze`) | Note-sync config, identical semantics to the URL endpoint above. |
+| `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token`, `sync_on_complete` | — | (same as `/analyze`) | Note-sync config, identical semantics to URL endpoint above. |
+| `force` | boolean | `false` | Re-run analysis even when an existing record with the same SHA-256 hash exists in the library. |
 
 #### Response
 `202 Accepted` with `{"job_id": "...", "reused": false}`. If an identical file was analyzed previously, returns `{"job_id": "...", "reused": true, "record_id": "..."}`; pass the form field `force=true` to run it again.
@@ -180,6 +181,9 @@ Retrieves the current state and progress messages of a job, whether it is queued
     "status": "queued" | "running" | "done" | "cancelled" | "error",
     "message": "Current progress description string",
     "step": 0,
+    "stage": "asr",
+    "download_progress": null,
+    "asr_progress": 0.45,
     "video": { "title": "...", "owner": "...", "duration": 123 },
     "created_at": 1767225600.123,
     "elapsed_seconds": 42.5,
@@ -191,6 +195,8 @@ Retrieves the current state and progress messages of a job, whether it is queued
 
 - **Fields**:
   - `step`: Integer `0`–`4` for the current stage, or `null` before the first stage starts. `0` fetching video info, `1` parsing / running ASR, `2` transcript obtained, `3` generating the summary, `4` record saved. Once `done`, it stays at the last stage reached.
+  - `stage`: Optional stage hint while `step == 1` (e.g. `"download"` or `"asr"`).
+  - `download_progress` / `asr_progress`: Optional float progress fractions (`0.0`–`1.0`) reported while `step == 1`.
   - `video`: Metadata of the content (`title`, `owner`, `duration`, `platform`, and so on), or `null` until it has been resolved. For a reused job it holds the stored record's `id`, `title`, `owner`, `platform`, `source`, and `duration`.
   - `created_at`: Unix timestamp (seconds) when the job was created.
   - `elapsed_seconds`: Seconds from creation to completion, or to now while the job is still active.

@@ -145,6 +145,16 @@ describe("getProviders / getActiveProvider / setActiveProvider", () => {
     expect(localStorage.getItem("api_base")).toBeNull();
   });
 
+  it("sanitizes deepseek-v4-flash to deepseek-chat during migration and in existing providers", () => {
+    localStorage.setItem("api_base", "https://api.deepseek.com/v1");
+    localStorage.setItem("model", "deepseek-v4-flash");
+    expect(getProviders()[0].model).toBe("deepseek-chat");
+
+    localStorage.clear();
+    localStorage.setItem("vidsight_providers", JSON.stringify([{ id: "p1", name: "P1", model: "deepseek-v4-flash" }]));
+    expect(getProviders()[0].model).toBe("deepseek-chat");
+  });
+
   it("getActiveProvider returns the active one", () => {
     const p1 = { id: "p1", name: "A" };
     const p2 = { id: "p2", name: "B" };
@@ -273,6 +283,21 @@ describe("checkedFetch / fetchJson", () => {
     await expect(checkedFetch("https://api.example.com")).rejects.toThrow("Validation failed");
   });
 
+  it("checkedFetch formats FastAPI 422 array detail entries into readable messages", async () => {
+    const resp = {
+      ok: false,
+      status: 422,
+      text: vi.fn().mockResolvedValue(JSON.stringify({
+        detail: [
+          { loc: ["body", "url"], msg: "Field required" },
+          { loc: ["body", "model"], msg: "String should have at least 1 character" },
+        ],
+      })),
+    };
+    fetch.mockResolvedValue(resp);
+    await expect(checkedFetch("https://api.example.com")).rejects.toThrow(/Field required.*String should/);
+  });
+
   it("fetchJson returns parsed JSON", async () => {
     const data = { id: 1 };
     const resp = { ok: true, json: vi.fn().mockResolvedValue(data) };
@@ -352,10 +377,10 @@ describe("API endpoint functions", () => {
     expect(result).toEqual({ items: [] });
   });
 
-  it("listAnalyses appends query string for non-empty params", async () => {
+  it("listAnalyses appends query string for non-empty params and omits empty/null/undefined values", async () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue([]) };
     fetch.mockResolvedValue(resp);
-    await listAnalyses({ limit: "10" });
+    await listAnalyses({ limit: "10", source: "", category: undefined, q: null });
     expect(fetch).toHaveBeenCalledWith("/api/analyses?limit=10", expect.any(Object));
   });
 

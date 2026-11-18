@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
 import { commitRewriteSummary, rewriteSummary } from "../lib/api.js";
 import { notify } from "../lib/ui.js";
 
@@ -25,6 +25,7 @@ const savedWithUndo = ref(false);
 const frozenOriginalSummary = ref(null);
 const overlayRef = ref(null);
 let generation = 0;
+let previousFocus = null;
 
 watch([() => props.open, () => props.videoId], () => {
   generation += 1;
@@ -37,14 +38,32 @@ watch([() => props.open, () => props.videoId], () => {
   frozenOriginalSummary.value = null;
 });
 
+watch(
+  () => props.open,
+  async (open, wasOpen) => {
+    if (open) {
+      if (!previousFocus && document.activeElement instanceof HTMLElement) {
+        previousFocus = document.activeElement;
+      }
+      await nextTick();
+      if (props.open) overlayRef.value?.focus();
+    } else if (wasOpen) {
+      previousFocus?.focus?.();
+      previousFocus = null;
+    }
+  },
+  { immediate: true },
+);
+
 const previewOriginalText = computed(() => props.originalOverview || "（无原总结）");
 
 onMounted(() => {
-  overlayRef.value?.focus();
   window.addEventListener("keydown", onEscape);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onEscape);
+  previousFocus?.focus?.();
+  previousFocus = null;
 });
 
 function onEscape(e) {
@@ -90,7 +109,7 @@ async function onSubmit() {
   try {
     const res = await rewriteSummary(recordId, { style: style.value, custom_prompt: customPrompt.value });
     if (generation !== currentGeneration) return;
-    if (res.status === "ok") {
+    if (res.status === "ok" && res.summary != null && (typeof res.summary !== "string" || res.summary.trim() !== "")) {
       previewSummary.value = res.summary;
       previewContent.value = typeof res.summary === "string"
         ? res.summary

@@ -9,7 +9,6 @@ and never reaches into ``models/`` directly.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import shutil
@@ -17,6 +16,11 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from core.models import VideoSummaryError
 
@@ -66,8 +70,12 @@ FUNASR_MODEL_ALIASES = {
     "iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch": "funasr-paraformer-zh",
     "SenseVoiceSmall": "funasr-sensevoice-small",
     "sensevoicesmall": "funasr-sensevoice-small",
+    "sense-voice": "funasr-sensevoice-small",
     "iic/SenseVoiceSmall": "funasr-sensevoice-small",
 }
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -81,13 +89,17 @@ class ModelSpec:
 
 def models_dir() -> Path:
     env = os.environ.get(_ENV_MODELS_DIR, "").strip()
-    root = Path(env).expanduser() if env else Path(__file__).resolve().parents[1] / "models"
+    if env:
+        candidate = Path(env).expanduser()
+        root = candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
+    else:
+        root = PROJECT_ROOT / "models"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
 
 def manifest_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "models" / MANIFEST_FILENAME
+    return PROJECT_ROOT / "models" / MANIFEST_FILENAME
 
 
 def load_manifest() -> dict[str, ModelSpec]:
@@ -290,11 +302,14 @@ def store_overview() -> dict:
     large models were installed."""
     rows = list_installed()
     total = sum(r["installed_bytes"] for r in rows)
-    total += _dir_size(funasr_cache_dir())
+    root = models_dir()
+    cache_root = root / "funasr" / "_cache"
+    if cache_root.is_dir():
+        total += _dir_size(cache_root)
     return {
         "models": rows,
         "total_bytes": total,
-        "models_dir": str(models_dir()),
+        "models_dir": str(root),
     }
 
 
@@ -321,6 +336,7 @@ def ensure(model_id: str, progress_cb=None) -> Path:
 
 def install(model_id: str, progress_cb=None) -> Path:
     """Like ensure(), but also records installing/error state for list_installed()."""
+    get_spec(model_id)  # validate before reserving _INSTALLS slot
     # Dedup: a repeat request while this model is already installing must not
     # pretend success (the model isn't on disk yet) nor queue another thread
     # behind the running (possibly hung) download's lock.
@@ -330,6 +346,7 @@ def install(model_id: str, progress_cb=None) -> Path:
             raise VideoSummaryError(
                 f"模型 {model_id} 正在安装中，请稍后重试（可用 `vidsight models list` 查看进度）。"
             )
+        _INSTALLS[model_id] = {"state": STATUS_INSTALLING, "progress": 0.0, "error": None}
 
     def _cb(current: int, total: int) -> None:
         ratio = (current / total) if total else 0.0
@@ -339,7 +356,18 @@ def install(model_id: str, progress_cb=None) -> Path:
         if progress_cb is not None:
             progress_cb(current, total)
 
-    return _ensure_installed(model_id, _cb, track=True)
+    try:
+        return _ensure_installed(model_id, _cb, track=True)
+    finally:
+        with _INSTALLS_LOCK:
+            if _INSTALLS.get(model_id, {}).get("state") == STATUS_INSTALLING:
+                _INSTALLS.pop(model_id, None)
+
+
+def _clear_stale_error(model_id: str) -> None:
+    with _INSTALLS_LOCK:
+        if _INSTALLS.get(model_id, {}).get("state") == STATUS_ERROR:
+            _INSTALLS.pop(model_id, None)
 
 
 def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
@@ -348,6 +376,7 @@ def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
         dest = model_dir(model_id)
         state = _check_dir(model_id)["status"]
         if state == STATUS_INSTALLED:
+            _clear_stale_error(model_id)
             return dest
         if state == STATUS_VERSION_MISMATCH:
             shutil.rmtree(dest, ignore_errors=True)
@@ -363,6 +392,7 @@ def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
                     f"{get_spec(model_id).size_bytes} 字节。请重试 `vidsight models install {model_id}`。"
                 )
             _write_marker(model_id, get_spec(model_id).revision)
+            _clear_stale_error(model_id)
             return dest
         except VideoSummaryError as exc:
             _mark_install_error(model_id, str(exc), track)
@@ -445,6 +475,11 @@ def _download(spec: ModelSpec, dest: Path, progress_cb) -> None:
             )
         else:
             raise VideoSummaryError(f"不支持的模型后端: {spec.backend}")
+    except ImportError as exc:
+        install_hint = "uv sync --group funasr" if spec.backend == "funasr" else "uv sync"
+        raise VideoSummaryError(
+            f"缺少安装模型 {spec.model_id} 所需的依赖（{exc.name or exc}），请先运行 `{install_hint}`。"
+        ) from exc
     finally:
         stop.set()
         thread.join(timeout=2)
@@ -473,27 +508,52 @@ def _adopt_from_hf_cache(spec: ModelSpec, dest: Path) -> bool:
 
 @contextlib.contextmanager
 def _model_file_lock(model_id: str, blocking: bool = True):
-    """Cross-process lock for a single model (a per-model flock file). Keeps the
-    old `models/.lock` name scheme so existing directories stay compatible, but
-    scoped to one model so a hung download can't block unrelated models.
+    """Cross-process lock for a single model (per-model lock file).
 
-    With blocking=False a contended lock raises VideoSummaryError instead of
-    waiting: a hung download holds the lock indefinitely, so callers that can
-    retry later (e.g. remove) must not queue behind it."""
+    Uses ``msvcrt.locking`` on Windows and ``fcntl.flock`` on POSIX so native
+    Windows hosts don't crash on ``import fcntl``. With ``blocking=False`` a
+    contended lock raises ``VideoSummaryError`` instead of waiting.
+    """
     lock_path = models_dir() / ".locks" / f"{model_id}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("w") as handle:
-        flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
-        try:
-            fcntl.flock(handle.fileno(), flags)
-        except OSError:
-            raise VideoSummaryError(
-                f"模型 {model_id} 正在被安装或更新，请稍后再试。"
-            ) from None
-        try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    with lock_path.open("a+b") as handle:
+        if os.name == "nt":
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            locked = False
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    if not blocking:
+                        raise VideoSummaryError(
+                            f"模型 {model_id} 正在被安装或更新，请稍后再试。"
+                        ) from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                if locked:
+                    handle.seek(0)
+                    with contextlib.suppress(OSError):
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+            try:
+                fcntl.flock(handle.fileno(), flags)
+            except OSError:
+                raise VideoSummaryError(
+                    f"模型 {model_id} 正在被安装或更新，请稍后再试。"
+                ) from None
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def remove(model_id: str) -> None:

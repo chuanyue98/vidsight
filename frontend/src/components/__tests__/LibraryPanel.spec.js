@@ -266,20 +266,26 @@ describe("LibraryPanel", () => {
   });
 
   it("calls exportBatch with selected ids and selected format", async () => {
-    const wrapper = await mountWithItems([item("a"), item("b")]);
-    const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
-    await batchToggle.trigger("click");
-    await wrapper.findAll(".lib-card")[0].trigger("click");
-    await wrapper.findAll(".lib-card")[1].trigger("click");
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      const wrapper = await mountWithItems([item("a"), item("b")]);
+      const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
+      await batchToggle.trigger("click");
+      await wrapper.findAll(".lib-card")[0].trigger("click");
+      await wrapper.findAll(".lib-card")[1].trigger("click");
 
-    const select = wrapper.find("select");
-    await select.setValue("srt");
-    const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出选中"));
-    await exportBtn.trigger("click");
-    await flushPromises();
+      const select = wrapper.find("select");
+      await select.setValue("srt");
+      const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出选中"));
+      await exportBtn.trigger("click");
+      await flushPromises();
 
-    expect(exportBatch).toHaveBeenCalledWith(["a", "b"], "srt");
-    expect(notify).toHaveBeenCalledWith("已导出 2 条记录", "success");
+      expect(exportBatch).toHaveBeenCalledWith(["a", "b"], "srt");
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith("已导出 2 条记录", "success");
+    } finally {
+      clickSpy.mockRestore();
+    }
   });
 
   it("notifies error when exportBatch fails", async () => {

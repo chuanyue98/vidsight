@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 import cli.__main__ as cli_main
@@ -484,8 +485,10 @@ class TestM3RemediationRegressions:
         txt_file = tmp_path / "notes.txt"
         txt_file.write_text("项目复盘会议记录。", encoding="utf-8")
 
-        # Target an invalid db directory that will fail
-        bad_db_path = "/dev/null/impossible_dir/library.db"
+        # Target an invalid db directory whose parent path is a regular file
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        bad_db_path = str(blocker / "impossible_dir" / "library.db")
         rc = summarize_cmd.main(["--transcript-file", str(txt_file), "--db-path", bad_db_path, "--local-only"])
         assert rc == 0
         out, err = capsys.readouterr()
@@ -533,13 +536,16 @@ class TestM3RemediationRegressions:
             assert "本地降级回答成功" in out_ask
 
         # 5. Summarize fallback
-        txt_file = tmp_path / "fallback_input.txt"
-        txt_file.write_text("降级总结文本内容。", encoding="utf-8")
+        audio_file = tmp_path / "fallback_input.mp3"
+        audio_file.write_bytes(b"fake-audio-bytes")
         with patch("cli.summarize.is_server_available", return_value=True), \
-             patch("httpx.Client.stream", side_effect=OSError("Server closed socket")):
-            rc_sum = summarize_cmd.main(["--transcript-file", str(txt_file)])
+             patch("httpx.Client.stream", side_effect=httpx.ConnectError("Server closed socket")) as mock_stream, \
+             patch("core.asr.transcribe_local_file", return_value=[SubtitleLine(0.0, 2.0, "降级总结文本内容。")]):
+            rc_sum = summarize_cmd.main([str(audio_file)])
             assert rc_sum == 0
+            mock_stream.assert_called_once()
             out_sum, err_sum = capsys.readouterr()
+            assert "将降级为本地直接处理" in err_sum
             assert "降级总结文本内容" in out_sum
 
     def test_summarize_sse_error_exits_1(self, capsys):

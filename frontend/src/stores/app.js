@@ -13,12 +13,13 @@ export const useAppStore = defineStore("app", () => {
   const currentlyLoadingId = ref(null);
   const libraryRefreshTick = ref(0);
 
-  const transcript = ref(null);
   const readingVideoId = ref(null);
 
   const isProofreading = ref(false);
   const proofreadingTargetId = ref(null);
   const settingsDirty = ref(false);
+  const hasEnvApiKey = ref(false);
+  const configVersion = ref(0);
 
   function refreshLibrary() { libraryRefreshTick.value++; }
 
@@ -39,8 +40,9 @@ export const useAppStore = defineStore("app", () => {
     activeScreen, currentVideoId, workbenchData,
     libraryItems, libraryTotal, chatOpen, rewriteOpen,
     currentlyLoadingId, libraryRefreshTick,
-    transcript, readingVideoId,
+    readingVideoId,
     isProofreading, proofreadingTargetId, settingsDirty,
+    hasEnvApiKey, configVersion,
     refreshLibrary, loadLibrary,
   };
 });

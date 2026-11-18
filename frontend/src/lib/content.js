@@ -2,11 +2,15 @@ export const DOCUMENT_TYPES = ["article", "answer", "note", "post", "profile"];
 
 export const PLATFORM_LABELS = {
   bilibili: "B站",
+  youtube: "YouTube",
+  Youtube: "YouTube",
+  "yt-dlp": "网页视频",
   douyin: "抖音",
   xiaohongshu: "小红书",
   twitter: "X",
   zhihu: "知乎",
   weixin: "微信",
+  netease: "网易云",
   local: "本地",
   asr: "本地",
 };
@@ -24,6 +28,7 @@ export const CATEGORY_OPTIONS = [
   "",
   "B站视频",
   "B站图文",
+  "YouTube视频",
   "抖音视频",
   "抖音图文",
   "小红书视频",
@@ -34,6 +39,7 @@ export const CATEGORY_OPTIONS = [
   "知乎回答",
   "微信文章",
   "微信动态",
+  "网易云音乐",
   "本地视频",
   "本地图文",
   "本地文章",
@@ -42,11 +48,13 @@ export const CATEGORY_OPTIONS = [
 export function computeCategory(platform, contentType, source) {
   const label = PLATFORM_LABELS[platform] || PLATFORM_LABELS[source] || platform || source || "未知";
   const ct = (contentType || "video").toLowerCase();
+  if (platform === "netease" && ct === "video") return "网易云音乐";
   if (ct === "video") return `${label}视频`;
   if (ct === "note") return `${label}图文`;
   if (ct === "article") return `${label}文章`;
   if (ct === "answer") return `${label}回答`;
   if (ct === "post") return `${label}动态`;
+  if (ct === "profile") return label === "未知" ? "个人主页" : `${label}主页`;
   return `${label}内容`;
 }
 
@@ -78,7 +86,12 @@ export const formatDuration = (s) => {
 };
 
 export const formatDate = (d) => {
-  const dt = new Date(d);
+  if (!d) return "";
+  const normalized =
+    typeof d === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(d.trim())
+      ? `${d.trim().replace(" ", "T")}Z`
+      : d;
+  const dt = new Date(normalized);
   if (isNaN(dt.getTime())) return d;
   return dt.toLocaleDateString("zh-CN", {
     month: "short",
@@ -102,12 +115,23 @@ export const firstImage = (item) =>
 
 export const displayTitle = (item) => item?.title || item?.description || "未命名记录";
 
-const URL_PATTERN = /https?:\/\/[^\s"'<>]+/i;
-const TRAILING_PUNCT = /[。）、！!？?，,；;：:」』「『~～…\s\u4e00-\u9fff\uff00-\uffef]+$/;
+const URL_PATTERN = /https?:\/\/[^\s"'<>\u4e00-\u9fff]+/i;
+const TRAILING_PUNCT = /[。、！!？?，,；;：:」』「『~～…\s\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+$/;
 
 export function extractFirstUrl(text) {
   const m = (text || "").trim().match(URL_PATTERN);
-  return m ? m[0].replace(TRAILING_PUNCT, "") : null;
+  if (!m) return null;
+  let cleaned = m[0];
+  while (true) {
+    let next = cleaned.replace(TRAILING_PUNCT, "");
+    const closeCount = (next.match(/\)/g) || []).length;
+    const openCount = (next.match(/\(/g) || []).length;
+    if (next.endsWith(")") && closeCount > openCount) {
+      next = next.slice(0, -1);
+    }
+    if (next === cleaned) return next;
+    cleaned = next;
+  }
 }
 
 // Collection-listing URL shapes the backend's /api/playlist/resolve can
@@ -127,7 +151,7 @@ export function isCollectionUrl(url) {
   const host = parsed.hostname.toLowerCase();
   const path = parsed.pathname;
   if (host === "douyin.com" || host.endsWith(".douyin.com")) {
-    return /^\/user\//.test(path);
+    return /^\/user\//.test(path) && !/(?:^|[?&])(?:modal_id|aweme_id|item_ids?)=\d+/.test(parsed.search);
   }
   if (host === "zhihu.com" || host.endsWith(".zhihu.com")) {
     // 与后端 match_collection 保持一致：link.zhihu.com 是跳转/分享域名，不识别为收藏夹

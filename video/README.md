@@ -1,54 +1,29 @@
-# Remotion video
+# Vidsight Promo Video
 
-<p align="center">
-  <a href="https://github.com/remotion-dev/logo">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/remotion-dev/logo/raw/main/animated-logo-banner-dark.apng">
-      <img alt="Animated Remotion Logo" src="https://github.com/remotion-dev/logo/raw/main/animated-logo-banner-light.gif">
-    </picture>
-  </a>
-</p>
-
-Welcome to your Remotion project!
+Remotion subproject for rendering Vidsight's showcase video (`Vidsight` composition).
 
 ## Commands
 
-**Install Dependencies**
+Install dependencies:
 
-```console
-npm i
+```bash
+npm install
 ```
 
-**Start Preview**
+Open Remotion Studio preview:
 
-```console
+```bash
 npm run dev
 ```
 
-**Render video**
+Lint and typecheck (`eslint` + `tsc`):
 
-```console
-npx remotion render
+```bash
+npm run lint
 ```
 
-**Upgrade Remotion**
+Render final MP4:
 
-```console
-npx remotion upgrade
+```bash
+npx remotion render Vidsight
 ```
-
-## Docs
-
-Get started with Remotion by reading the [fundamentals page](https://www.remotion.dev/docs/the-fundamentals).
-
-## Help
-
-We provide help on our [Discord server](https://discord.gg/6VzzNDwUwV).
-
-## Issues
-
-Found an issue with Remotion? [File an issue here](https://github.com/remotion-dev/remotion/issues/new).
-
-## License
-
-Note that for some entities a company license is needed. [Read the terms here](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md).

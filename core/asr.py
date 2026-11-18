@@ -37,6 +37,17 @@ _MAX_CACHED_WHISPER_MODELS = 2
 _FUNASR_BACKENDS = {"funasr"}
 _FUNASR_PYTHON_ENV = "VIDSIGHT_FUNASR_PYTHON"
 _WHISPER_BACKENDS = {"faster-whisper", "whisper", "openai-whisper"}
+_WHISPER_BARE_MODELS = frozenset({
+    "tiny",
+    "base",
+    "small",
+    "medium",
+    "large",
+    "large-v2",
+    "large-v3",
+    "large-v3-turbo",
+    "turbo",
+})
 _CLOUD_BACKENDS = {"cloud", "openai", "openai-asr"}
 _DEFAULT_CLOUD_ASR_MODEL = "whisper-1"
 _FUNASR_MODEL_ALIASES = {
@@ -142,7 +153,7 @@ class _FunASRWorker:
                 self._proc = None
             if self._proc is None:
                 script = '''
-import sys, json, os
+import sys, json, os, re
 
 # stdout is the request/response protocol channel: one JSON line per result.
 # funasr prints a "funasr version: x.y.z" banner to stdout on import, and its
@@ -154,7 +165,12 @@ sys.stdout = sys.stderr
 
 from pathlib import Path
 from funasr import AutoModel
+try:
+    from funasr.utils.postprocess_utils import rich_transcription_postprocess
+except Exception:
+    rich_transcription_postprocess = None
 
+_TAG_RE = re.compile(r"<\\|[^|>]+\\|>")
 model_cache = {}
 model = None
 
@@ -171,6 +187,14 @@ def get_model(model_id):
     model = model_cache[model_id]
     return model
 
+def _clean_text_fallback(text):
+    if rich_transcription_postprocess is not None:
+        try:
+            return str(rich_transcription_postprocess(text)).strip()
+        except Exception:
+            pass
+    return _TAG_RE.sub("", text).strip()
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -183,16 +207,29 @@ for line in sys.stdin:
         break
     audio = req["audio"]
     model_id = req.get("model", "paraformer-zh")
-    get_model(model_id)
-    res = model.generate(input=audio, batch_size_s=300)
+    try:
+        get_model(model_id)
+        res = model.generate(input=audio, batch_size_s=300)
+    except Exception as exc:
+        _protocol_out.write(json.dumps({"error": str(exc)}, ensure_ascii=False) + "\\n")
+        _protocol_out.flush()
+        continue
     out = []
-    for seg in res[0].get("sentence_info", []):
-        out.append({
-            "start": seg.get("start", 0) / 1000.0,
-            "end": seg.get("end", 0) / 1000.0,
-            "text": (seg.get("text") or "").strip(),
-            "speaker": seg.get("spk", 0),
-        })
+    if res and isinstance(res[0], dict):
+        segs = res[0].get("sentence_info") or []
+        for seg in segs:
+            txt = (seg.get("text") or "").strip()
+            if txt:
+                out.append({
+                    "start": seg.get("start", 0) / 1000.0,
+                    "end": seg.get("end", 0) / 1000.0,
+                    "text": txt,
+                    "speaker": seg.get("spk", 0),
+                })
+        if not out and res[0].get("text"):
+            cleaned = _clean_text_fallback(str(res[0].get("text") or ""))
+            if cleaned:
+                out.append({"start": 0.0, "end": 0.0, "text": cleaned, "speaker": 0})
     _protocol_out.write(json.dumps(out, ensure_ascii=False) + "\\n")
     _protocol_out.flush()
 '''
@@ -207,8 +244,15 @@ for line in sys.stdin:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     bufsize=1,
-                    env=dict(os.environ, MODELSCOPE_CACHE=str(funasr_cache_dir())),
+                    env={
+                        **os.environ,
+                        "MODELSCOPE_CACHE": str(funasr_cache_dir()),
+                        "PYTHONUTF8": "1",
+                        "PYTHONIOENCODING": "utf-8",
+                    },
                 )
                 self._start_stderr_drain()
 
@@ -289,13 +333,15 @@ for line in sys.stdin:
             if not line:
                 stderr = "".join(self._stderr_lines)
                 self._drop_proc()
-                raise VideoSummaryError(f"FunASR 输出为空。{stderr[:200]}")
+                raise VideoSummaryError(f"FunASR 输出为空。{stderr[-500:]}")
             try:
                 data = json.loads(line)
+                if isinstance(data, dict) and "error" in data:
+                    raise VideoSummaryError(f"FunASR 转写失败: {data['error']}")
                 if not isinstance(data, list):
                     raise ValueError("expected list")
                 return data
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, ValueError) as exc:
                 raise VideoSummaryError(f"FunASR 输出解析失败: {exc}") from exc
 
     def close(self) -> None:
@@ -362,8 +408,10 @@ def select_asr_model(
     model: str | None = None,
 ) -> str:
     if model:
-        if backend == "funasr" and model in {"tiny", "base", "small", "medium", "large", "large-v3", "large-v2"}:
+        if backend == "funasr" and model in _WHISPER_BARE_MODELS:
             return _FUNASR_FALLBACK_MODEL
+        if backend == "cloud" and model in _WHISPER_BARE_MODELS:
+            return _DEFAULT_CLOUD_ASR_MODEL
         return model
     if backend == "funasr":
         return "paraformer-zh"
@@ -388,7 +436,7 @@ def transcribe_audio(
     model: str,
     language: str,
     progress_callback=None,
-    backend: str = "faster-whisper",
+    backend: str = "",
     api_base: str = "",
     api_key: str = "",
 ) -> list[SubtitleLine]:
@@ -398,12 +446,13 @@ def transcribe_audio(
     work_dir_path = Path(work_dir)
     work_dir_path.mkdir(parents=True, exist_ok=True)
 
-    backend = normalize_backend(backend)
+    backend = normalize_backend(backend or os.environ.get("VIDSIGHT_ASR") or "faster-whisper")
     if backend == "funasr":
         return transcribe_with_funasr(audio_path, work_dir_path, language, progress_callback, model)
     if backend == "cloud":
+        cloud_model = _DEFAULT_CLOUD_ASR_MODEL if (model or "").strip().lower() in _WHISPER_BARE_MODELS else model
         return transcribe_with_cloud_asr(
-            audio_path, work_dir_path, language, progress_callback, model, api_base, api_key
+            audio_path, work_dir_path, language, progress_callback, cloud_model, api_base, api_key
         )
     whisper = get_whisper_model(model, progress_callback)
     segments, info = whisper.transcribe(
@@ -502,6 +551,8 @@ def get_whisper_model(model: str, progress_callback=None) -> Any:
 
 def resolve_funasr_model(model: str) -> str:
     key = (model or "").strip().lower()
+    if key in _WHISPER_BARE_MODELS:
+        return _FUNASR_FALLBACK_MODEL
     return _FUNASR_MODEL_ALIASES.get(key, model)
 
 
@@ -533,7 +584,7 @@ def transcribe_with_funasr(
         for item in payload
         if item.get("text")
     ]
-    transcript = "\n".join(_convert_to_simplified(item["text"]) for item in payload)
+    transcript = "\n".join(line.text for line in lines)
     transcript_path = work_dir_path / f"{audio_path.stem}.txt"
     transcript_path.write_text(transcript, encoding="utf-8")
     return lines
@@ -639,7 +690,7 @@ def transcribe_video_url(
     model: str = "base",
     language: str = "Chinese",
     progress_callback=None,
-    backend: str = "faster-whisper",
+    backend: str = "",
     api_base: str = "",
     api_key: str = "",
 ) -> list[SubtitleLine]:
@@ -673,7 +724,7 @@ def transcribe_local_file(
     model: str = "base",
     language: str = "Chinese",
     progress_callback=None,
-    backend: str = "faster-whisper",
+    backend: str = "",
     api_base: str = "",
     api_key: str = "",
 ) -> list[SubtitleLine]:

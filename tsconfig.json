@@ -8,10 +8,7 @@
     "jsx": "preserve",
     "strict": true,
     "noEmit": true,
-    "skipLibCheck": true,
-    "paths": {
-      "@/*": ["./frontend/src/*"]
-    }
+    "skipLibCheck": true
   },
   "include": ["frontend/src/**/*.js", "frontend/src/**/*.vue"]
 }

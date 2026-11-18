@@ -10,7 +10,13 @@ from typing import Any
 
 from core import VideoSummaryError, build_ytdlp_metadata_command
 from core.models import SubtitleLine
-from core.net import yt_dlp_command
+from core.net import (
+    MAX_TEXT_FETCH_BYTES,
+    check_url_safety,
+    decode_text_bytes,
+    read_limited_response_bytes,
+    yt_dlp_command,
+)
 from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_subtitles
 
 from ..base import ContentInfo, ContentItem
@@ -88,11 +94,19 @@ def _extract_subtitles_from_metadata(
                     raw_content = desc["data"]
                 elif "url" in desc and desc["url"]:
                     sub_url = desc["url"]
-                    req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
                     try:
+                        check_url_safety(sub_url)
+                        req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
                         with urllib.request.urlopen(req, timeout=15) as resp:
-                            charset = resp.headers.get_content_charset() or "utf-8"
-                            raw_content = resp.read().decode(charset, errors="replace")
+                            raw_bytes = read_limited_response_bytes(
+                                resp,
+                                sub_url,
+                                max_bytes=MAX_TEXT_FETCH_BYTES,
+                            )
+                            raw_content = decode_text_bytes(
+                                raw_bytes,
+                                resp.headers.get_content_charset(),
+                            )
                     except Exception as exc:
                         logger.warning("Failed to fetch subtitle from %s: %s", sub_url, exc)
                         continue
@@ -123,7 +137,16 @@ def _extract_subtitles_from_metadata(
     return None, None
 
 
+def _safe_duration(raw_dur: Any) -> int | None:
+    if isinstance(raw_dur, bool):
+        return None
+    if isinstance(raw_dur, (int, float)) and raw_dur >= 0:
+        return int(raw_dur)
+    return None
+
+
 def extract(url: str) -> ContentItem:
+    check_url_safety(url)
     user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     command = build_ytdlp_metadata_command(url, user_agent=user_agent)
     try:
@@ -132,6 +155,8 @@ def extract(url: str) -> ContentItem:
             check=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
     except subprocess.CalledProcessError as exc:
@@ -147,6 +172,11 @@ def extract(url: str) -> ContentItem:
 
     title = data.get("title") or data.get("fulltitle") or "未命名视频"
     webpage_url = data.get("webpage_url") or url
+    embed_url = data.get("embed_url")
+    if not embed_url and (data.get("extractor_key") or "").lower() == "youtube" and data.get("id"):
+        embed_url = f"https://www.youtube.com/embed/{data['id']}"
+    if not embed_url:
+        embed_url = webpage_url
     info = ContentInfo(
         title=title,
         content_type="video",
@@ -154,8 +184,9 @@ def extract(url: str) -> ContentItem:
         author=data.get("uploader") or data.get("channel"),
         owner=data.get("uploader") or data.get("channel"),
         description=data.get("description"),
-        duration=data.get("duration"),
-        embed_url=data.get("embed_url") or webpage_url,
+        pic=data.get("thumbnail"),
+        duration=_safe_duration(data.get("duration")),
+        embed_url=embed_url,
         metadata={
             "extractor": data.get("extractor"),
             "extractor_key": data.get("extractor_key"),
@@ -190,6 +221,7 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
     """Return a flat list of playlist entries via yt-dlp --flat-playlist."""
     if not match(url):
         raise VideoSummaryError("播放列表链接必须是 http(s) 地址。")
+    check_url_safety(url)
     user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     command = [
         *yt_dlp_command(),
@@ -206,6 +238,8 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
             check=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
     except subprocess.CalledProcessError as exc:
@@ -225,7 +259,7 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
         items.append({
             "title": data.get("title") or data.get("url") or "未命名",
             "url": data.get("url") or data.get("webpage_url") or "",
-            "duration": data.get("duration"),
+            "duration": _safe_duration(data.get("duration")),
             "thumbnail": data.get("thumbnail"),
             "platform": data.get("extractor_key") or data.get("extractor") or "yt-dlp",
             "external_id": str(data["id"]) if data.get("id") else None,

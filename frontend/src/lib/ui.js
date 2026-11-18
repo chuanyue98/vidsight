@@ -28,44 +28,73 @@ export function notify(msg, type = "info") {
 // 同时附加 decoding/fetchpriority 提示，避免解码阻塞主线程、降低图片与
 // 主任务的竞争。jsdom / 无 IO 环境回退为立即设置 src（与 SettingsPanel
 // 的既有约定一致），保证测试与老浏览器兼容。
+let sharedLazyIO = null;
+const lazyCallbacks = new WeakMap();
+
+function getSharedLazyObserver() {
+    if (!sharedLazyIO && typeof IntersectionObserver !== "undefined") {
+        sharedLazyIO = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) {
+                        const el = entry.target;
+                        const src = lazyCallbacks.get(el);
+                        if (src) el.setAttribute("src", src);
+                        sharedLazyIO.unobserve(el);
+                        lazyCallbacks.delete(el);
+                    }
+                }
+            },
+            { rootMargin: "200px 0px" },
+        );
+    }
+    return sharedLazyIO;
+}
+
 export const vLazyImg = {
     mounted(el, binding) {
         el.setAttribute("loading", "lazy");
         el.setAttribute("decoding", "async");
         el.setAttribute("fetchpriority", "low");
         const src = binding.value;
-        if (typeof IntersectionObserver === "undefined") {
+        const io = getSharedLazyObserver();
+        if (!io) {
             if (src) el.setAttribute("src", src);
             return;
         }
         el._lazySrc = src;
-        const io = new IntersectionObserver(
-            (entries) => {
-                for (const entry of entries) {
-                    if (entry.isIntersecting) {
-                        if (el._lazySrc) el.setAttribute("src", el._lazySrc);
-                        io.unobserve(el);
-                    }
-                }
-            },
-            { rootMargin: "200px 0px" },
-        );
-        el._lazyIO = io;
-        io.observe(el);
+        if (src) {
+            lazyCallbacks.set(el, src);
+            io.observe(el);
+        }
     },
     updated(el, binding) {
-        // 列表用稳定 key（如 item.id），数据刷新后 DOM 复用、不会重新挂载；
-        // 封面 URL 变化时在此拾取新值（未加载的等滚到时用新值，已加载的
-        // 直接更新），避免旧封面残留。
         if (binding.value === el._lazySrc) return;
         el._lazySrc = binding.value;
-        if (el.getAttribute("src")) {
+        const io = getSharedLazyObserver();
+        if (!io) {
+            if (binding.value) el.setAttribute("src", binding.value);
+            else el.removeAttribute("src");
+            return;
+        }
+        if (lazyCallbacks.has(el)) {
+            if (binding.value) {
+                lazyCallbacks.set(el, binding.value);
+            } else {
+                io.unobserve(el);
+                lazyCallbacks.delete(el);
+            }
+        } else if (binding.value && !el.getAttribute("src")) {
+            lazyCallbacks.set(el, binding.value);
+            io.observe(el);
+        } else if (el.getAttribute("src")) {
             if (binding.value) el.setAttribute("src", binding.value);
             else el.removeAttribute("src");
         }
     },
     unmounted(el) {
-        el._lazyIO?.disconnect();
+        if (sharedLazyIO) sharedLazyIO.unobserve(el);
+        lazyCallbacks.delete(el);
     },
 };
 
@@ -122,8 +151,10 @@ export function confirmDialog({ title = "确认操作", message = "此操作不�
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
     if (okBtn) { okBtn.textContent = okText; okBtn.classList.toggle("danger", danger); }
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     modal.classList.remove("hidden");
-    setInertExcept(modal, true);    const promise = new Promise(resolve => {
+    setInertExcept(modal, true);
+    const promise = new Promise(resolve => {
         const finish = (value) => {
             modal.classList.add("hidden");
             setInertExcept(modal, false);
@@ -132,13 +163,19 @@ export function confirmDialog({ title = "确认操作", message = "此操作不�
             modal.removeEventListener("click", onBackdrop);
             document.removeEventListener("keydown", onKeydown, true);
             if (currentDialogPromise === promise) currentDialogPromise = null;
+            if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
             resolve(value);
         };
         const onCancel = () => finish(false);
         const onOk = () => finish(true);
         const onBackdrop = (e) => { if (e.target === modal) finish(false); };
         const onKeydown = (e) => {
-            if (e.key === "Escape") { finish(false); return; }
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                finish(false);
+                return;
+            }
         };
         cancelBtn?.addEventListener("click", onCancel);
         okBtn?.addEventListener("click", onOk);

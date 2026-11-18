@@ -66,7 +66,6 @@ def config():
         use_llm=True,
         allow_archive=False,
         sync_on_complete=False,
-        skip_cleanup=False,
     )
 
 
@@ -668,11 +667,17 @@ class TestAnalyzeUrlAsrProgress:
         def fake_run_remote_asr(content, entry_id, config, progress_callback, download_callback=None):
             for pct in [0.1, 0.3, 0.5, 0.7, 0.9]:
                 progress_callback(pct * 10, 10.0)
-                time.sleep(0.3)
+                time.sleep(0.03)
             return [SubtitleLine(text="hello", start=0, end=100)], None
+
+        orig_sleep = __import__("asyncio").sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0.01)
 
         with (
             patch.object(service, "_run_remote_asr", side_effect=fake_run_remote_asr),
+            patch("web.analysis.asyncio.sleep", side_effect=fast_sleep),
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
         ):
             events = [e async for e in service.analyze_url(config, MagicMock())]
@@ -690,16 +695,23 @@ class TestAnalyzeUrlAsrProgress:
         def fake_run_remote_asr(content, entry_id, config, progress_callback, download_callback=None):
             for pct in [0.2, 0.4, 0.6, 0.8]:
                 progress_callback(pct * 10, 10.0)
-                time.sleep(0.3)
+                time.sleep(0.03)
             return [SubtitleLine(text="hello", start=0, end=100)], None
+
+        orig_sleep = __import__("asyncio").sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0.01)
 
         with (
             patch.object(service, "_run_remote_asr", side_effect=fake_run_remote_asr),
+            patch("web.analysis.asyncio.sleep", side_effect=fast_sleep),
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
         ):
             events = [e async for e in service.analyze_url(config, MagicMock())]
 
         progress_events = [e for e in events if "asr_progress" in e]
+        assert len(progress_events) >= 2
         values = [e["asr_progress"] for e in progress_events]
         for i in range(1, len(values)):
             assert values[i] >= values[i - 1]
@@ -712,11 +724,17 @@ class TestAnalyzeUrlAsrProgress:
             if download_callback:
                 for cur in [1000, 3000, 5000]:
                     download_callback(cur, 5000)
-                    time.sleep(0.3)
+                    time.sleep(0.03)
             return [SubtitleLine(text="hello", start=0, end=100)], None
+
+        orig_sleep = __import__("asyncio").sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0.01)
 
         with (
             patch.object(service, "_run_remote_asr", side_effect=fake_run_remote_asr),
+            patch("web.analysis.asyncio.sleep", side_effect=fast_sleep),
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
         ):
             events = [e async for e in service.analyze_url(config, MagicMock())]
@@ -737,12 +755,18 @@ class TestAnalyzeLocalFileAsrProgress:
         def fake_run_local_asr(file_path, config, progress_callback):
             for pct in [0.1, 0.3, 0.5, 0.7, 0.9]:
                 progress_callback(pct * 10, 10.0)
-                time.sleep(0.3)
+                time.sleep(0.03)
             return [SubtitleLine(text="hello", start=0, end=50)]
+
+        orig_sleep = __import__("asyncio").sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0.01)
 
         with (
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
             patch.object(service, "_run_local_asr", side_effect=fake_run_local_asr),
+            patch("web.analysis.asyncio.sleep", side_effect=fast_sleep),
         ):
             events = [e async for e in service.analyze_local_file(
                 file_path=file_path,
@@ -766,12 +790,18 @@ class TestAnalyzeLocalFileAsrProgress:
         def fake_run_local_asr(file_path, config, progress_callback):
             for pct in [0.2, 0.4, 0.6, 0.8]:
                 progress_callback(pct * 10, 10.0)
-                time.sleep(0.3)
+                time.sleep(0.03)
             return [SubtitleLine(text="hello", start=0, end=50)]
+
+        orig_sleep = __import__("asyncio").sleep
+
+        async def fast_sleep(_delay):
+            await orig_sleep(0.01)
 
         with (
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
             patch.object(service, "_run_local_asr", side_effect=fake_run_local_asr),
+            patch("web.analysis.asyncio.sleep", side_effect=fast_sleep),
         ):
             events = [e async for e in service.analyze_local_file(
                 file_path=file_path,

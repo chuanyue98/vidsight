@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from core import normalize_url
+from core.net import check_url_safety
 
 from .extractors import douyin, zhihu
 
@@ -18,6 +19,7 @@ def resolve_collection(url: str, raw_cookies: str | None = None) -> list[dict[st
     """Return a flat list of {title, url, duration, thumbnail, platform}
     dicts for a collection-listing URL, or None if no extractor claims it."""
     normalized = normalize_url(url)
+    check_url_safety(normalized)
     for extractor in COLLECTION_EXTRACTORS:
         match_fn = getattr(extractor, "match_collection", None)
         extract_fn = getattr(extractor, "extract_collection", None)

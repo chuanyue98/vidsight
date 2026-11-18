@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   categoryLabel,
   displayTitle,
@@ -21,6 +21,7 @@ const emit = defineEmits(["open", "toggle-select", "filter-keyword", "delete"]);
 
 const imageUrl = computed(() => firstImage(props.item));
 const imgError = ref(false);
+watch(imageUrl, () => { imgError.value = false; });
 function onImgError() {
   imgError.value = true;
   notifyImageLoadFailed();
@@ -58,10 +59,11 @@ function openExport(format) {
     :class="{ 'is-document': isDocumentItem(item) }"
     style="cursor: pointer; position: relative;"
     role="button"
+    :aria-label="displayTitle(item)"
     :tabindex="0"
     @click="onCardClick"
-    @keydown.enter="onCardClick"
-    @keydown.space.prevent="onCardClick"
+    @keydown.enter="(e) => e.target === e.currentTarget && onCardClick()"
+    @keydown.space="(e) => { if (e.target === e.currentTarget) { e.preventDefault(); onCardClick(); } }"
   >
     <div class="thumb">
       <img
@@ -88,6 +90,7 @@ function openExport(format) {
           type="checkbox"
           class="lib-item-check"
           :checked="selected"
+          :aria-label="`选择 ${displayTitle(item)}`"
           style="width:18px; height:18px; cursor:pointer;"
           @click.stop="emit('toggle-select')"
         >
@@ -99,6 +102,7 @@ function openExport(format) {
         <button
           class="lib-action-btn"
           title="原文"
+          aria-label="原文"
           @click.stop="() => openUrl(props.item.source_url || props.item.embed_url)"
         >
           <span
@@ -109,6 +113,7 @@ function openExport(format) {
         <button
           class="lib-action-btn"
           title="导出 Markdown"
+          aria-label="导出 Markdown"
           @click.stop="openExport('markdown')"
         >
           <span
@@ -119,6 +124,7 @@ function openExport(format) {
         <button
           class="lib-action-btn"
           title="导出字幕"
+          aria-label="导出字幕"
           @click.stop="openExport('srt')"
         >
           <span
@@ -129,6 +135,7 @@ function openExport(format) {
         <button
           class="lib-action-btn"
           title="导出文本"
+          aria-label="导出文本"
           @click.stop="openExport('text')"
         >
           <span
@@ -139,6 +146,7 @@ function openExport(format) {
         <button
           class="lib-action-btn"
           title="删除"
+          aria-label="删除"
           @click.stop="emit('delete', item.id)"
         >
           <span
@@ -161,6 +169,7 @@ function openExport(format) {
     <div
       v-if="overview"
       class="rp"
+      :class="{ expanded }"
       @click.stop="expanded = !expanded"
     >
       {{ displayText }}

@@ -11,6 +11,9 @@ import { reportError } from "../lib/debug.js";
 import { useAppStore } from "../stores/app.js";
 import { debounce } from "../lib/debounce.js";
 
+const props = defineProps({
+  active: { type: Boolean, default: false },
+});
 const store = useAppStore();
 const emit = defineEmits(["open", "changed"]);
 const searchInputRef = ref(null);
@@ -92,6 +95,9 @@ async function loadMore() {
   }
 }
 
+watch(() => props.active, (active) => {
+  if (active) load();
+}, { immediate: true });
 watch(() => store.libraryRefreshTick, load);
 watch([platform, category, dateRange], load);
 
@@ -376,6 +382,9 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       <option value="bilibili">
         B站
       </option>
+      <option value="youtube">
+        YouTube
+      </option>
       <option value="douyin">
         抖音
       </option>
@@ -390,6 +399,9 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       </option>
       <option value="weixin">
         微信
+      </option>
+      <option value="netease">
+        网易云音乐
       </option>
       <option value="asr">
         本地转写

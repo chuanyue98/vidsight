@@ -9,6 +9,14 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _read_http_error(exc: urllib.error.HTTPError) -> str:
+    try:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        body = ""
+    return f"HTTP {exc.code}: {body[:400]}" if body else f"HTTP {exc.code}"
+
+
 def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
     api_key = api_key.strip()
     parent_id = parent_id.strip().replace("-", "")
@@ -72,14 +80,15 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
             }
         })
         for chap in chapters[:30]:
-            ts = chap.get("timestamp") or "00:00"
+            ts = (chap.get("timestamp") or "").strip()
             c_title = chap.get("title") or "Untitled"
             c_sum = chap.get("summary") or ""
+            heading_text = f"[{ts}] {c_title}" if ts else c_title
             children.append({
                 "object": "block",
                 "type": "heading_3",
                 "heading_3": {
-                    "rich_text": [{"type": "text", "text": {"content": f"[{ts}] {c_title}"}}]
+                    "rich_text": [{"type": "text", "text": {"content": heading_text}}]
                 }
             })
             if c_sum:
@@ -136,7 +145,9 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
             res_data = json.loads(res.read().decode("utf-8"))
             return res_data.get("url") or "Success"
     except urllib.error.HTTPError as exc:
-        logger.info(f"Notion DB parent sync failed (code={exc.code}), trying Page parent fallback...")
+        if exc.code not in (400, 404):
+            raise Exception(f"Notion sync failed: {_read_http_error(exc)}") from exc
+        logger.info("Notion DB parent sync failed (code=%s), trying Page parent fallback...", exc.code)
         body_page = {
             "parent": {"page_id": parent_id},
             "properties": {
@@ -156,5 +167,7 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
             with urllib.request.urlopen(req_page, timeout=15) as res:
                 res_data = json.loads(res.read().decode("utf-8"))
                 return res_data.get("url") or "Success"
+        except urllib.error.HTTPError as exc2:
+            raise Exception(f"Notion sync failed: {_read_http_error(exc2)}") from exc2
         except urllib.error.URLError as exc2:
             raise Exception(f"Notion sync failed: {exc2}") from exc2

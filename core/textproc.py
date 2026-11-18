@@ -10,10 +10,23 @@ import html
 import math
 import os
 import re
+import urllib.parse
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from core.models import SubtitleLine, VideoSummaryError
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+_HWS_RE = re.compile(r"[ \t]+")
+_EXTRACT_URL_RE = re.compile(r"https?://[^\s\u4e00-\u9fff]+")
+_TRAILING_SHARE_PUNCT_RE = re.compile(r"[。、！!？?，,；;：:」』「『~～…\u3000-\u303f\uff00-\uffef]+$")
+_ESCAPED_URL_CHARS_RE = re.compile(r"\\([?&=/#:])")
+_SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])\s*|\n+")
+_COMMA_SPLIT_RE = re.compile(r"(?<=[,.，])\s*")
+_ZH_BLOCK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]{2,}")
 
 STOPWORDS = {
     "一个",
@@ -58,9 +71,9 @@ STOPWORDS = {
 
 
 def clean_text(value: str) -> str:
+    value = _TAG_RE.sub("", value)
     value = html.unescape(value)
-    value = re.sub(r"<[^>]+>", "", value)
-    value = re.sub(r"\s+", " ", value)
+    value = _WS_RE.sub(" ", value)
     return value.strip()
 
 
@@ -193,27 +206,36 @@ def normalize_url(url: str) -> str:
     url = url.strip()
 
     # 尝试从复杂的分享文本中提取真正的 URL (以 http 开头，直到空格或中文结束)
-    match = re.search(r'https?://[^\s一-龥]+', url)
+    match = _EXTRACT_URL_RE.search(url)
     if match:
         url = match.group(0)
+        while True:
+            stripped = _TRAILING_SHARE_PUNCT_RE.sub("", url)
+            if stripped.endswith(")") and stripped.count(")") > stripped.count("("):
+                stripped = stripped[:-1]
+            if stripped == url:
+                break
+            url = stripped
 
     # 处理从终端复制时可能带有的反斜杠转义
-    url = re.sub(r"\\([?&=/#:])", r"\1", url)
+    url = _ESCAPED_URL_CHARS_RE.sub(r"\1", url)
     return url
 
 
 def is_douyin_url(url: str) -> bool:
-    import urllib.parse
     try:
-        host = (urllib.parse.urlparse(url).hostname or "").lower()
-        return host == "douyin.com" or host.endswith(".douyin.com")
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme in ("http", "https") and any(
+            host == d or host.endswith("." + d) for d in ("douyin.com", "iesdouyin.com")
+        )
     except ValueError:
         return False
 
 
 def format_time(seconds: float) -> str:
-    seconds = int(seconds)
-    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+    total = max(0, int(seconds))
+    return f"{total // 60:02d}:{total % 60:02d}"
 
 
 def transcript_lines_to_text(lines: list[SubtitleLine]) -> str:
@@ -247,26 +269,34 @@ def transcript_lines_to_prompt_text(lines: list[SubtitleLine]) -> str:
 
 
 def load_transcript_file(path: str) -> list[SubtitleLine]:
-    with open(path, "r", encoding="utf-8") as handle:
-        text = clean_text(handle.read())
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        raw = handle.read()
+    suffix = Path(path).suffix.lower()
+    if suffix in {".vtt", ".srt"}:
+        lines = parse_vtt_subtitles(raw)
+        if not lines:
+            raise VideoSummaryError("转写文本为空。")
+        return lines
+    normalized_lines = [_HWS_RE.sub(" ", ln).strip() for ln in raw.splitlines()]
+    text = "\n".join(ln for ln in normalized_lines if ln)
     if not text:
         raise VideoSummaryError("转写文本为空。")
     return [SubtitleLine(start=0, end=0, text=text)]
 
 
 def split_sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[。！？!?；;])\s*|\n+", text)
-    sentences = [clean_text(part) for part in parts if clean_text(part)]
+    parts = _SENT_SPLIT_RE.split(text)
+    sentences = [cleaned for part in parts if (cleaned := clean_text(part))]
     if len(sentences) <= 1:
-        sentences = [s for s in re.split(r"(?<=[,.，])\s*", text) if clean_text(s)]
+        sentences = [cleaned for s in _COMMA_SPLIT_RE.split(text) if (cleaned := clean_text(s))]
     return sentences
 
 
 def tokenize(text: str) -> list[str]:
     chinese: list[str] = []
-    for block in re.findall(r"[一-鿿]{2,}", text):
+    for block in _ZH_BLOCK_RE.findall(text):
         chinese.extend(block[idx : idx + 2] for idx in range(0, max(0, len(block) - 1)))
-    latin = re.findall(r"[A-Za-z][A-Za-z0-9_+-]{2,}", text.lower())
+    latin = _LATIN_WORD_RE.findall(text.lower())
     tokens = chinese + latin
     return [token for token in tokens if token not in STOPWORDS]
 
@@ -317,7 +347,7 @@ def summarize(lines: list[SubtitleLine], bullet_count: int, video_duration: int 
 def extract_keywords(text: str, limit: int = 12) -> list[str]:
     bad_edges = set("的一是在有和与或及就都很也从到把被让对为以会能要个")
     candidates: Counter[str] = Counter()
-    for block in re.findall(r"[一-鿿]{2,}", text):
+    for block in _ZH_BLOCK_RE.findall(text):
         for size in range(2, min(4, len(block)) + 1):
             for idx in range(0, len(block) - size + 1):
                 phrase = block[idx : idx + size]
@@ -326,7 +356,7 @@ def extract_keywords(text: str, limit: int = 12) -> list[str]:
                 if phrase in STOPWORDS:
                     continue
                 candidates[phrase] += 1
-    for word in re.findall(r"[A-Za-z][A-Za-z0-9_+-]{2,}", text):
+    for word in _LATIN_WORD_RE.findall(text):
         candidates[word] += 1
 
     ranked = sorted(

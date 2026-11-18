@@ -61,7 +61,11 @@ def cmd_list(argv: list[str]) -> int:
             f"{STATUS_LABELS.get(r['status'], r['status']):<10} "
             f"{_fmt_bytes(r['installed_bytes'])}{error}"
         )
-    print(f"\n合计: {_fmt_bytes(total)}   模型目录: {models_store.models_dir()}")
+    root = models_store.models_dir()
+    cache_root = root / "funasr" / "_cache"
+    if cache_root.is_dir():
+        total += models_store._dir_size(cache_root)
+    print(f"\n合计: {_fmt_bytes(total)}   模型目录: {root}")
     return 0
 
 
@@ -71,7 +75,8 @@ def cmd_install(argv: list[str]) -> int:
     parser.add_argument("--all", action="store_true", help="安装清单中的所有模型")
     args = parser.parse_args(argv)
     if args.all:
-        ids = list(models_store.load_manifest())
+        manifest = models_store.load_manifest()
+        ids = models_store._ordered_manifest_ids(manifest)
     elif args.ids:
         ids = args.ids
     else:

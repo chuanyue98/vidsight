@@ -43,7 +43,7 @@ npm run dev
 | `web/app.py` | FastAPI 路由、SSE、静态文件托管 |
 | `web/analysis.py` | URL / 本地文件分析编排 |
 | `core/asr.py` | 语音转写（faster-whisper / funasr / 云端） |
-| `core/textproc.py` | LLM 摘要、关键词、章节生成 |
+| `core/textproc.py` | URL 规范化、文本清洗、本地抽取式摘要（LLM 摘要见 `web/summarization.py`） |
 | `frontend/src/stores/app.js` | Pinia 全局状态 |
 | `frontend/src/lib/api.js` | 前端 API 封装 |
 
@@ -53,7 +53,7 @@ npm run dev
 
 ## 功能
 
-- 支持 B 站、抖音、小红书、知乎、微信、X/Twitter，以及 `yt-dlp` 可解析的公开视频链接。
+- 支持 B 站、抖音、小红书、知乎、微信、网易云音乐、X/Twitter，以及 `yt-dlp` 可解析的公开视频链接。
 - 支持本地音视频上传，通过 `faster-whisper` 做本地 ASR 转写。
 - 支持图文内容，按原文顺序保留标题、段落和图片块。
 - 支持结构化总结、关键词、章节/目录、原文细读，以及字幕（SRT/VTT）、纯文本和 Markdown 导出。
@@ -178,7 +178,11 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_LOG_LEVEL` | `INFO` | 后端日志等级 |
 | `VIDSIGHT_ASR_DEVICE` | `auto` | Faster Whisper 运行设备 |
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `auto` | Faster Whisper compute type |
+| `DEEPSEEK_API_KEY` | 无 | 默认 DeepSeek API Base 的服务端兜底 LLM Key（仅在未自定义 `api_base` 时使用） |
+| `OPENAI_API_KEY` | 无 | CLI `ask` / `summarize` 对自定义 OpenAI 兼容 `api_base` 的 Key 回退 |
 | `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
+| `VIDSIGHT_AGENT_TOKEN` | 无 | 可选的 Agent API (`/api/agent/*`) Bearer 鉴权 token |
+| `VIDSIGHT_BASE_URL` / `VIDSIGHT_SERVER_URL` | `http://127.0.0.1:8527` | CLI 与 Agent Skill 连接运行中服务端的地址（`VIDSIGHT_SERVER_URL` 优先） |
 | `VIDSIGHT_MODELS_DIR` | `models/` | 本地 ASR 模型库目录（可覆盖） |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
@@ -194,13 +198,19 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 .
 ├── serve                      # Web 服务启动入口
 ├── vidsight                   # CLI 启动入口
-├── core/                      # 转写、下载、摘要、导出等共享逻辑
+├── cli/                       # CLI 入口（summarize/download/transcribe/ask/list/search/export/models）
+├── core/                      # 转写、下载、模型库、摘要、导出等共享逻辑
+│   └── models_store.py        # 统一 ASR 模型管理与完整性校验
 ├── platforms/                 # 各平台内容解析适配器
+├── models/
+│   └── manifest.json          # ASR 模型清单
 ├── web/
 │   ├── app.py                 # FastAPI 路由、SSE、静态文件托管
+│   ├── agent.py               # Agent 异步任务 API (/api/agent/*) 与 JobManager
 │   ├── analysis.py            # URL 和本地文件分析编排服务
 │   ├── library.py             # SQLite 内容库和归档持久化
-│   ├── summarization.py       # LLM / 本地摘要逻辑
+│   ├── schemas.py             # Pydantic 请求模型、path/SSRF 校验
+│   ├── summarization.py       # LLM / 本地摘要、问答、改写、字幕校对
 │   ├── sync/                  # 笔记同步适配器（Notion / Obsidian / 飞书）
 │   │   ├── __init__.py
 │   │   ├── notion.py
@@ -210,7 +220,7 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 ├── frontend/
 │   └── src/
 │       ├── App.vue            # Vue 页面壳层
-│       ├── components/        # Vue 组件
+│       ├── components/        # Vue 组件（含 TranscriptPanel.vue、ReadingPanel.vue 等）
 │       ├── stores/
 │       │   └── app.js         # Pinia 全局状态（替代 bridge 单例）
 │       ├── lib/
@@ -297,8 +307,12 @@ npm run build
 
 CI 会运行：
 
-- `uv run pytest`
+- `uv run ruff check . --select F,E9,I`
+- `uv run pytest --cov --cov-report=term --cov-report=html`
 - `npm ci`
+- `npm run lint`
+- `npm run typecheck`
+- `npm run test`
 - `npm run build`
 
 ## 开发提示

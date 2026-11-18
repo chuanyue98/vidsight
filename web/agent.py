@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import hashlib
 import logging
@@ -34,6 +35,8 @@ from web.schemas import (
     DEFAULT_ASR_BACKEND,
     DEFAULT_ASR_LANGUAGE,
     DEFAULT_ASR_MODEL,
+    DEFAULT_CHUNK_CHARS,
+    DEFAULT_MAX_INPUT_CHARS,
     DEFAULT_MODEL,
     AnalyzeRequest,
     analyze_request_from_form,
@@ -72,7 +75,9 @@ async def stream_upload_to_tempfile(
     written = 0
     temp_file_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        with tempfile.NamedTemporaryFile(
+            delete=False, prefix="vidsight-upload-", suffix=suffix
+        ) as tmp:
             temp_file_path = Path(tmp.name)
             while chunk := await file.read(_UPLOAD_CHUNK_BYTES):
                 written += len(chunk)
@@ -82,7 +87,8 @@ async def stream_upload_to_tempfile(
                 tmp.write(chunk)
     except BaseException:
         if temp_file_path is not None:
-            temp_file_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                temp_file_path.unlink(missing_ok=True)
         raise
     return temp_file_path, digest
 
@@ -227,7 +233,6 @@ class JobManager:
     def submit_job(
         self,
         config: AnalyzeRequest,
-        local_file_bytes: bytes | None = None,
         local_file_path: Path | None = None,
         digest: "hashlib._Hash | None" = None,
     ) -> str:
@@ -249,7 +254,7 @@ class JobManager:
         }
         self._persist(job_id)
         task = asyncio.create_task(
-            self._run_job(job_id, config, local_file_bytes, local_file_path, digest)
+            self._run_job(job_id, config, local_file_path, digest)
         )
         self._active_tasks[job_id] = task
         def on_done(task):
@@ -257,7 +262,8 @@ class JobManager:
             self._started_jobs.discard(job_id)
             _handle_active_task_done(task, self._active_tasks, job_id)
             if not started and local_file_path is not None:
-                local_file_path.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    local_file_path.unlink(missing_ok=True)
 
         task.add_done_callback(on_done)
         return job_id
@@ -297,10 +303,22 @@ class JobManager:
         from web.library import load_job
         return load_job(job_id, self._db_path)
 
+    async def aget_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        if "get_job" in self.__dict__:
+            return self.get_job(job_id)
+        self.clean_old_jobs()
+        job = self._jobs.get(job_id)
+        if job is not None:
+            return job
+        if self._db_path is None:
+            return None
+        from web.library import load_job
+        return await run_in_threadpool(load_job, job_id, self._db_path)
+
     async def cancel_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         job = self._jobs.get(job_id)
         if job is None:
-            return self.get_job(job_id)
+            return await self.aget_job(job_id)
         if job["status"] not in ("queued", "running"):
             return job
         if job.get("record_id"):
@@ -322,12 +340,19 @@ class JobManager:
         return job
 
     async def _persist_elapsed(self, job_id: str, record_id: str, payload: Dict[str, Any]) -> None:
-        from web.app import DB_PATH
+        raw_summary = payload.get("summary") or {}
+        if raw_summary.get("elapsed_seconds") is not None:
+            return
+        if self._db_path is None:
+            return
         from web.library import update_analysis_summary
 
         elapsed_seconds = round(time.time() - self._jobs[job_id]["created_at"], 1)
-        summary = {**(payload.get("summary") or {}), "elapsed_seconds": elapsed_seconds}
-        await run_in_threadpool(update_analysis_summary, record_id, summary, DB_PATH)
+        summary = {**raw_summary, "elapsed_seconds": elapsed_seconds}
+        try:
+            await run_in_threadpool(update_analysis_summary, record_id, summary, self._db_path)
+        except sqlite3.OperationalError:
+            logger.debug("Skipped _persist_elapsed write (analyses table unavailable)", exc_info=True)
 
     async def _handle_job_event(self, job_id: str, event: dict) -> bool:
         """Apply one analysis event to job state.
@@ -340,7 +365,12 @@ class JobManager:
         if "msg" in event:
             self._jobs[job_id]["message"] = event["msg"]
         if "step" in event:
-            self._jobs[job_id]["step"] = event["step"]
+            step_val = event["step"]
+            self._jobs[job_id]["step"] = step_val
+            if isinstance(step_val, (int, float)) and step_val > 1:
+                self._jobs[job_id]["stage"] = None
+                self._jobs[job_id]["asr_progress"] = None
+                self._jobs[job_id]["download_progress"] = None
         if "stage" in event:
             self._jobs[job_id]["stage"] = event["stage"]
         if "asr_progress" in event:
@@ -378,7 +408,6 @@ class JobManager:
         self,
         job_id: str,
         config: AnalyzeRequest,
-        local_file_bytes: bytes | None = None,
         local_file_path: Path | None = None,
         digest: "hashlib._Hash | None" = None,
     ) -> None:
@@ -394,20 +423,12 @@ class JobManager:
             bg_tasks = BackgroundTasks()
             service = build_analysis_service()
             temp_file_path: Path | None = None
-            was_cancelled = False
+            need_delayed_unlink = False
 
             try:
-                if local_file_bytes is not None or local_file_path is not None:
+                if local_file_path is not None:
                     temp_file_path = local_file_path
-                    if temp_file_path is None:
-                        with tempfile.NamedTemporaryFile(delete=False) as tmp:
-                            tmp.write(local_file_bytes or b"")
-                            temp_file_path = Path(tmp.name)
                     if digest is None:
-                        # Caller didn't hash the file while streaming it (e.g.
-                        # the local_file_bytes path); fall back to hashing it
-                        # here, off the event loop so a large file doesn't
-                        # stall other requests.
                         digest = await run_in_threadpool(_hash_file, temp_file_path)
 
                     async def run_local_analysis() -> None:
@@ -436,6 +457,7 @@ class JobManager:
                     await self._persist_now(job_id)
 
             except asyncio.TimeoutError:
+                need_delayed_unlink = True
                 logger.error("Job %s timed out after 30 minutes", job_id)
                 if job_id in self._jobs:
                     self._jobs[job_id]["status"] = "error"
@@ -446,7 +468,7 @@ class JobManager:
                 # cancel_job has already persisted the terminal state. Let the
                 # task finish quietly; ASR worker threads cannot be forcibly
                 # interrupted, but no later LLM/save/archive work is started.
-                was_cancelled = True
+                need_delayed_unlink = True
                 raise
             except Exception as e:
                 logger.exception("Error executing background job %s", job_id)
@@ -456,43 +478,54 @@ class JobManager:
                     self._jobs[job_id]["completed_at"] = time.time()
                     await self._persist_now(job_id)
             finally:
-                for task in bg_tasks.tasks:
-                    t = asyncio.create_task(task())
-                    self._background_tasks.add(t)
-                    t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
+                if not need_delayed_unlink:
+                    for task in bg_tasks.tasks:
+                        t = asyncio.create_task(task())
+                        self._background_tasks.add(t)
+                        t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
+                else:
+                    from web.analysis import schedule_asr_temp_cleanup, unregister_asr_temp_dir
+
+                    for task in bg_tasks.tasks:
+                        if getattr(task.func, "__name__", "") == "archive_task":
+                            if task.kwargs.get("cleanup_temp"):
+                                video_arg = task.args[5] if len(task.args) > 5 else None
+                                service.cleanup_asr_temp_parent(video_arg)
+                            temp_key = task.kwargs.get("temp_key")
+                            if temp_key is not None:
+                                if task.args[5] if len(task.args) > 5 else None:
+                                    unregister_asr_temp_dir(temp_key)
+                                else:
+                                    schedule_asr_temp_cleanup(temp_key)
                 if temp_file_path is not None and temp_file_path.exists():
-                    if was_cancelled:
+                    if need_delayed_unlink:
                         # The ASR worker thread behind analyze_local_file
                         # can't be forcibly interrupted and may still be
-                        # reading temp_file_path right after cancellation;
+                        # reading temp_file_path right after cancellation/timeout;
                         # give it a grace period instead of deleting the
                         # file out from under it.
                         t = asyncio.create_task(_delayed_unlink(temp_file_path))
                         self._background_tasks.add(t)
                         t.add_done_callback(lambda t: _handle_background_task_done(t, self._background_tasks))
                     else:
-                        temp_file_path.unlink(missing_ok=True)
+                        with contextlib.suppress(OSError):
+                            temp_file_path.unlink(missing_ok=True)
 
 job_manager = JobManager()
 
 def _is_same_origin_browser_request(request: Request) -> bool:
-    """True when Origin/Referer is present and matches Host.
-
-    Mirrors the check in web.app.RejectCrossOriginWritesMiddleware: browsers
-    reliably attach one of these headers, non-browser HTTP clients (curl, the
-    agent skill) normally send neither. VIDSIGHT_AGENT_TOKEN exists to gate
-    programmatic access to the agent surface; it was never meant to also
-    force the operator's own browser (which already has unauthenticated
-    access to every other endpoint — analyze, library, settings) to know and
-    send a server-side env secret just to use its own web UI.
-    """
+    """True when Origin/Referer is present and matches non-empty Host."""
     candidate = request.headers.get("origin") or request.headers.get("referer")
     if not candidate:
         return False
-    # Prefer X-Forwarded-Host (set by proxies) over the direct Host header,
-    # since the proxy may have rewritten Host to its own address.
-    actual_host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-    return urllib.parse.urlparse(candidate).netloc == actual_host
+    candidate_host = urllib.parse.urlparse(candidate).netloc
+    forwarded_host = request.headers.get("x-forwarded-host", "")
+    actual_host = (
+        forwarded_host.split(",")[0].strip()
+        if forwarded_host
+        else request.headers.get("host", "")
+    )
+    return bool(candidate_host and actual_host and candidate_host == actual_host)
 
 
 async def verify_agent_token(
@@ -529,8 +562,9 @@ async def analyze_url_endpoint(
         from web.app import DB_PATH
         from web.library import find_reusable_analysis
 
+        target_db = job_manager._db_path or DB_PATH
         try:
-            existing = await run_in_threadpool(find_reusable_analysis, request.url, DB_PATH)
+            existing = await run_in_threadpool(find_reusable_analysis, request.url, target_db)
         except sqlite3.Error:
             # Reuse is only a cost optimization; if the lookup itself fails,
             # fall through to a normal analysis instead of failing the submit.
@@ -558,6 +592,10 @@ async def analyze_local_file_endpoint(
     api_key: str = Form(""),
     model: str = Form(DEFAULT_MODEL),
     temperature: float = Form(0.2),
+    max_tokens: int = Form(4096),
+    max_input_chars: int = Form(DEFAULT_MAX_INPUT_CHARS),
+    chunk_chars: int = Form(DEFAULT_CHUNK_CHARS),
+    request_timeout: float = Form(60.0),
     custom_prompt: str = Form(""),
     key_point_count: int = Form(0),
     show_emoji: bool = Form(False),
@@ -593,6 +631,10 @@ async def analyze_local_file_endpoint(
         api_key=api_key,
         model=model,
         temperature=temperature,
+        max_tokens=max_tokens,
+        max_input_chars=max_input_chars,
+        chunk_chars=chunk_chars,
+        request_timeout=request_timeout,
         custom_prompt=custom_prompt,
         key_point_count=key_point_count,
         show_emoji=show_emoji,
@@ -621,7 +663,8 @@ async def analyze_local_file_endpoint(
         await file.close()
 
     if temp_file_path.stat().st_size == 0:
-        temp_file_path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temp_file_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="上传文件不能为空")
 
     entry_id = f"local_{digest.hexdigest()}"
@@ -629,13 +672,15 @@ async def analyze_local_file_endpoint(
         from web.app import DB_PATH
         from web.library import find_reusable_local_analysis
 
+        target_db = job_manager._db_path or DB_PATH
         try:
-            existing = await run_in_threadpool(find_reusable_local_analysis, entry_id, DB_PATH)
+            existing = await run_in_threadpool(find_reusable_local_analysis, entry_id, target_db)
         except sqlite3.Error:
             logger.warning("Local reuse lookup failed; analyzing anyway", exc_info=True)
             existing = None
         if existing is not None:
-            temp_file_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                temp_file_path.unlink(missing_ok=True)
             video = {k: existing[k] for k in ("id", "title", "owner", "platform", "source", "duration")}
             job_id = await job_manager.submit_reused(existing["id"], video)
             return {"job_id": job_id, "reused": True, "record_id": existing["id"]}
@@ -644,7 +689,8 @@ async def analyze_local_file_endpoint(
     try:
         job_id = job_manager.submit_job(config, local_file_path=temp_file_path, digest=digest)
     except Exception:
-        temp_file_path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temp_file_path.unlink(missing_ok=True)
         raise
     return {"job_id": job_id, "reused": False}
 
@@ -657,7 +703,7 @@ async def get_job_status_endpoint(
     job_id: str,
     _ = Depends(verify_agent_token)
 ):
-    job = job_manager.get_job(job_id)
+    job = await job_manager.aget_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="未找到该任务")
     

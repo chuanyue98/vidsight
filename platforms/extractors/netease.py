@@ -5,9 +5,10 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
-from core.net import url_has_domain
+from core.net import check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
 
@@ -24,12 +25,18 @@ def match(url: str) -> bool:
 
 def extract(url: str) -> ContentItem:
     song_id = resolve_song_id(url)
-    song = fetch_song_detail(song_id)
-    lines = fetch_lyric_lines(song_id)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        song_fut = pool.submit(fetch_song_detail, song_id)
+        lines_fut = pool.submit(fetch_lyric_lines, song_id)
+        song = song_fut.result()
+        lines = lines_fut.result()
 
-    title = clean_text(song.get("name") or "网易云音乐")
+    title = clean_text(song.get("name") or "") or "网易云音乐"
     artists = "/".join(a.get("name", "") for a in (song.get("artists") or []) if a.get("name"))
     album = song.get("album") or {}
+    pic_url = album.get("picUrl")
+    if isinstance(pic_url, str) and pic_url.startswith("http://"):
+        pic_url = "https://" + pic_url[len("http://") :]
     duration_ms = song.get("duration") or 0
     page_url = f"https://music.163.com/song?id={song_id}"
 
@@ -40,7 +47,7 @@ def extract(url: str) -> ContentItem:
         author=artists or None,
         owner=artists or None,
         description=clean_text(album.get("name") or "") or None,
-        pic=album.get("picUrl"),
+        pic=pic_url,
         duration=duration_ms // 1000 if duration_ms > 0 else None,
         # Official iframe player; lets the workbench embed the audio inline.
         embed_url=f"https://music.163.com/outchain/player?type=2&id={song_id}&auto=0&height=66",
@@ -75,10 +82,13 @@ def resolve_song_id(url: str) -> str:
 
 
 def follow_redirect(url: str) -> str:
+    check_url_safety(url)
     request = urllib.request.Request(url, headers=API_HEADERS)
     try:
         with urllib.request.urlopen(request, timeout=15) as resp:
-            return resp.geturl()
+            final = resp.geturl()
+            check_url_safety(final)
+            return final
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"网易云短链解析失败: {exc.reason}") from exc
 
@@ -115,7 +125,7 @@ def fetch_lyric_lines(song_id: str) -> list[SubtitleLine]:
     return lines
 
 
-_TIMESTAMP = re.compile(r"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_TIMESTAMP = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 
 
 def parse_lrc(lrc: str) -> list[SubtitleLine]:

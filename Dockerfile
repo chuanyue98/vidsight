@@ -29,13 +29,21 @@ WORKDIR /app
 # cache mount keeps uv's download cache out of the image layers; bytecode is
 # precompiled for faster container startup.
 ENV UV_LINK_MODE=copy \
-    UV_COMPILE_BYTECODE=1
+    UV_COMPILE_BYTECODE=1 \
+    UV_CACHE_DIR=/root/.cache/uv
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev
+    uv sync --frozen --no-dev --no-install-project
 
-# Copy the rest of the project (Python code, config, etc.).
-COPY . .
+# Copy runtime application files and install the workspace project.
+COPY cli/ ./cli/
+COPY core/ ./core/
+COPY platforms/ ./platforms/
+COPY web/ ./web/
+COPY models/manifest.json ./models/manifest.json
+COPY README.md serve vidsight ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
 
 # web/static/ isn't part of the copy above (untracked, gitignored) — pull in
 # the build produced by the frontend stage.

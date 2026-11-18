@@ -9,18 +9,30 @@ import urllib.request
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
+from core.net import (
+    MAX_TEXT_FETCH_BYTES,
+    check_url_safety,
+    decode_text_bytes,
+    read_limited_response_bytes,
+    url_has_domain,
+)
 
 from ..base import ContentInfo, ContentItem
 from . import ytdlp
 
 logger = logging.getLogger(__name__)
 
-TWITTER_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"}
+TWITTER_HOSTS = ("x.com", "twitter.com")
+_META_TAG_RE = re.compile(r"<meta\b([^>]*)>", re.I)
+_META_PROP_RE = re.compile(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", re.I)
+_META_CONTENT_RE = re.compile(r"""content\s*=\s*(?:["']([^"']*)["']|([^\s>]+))""", re.I)
+_HTML_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", flags=re.I | re.S)
+_ARTICLE_ERROR_RE = re.compile(r"https://(?:x|twitter)\.com/i/article/\d+")
+_ARTICLE_URL_RE = re.compile(r"https?://(?:x|twitter)\.com/i/article/\d+")
 
 
 def match(url: str) -> bool:
-    parsed = urllib.parse.urlparse(url)
-    return parsed.scheme in {"http", "https"} and parsed.netloc.lower() in TWITTER_HOSTS and parse_status_id(url) is not None
+    return url_has_domain(url, *TWITTER_HOSTS) and parse_status_id(url) is not None
 
 
 def extract(url: str) -> ContentItem:
@@ -35,6 +47,8 @@ def extract(url: str) -> ContentItem:
         item.info.external_id = status_id
         if not item.info.embed_url:
             item.info.embed_url = canonical_url(status_id)
+        if not item.embed_url:
+            item.embed_url = item.info.embed_url
         return item
     except VideoSummaryError as ytdlp_error:
         try:
@@ -50,7 +64,9 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
     data = try_fetch_tweet_result(status_id)
     article_url = article_url or article_url_from_data(data)
     fxtwitter_item = None
+    fxtwitter_checked = False
     if not data:
+        fxtwitter_checked = True
         fxtwitter_item = content_item_from_fxtwitter(fetch_fxtwitter_result(url), status_id)
         if fxtwitter_item:
             return fxtwitter_item
@@ -100,10 +116,11 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
             requires_asr=True,
         )
 
-    if not text and not images and fxtwitter_item:
-        return fxtwitter_item
-
-    if not text and not images:
+    if not video_url and not text and not images:
+        if not fxtwitter_checked:
+            fxtwitter_item = content_item_from_fxtwitter(fetch_fxtwitter_result(url), status_id)
+            if fxtwitter_item:
+                return fxtwitter_item
         raise VideoSummaryError("公开元数据中没有可总结的文字或媒体。")
 
     blocks: list[dict[str, str]] = []
@@ -146,8 +163,10 @@ def fetch_tweet_result(status_id: str) -> dict[str, Any]:
         },
     )
     try:
+        check_url_safety(url)
         with urllib.request.urlopen(request, timeout=20) as response:
-            return json.loads(response.read().decode("utf-8", errors="replace"))
+            raw = read_limited_response_bytes(response, url, max_bytes=MAX_TEXT_FETCH_BYTES)
+            return json.loads(decode_text_bytes(raw, "utf-8"))
     except urllib.error.HTTPError as exc:
         raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
@@ -174,10 +193,30 @@ def fetch_fxtwitter_result(url: str) -> dict[str, Any]:
         },
     )
     try:
+        check_url_safety(api_url)
         with urllib.request.urlopen(request, timeout=20) as response:
-            return json.loads(response.read().decode("utf-8", errors="replace"))
-    except (urllib.error.URLError, json.JSONDecodeError):
+            raw = read_limited_response_bytes(response, api_url, max_bytes=MAX_TEXT_FETCH_BYTES)
+            return json.loads(decode_text_bytes(raw, "utf-8"))
+    except (urllib.error.URLError, json.JSONDecodeError, VideoSummaryError):
         return {}
+
+
+def _fxtwitter_video_info(media: dict[str, Any]) -> tuple[str | None, str | None, int | None]:
+    videos = media.get("videos") if isinstance(media.get("videos"), list) else []
+    for vid in videos:
+        if not isinstance(vid, dict):
+            continue
+        vid_url = vid.get("url")
+        if isinstance(vid_url, str) and vid_url:
+            thumb = vid.get("thumbnail_url")
+            raw_dur = vid.get("duration")
+            duration = (
+                int(raw_dur)
+                if not isinstance(raw_dur, bool) and isinstance(raw_dur, (int, float)) and raw_dur >= 0
+                else None
+            )
+            return vid_url, thumb if isinstance(thumb, str) and thumb else None, duration
+    return None, None, None
 
 
 def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> ContentItem | None:
@@ -203,8 +242,36 @@ def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> Content
     raw_text = tweet.get("raw_text") if isinstance(tweet.get("raw_text"), dict) else {}
     text = clean_text(tweet.get("text") or raw_text.get("text") or "")
     images = fxtwitter_images(media)
-    if not text and not images:
+    video_url, video_thumb, video_duration = _fxtwitter_video_info(media)
+    if not video_url and not text and not images:
         return None
+
+    if video_url:
+        title = text[:80] or f"X/Twitter status {status_id}"
+        info = ContentInfo(
+            title=title,
+            content_type="video",
+            external_id=status_id,
+            author=author,
+            owner=author,
+            owner_pic=owner_pic,
+            description=text or None,
+            pic=video_thumb or (images[0] if images else None),
+            duration=video_duration,
+            embed_url=source_url,
+            metadata={"screen_name": screen_name, "tweet_id": status_id, "source": "fxtwitter"},
+        )
+        return ContentItem(
+            platform="twitter",
+            info=info,
+            source_url=source_url,
+            media_url=video_url,
+            embed_url=source_url,
+            images=images or None,
+            transcript=None,
+            transcript_source=None,
+            requires_asr=True,
+        )
 
     title = text[:80] or f"X/Twitter status {status_id}"
     info = ContentInfo(
@@ -332,8 +399,7 @@ def fxtwitter_images(media: dict[str, Any]) -> list[str]:
 def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
     if not article_url:
         return {}
-    parsed = urllib.parse.urlparse(article_url)
-    if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in TWITTER_HOSTS:
+    if not url_has_domain(article_url, *TWITTER_HOSTS):
         logger.warning("Rejected article URL from untrusted host: %s", article_url)
         return {}
     request = urllib.request.Request(
@@ -345,9 +411,11 @@ def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
         },
     )
     try:
+        check_url_safety(article_url)
         with urllib.request.urlopen(request, timeout=20) as response:
-            page = response.read().decode(response.headers.get_content_charset() or "utf-8", errors="replace")
-    except urllib.error.URLError:
+            raw = read_limited_response_bytes(response, article_url, max_bytes=MAX_TEXT_FETCH_BYTES)
+            page = decode_text_bytes(raw, response.headers.get_content_charset())
+    except (urllib.error.URLError, VideoSummaryError):
         return {}
 
     title = meta_content(page, "og:title") or meta_content(page, "twitter:title") or html_title(page)
@@ -439,29 +507,40 @@ def nested_get(data: dict[str, Any], path: tuple[str, ...]) -> Any:
 
 
 def meta_content(page: str, name: str) -> str | None:
-    match_obj = re.search(
-        rf'<meta\s+(?:property|name)=["\']{re.escape(name)}["\']\s+content=["\']([^"\']*)',
-        page,
-        flags=re.I,
-    )
-    return clean_text(match_obj.group(1)) if match_obj else None
+    target = name.lower()
+    for match_obj in _META_TAG_RE.finditer(page):
+        attrs = match_obj.group(1)
+        prop_match = _META_PROP_RE.search(attrs)
+        if not prop_match:
+            continue
+        prop_val = (prop_match.group(1) or prop_match.group(2) or "").strip().lower()
+        if prop_val != target:
+            continue
+        content_match = _META_CONTENT_RE.search(attrs)
+        if content_match:
+            raw_content = content_match.group(1) if content_match.group(1) is not None else content_match.group(2)
+            cleaned = clean_text(raw_content or "")
+            if cleaned:
+                return cleaned
+    return None
 
 
 def html_title(page: str) -> str | None:
-    match_obj = re.search(r"<title[^>]*>(.*?)</title>", page, flags=re.I | re.S)
+    match_obj = _HTML_TITLE_RE.search(page)
     return clean_text(match_obj.group(1)) if match_obj else None
 
 
 def article_url_from_error(error: Exception) -> str | None:
-    match_obj = re.search(r"https://(?:x|twitter)\.com/i/article/\d+", str(error))
+    match_obj = _ARTICLE_ERROR_RE.search(str(error))
     return match_obj.group(0) if match_obj else None
 
 
 def article_url_from_data(value: Any) -> str | None:
     if isinstance(value, str):
-        match_obj = re.search(r"https?://(?:x|twitter)\.com/i/article/\d+", value)
-        if match_obj:
-            return match_obj.group(0).replace("http://", "https://")
+        if "/i/article/" in value:
+            match_obj = _ARTICLE_URL_RE.search(value)
+            if match_obj:
+                return match_obj.group(0).replace("http://", "https://", 1)
     elif isinstance(value, dict):
         for item in value.values():
             found = article_url_from_data(item)

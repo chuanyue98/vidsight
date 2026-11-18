@@ -174,6 +174,13 @@ async function errorMessage(response, fallback) {
   const text = await response.text();
   try {
     const err = JSON.parse(text);
+    if (Array.isArray(err.detail)) {
+      const msg = err.detail
+        .map((d) => (typeof d === "string" ? d : d?.msg || JSON.stringify(d)))
+        .filter(Boolean)
+        .join("; ");
+      return msg || fallback;
+    }
     return err.detail || fallback;
   } catch {
     return text || fallback;
@@ -199,18 +206,20 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   const signal = options.signal;
+  let onAbort = null;
   if (signal) {
     if (signal.aborted) {
       controller.abort();
     } else {
-      signal.addEventListener("abort", () => controller.abort());
+      onAbort = () => controller.abort();
+      signal.addEventListener("abort", onAbort);
     }
   }
 
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     if (!response.ok) {
-if (response.status === 401 && isAgentEndpoint(url)) {
+      if (response.status === 401 && isAgentEndpoint(url)) {
         throw new Error("Agent Token 鉴权失败：请在服务端配置有效的 Agent Token 后重试。");
       }
       throw new Error(await errorMessage(response, fallback));
@@ -226,6 +235,9 @@ if (response.status === 401 && isAgentEndpoint(url)) {
     throw err;
   } finally {
     clearTimeout(timeoutId);
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 }
 
@@ -270,17 +282,21 @@ export const uploadLocalAnalysis = (file, signal) =>
   );
 
 export const listAnalyses = (params = {}) => {
-  const search = new URLSearchParams(params);
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ""),
+  );
+  const search = new URLSearchParams(cleanParams);
   const suffix = search.toString() ? `?${search.toString()}` : "";
   return fetchJson(`/api/analyses${suffix}`);
 };
 
-export const getAnalysisDetail = (id) => fetchJson(`/api/analyses/${id}`);
+export const getAnalysisDetail = (id) =>
+  fetchJson(`/api/analyses/${encodeURIComponent(id)}`);
 
-export const askQuestion = (id, question, history = []) => {
+export const askQuestion = (id, question, history = [], signal = undefined) => {
   const config = getAnalysisConfig();
   return fetchJson(
-    `/api/analyses/${id}/ask`,
+    `/api/analyses/${encodeURIComponent(id)}/ask`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -292,8 +308,10 @@ export const askQuestion = (id, question, history = []) => {
         model: config.model,
         temperature: config.temperature,
       }),
+      signal,
     },
     "问答失败",
+    120000,
   );
 };
 
@@ -314,7 +332,7 @@ export const clearAllAnalyses = () =>
 
 export const syncAnalysis = (id, payload) =>
   fetchJson(
-    `/api/analyses/${id}/sync`,
+    `/api/analyses/${encodeURIComponent(id)}/sync`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -327,7 +345,7 @@ export const syncAnalysis = (id, payload) =>
 export const rewriteSummary = (id, payload) => {
   const config = getAnalysisConfig();
   return fetchJson(
-    `/api/analyses/${id}/rewrite`,
+    `/api/analyses/${encodeURIComponent(id)}/rewrite`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -339,13 +357,14 @@ export const rewriteSummary = (id, payload) => {
         temperature: config.temperature,
       }),
     },
-    "AI 改写失败"
+    "AI 改写失败",
+    120000,
   );
 };
 
 export const commitRewriteSummary = (id, summary) =>
   fetchJson(
-    `/api/analyses/${id}/rewrite/commit`,
+    `/api/analyses/${encodeURIComponent(id)}/rewrite/commit`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -358,7 +377,7 @@ export const commitRewriteSummary = (id, summary) =>
 export const proofreadSubtitles = (id) => {
   const config = getAnalysisConfig();
   return fetchJson(
-    `/api/analyses/${id}/proofread`,
+    `/api/analyses/${encodeURIComponent(id)}/proofread`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -368,7 +387,8 @@ export const proofreadSubtitles = (id) => {
         model: config.model,
       }),
     },
-    "AI 字幕校对失败"
+    "AI 字幕校对失败",
+    300000,
   );
 };
 
@@ -413,35 +433,36 @@ export const submitLocalAnalysis = (formData, signal) =>
   );
 
 export const getAgentJobStatus = (jobId, signal) =>
-  fetchJson(`/api/agent/jobs/${jobId}`, { signal });
+  fetchJson(`/api/agent/jobs/${encodeURIComponent(jobId)}`, { signal });
 
 export const cancelAgentJob = (jobId) =>
-  fetchJson(`/api/agent/jobs/${jobId}`, { method: "DELETE" }, "取消任务失败");
+  fetchJson(`/api/agent/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }, "取消任务失败");
 
 export const reanalyzeAnalysis = (id) =>
-  fetchJson(`/api/analyses/${id}/reanalyze`, {
+  fetchJson(`/api/analyses/${encodeURIComponent(id)}/reanalyze`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(getAnalysisConfig()),
   }, "重新解析失败");
 
 export const retranscribeAnalysis = (id) =>
-  fetchJson(`/api/analyses/${id}/retranscribe`, {
+  fetchJson(`/api/analyses/${encodeURIComponent(id)}/retranscribe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(getAnalysisConfig()),
   }, "重新 ASR 失败");
 
 export async function exportBatch(ids, format = "markdown") {
-  const response = await fetch("/api/analyses/export/batch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids, format }),
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || "批量导出失败");
-  }
+  const response = await checkedFetch(
+    "/api/analyses/export/batch",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, format }),
+    },
+    "批量导出失败",
+    60000,
+  );
   return response.blob();
 }
 

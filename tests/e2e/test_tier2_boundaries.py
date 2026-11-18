@@ -642,15 +642,17 @@ class TestFeature9Boundaries:
         res = run_cli(["summarize", "--transcript-file", str(empty_transcript), "--local-only"])
         assert res.exit_code != 0 or "空" in res.stderr or "empty" in res.stderr.lower()
 
-    def test_f9_b05_unwritable_output_path_handled(self, run_cli, sample_transcript_file: Path):
+    def test_f9_b05_unwritable_output_path_handled(self, run_cli, sample_transcript_file: Path, tmp_path: Path):
         """Writing summary to read-only or invalid destination yields clean error message."""
+        bad_out = tmp_path / "dir_not_file"
+        bad_out.mkdir()
         res = run_cli(
             [
                 "summarize",
                 "--transcript-file",
                 str(sample_transcript_file),
                 "-o",
-                "/root/forbidden_summary.md",
+                str(bad_out),
                 "--local-only",
             ]
         )

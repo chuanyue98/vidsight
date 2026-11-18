@@ -68,5 +68,22 @@ Dockerfile
 .dockerignore
 docker-compose.yml
 
+# Tests, docs, agent skills, lint/test configs, and host scripts
+tests
+docs
+skills
+CODE_WIKI.md
+CONTRIBUTING.md
+GEMINI.md
+.github
+vitest.config.js
+eslint.config.js
+tsconfig.json
+.prettierrc
+run_tests.sh
+install_local_deps.sh
+scripts/*
+!scripts/prune-static-assets.cjs
+
 # Misc non-runtime assets
 screenshot.png

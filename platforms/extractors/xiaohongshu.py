@@ -3,11 +3,21 @@ from __future__ import annotations
 import logging
 import re
 import tempfile
+import urllib.error
 import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text
-from core.net import download_image, url_has_domain
+from core.net import (
+    MAX_TEXT_FETCH_BYTES,
+    check_url_safety,
+    decode_text_bytes,
+    download_image,
+    read_limited_response_bytes,
+    url_has_domain,
+)
 from core.ocr import ocr_images
 
 from ..base import ContentInfo, ContentItem
@@ -62,8 +72,9 @@ def extract(url: str) -> ContentItem:
     state = extract_initial_state(page_html)
     note = extract_note(state)
 
-    title = clean_text(note.get("title") or "小红书笔记")
-    desc = clean_text(note.get("desc") or "")
+    title = clean_text(note.get("title") or "") or "小红书笔记"
+    desc_raw = note.get("desc") or ""
+    desc = clean_text(desc_raw)
     user = note.get("user") if isinstance(note.get("user"), dict) else {}
     video_url = first_video_url(note.get("video"))
     images = image_urls(note.get("imageList"))
@@ -98,7 +109,7 @@ def extract(url: str) -> ContentItem:
     # Image-text note (document): build ordered blocks so the photo carousel and
     # its caption render inline in the reading view instead of vanishing — the
     # workbench hides the flat image gallery for document-type content.
-    blocks = build_blocks(desc, images)
+    blocks = build_blocks(desc_raw, images)
     transcript = None
     transcript_source = None
 
@@ -112,7 +123,9 @@ def extract(url: str) -> ContentItem:
             )
         with tempfile.TemporaryDirectory(prefix="vidsight-xhs-ocr-") as temp_dir:
             try:
-                image_paths = [download_image(url, Path(temp_dir)) for url in ocr_images_urls]
+                target_dir = Path(temp_dir)
+                with ThreadPoolExecutor(max_workers=min(4, len(ocr_images_urls))) as pool:
+                    image_paths = list(pool.map(lambda img_url: download_image(img_url, target_dir), ocr_images_urls))
                 ocr_text = ocr_images(image_paths)
             except Exception:
                 logger.warning("OCR failed for note %s", note_id, exc_info=True)
@@ -273,7 +286,7 @@ def extract_profile_note_list(url: str) -> tuple[str, list[dict]]:
     page_html, final_url = fetch_page(url)
     _check_page_ok(final_url)
     state = extract_initial_state(page_html)
-    return final_url, _clean_note_list(_find_note_list(state))
+    return final_url, _find_note_list(state)
 
 
 def _find_note_list(state: dict) -> list[dict]:
@@ -325,11 +338,13 @@ def _clean_note_list(notes: list) -> list[dict]:
         note_id = n.get("noteId") or n.get("id") or n.get("note_id")
         if not note_id:
             continue
-        # Normalise cover: may be a list of image dicts or a plain URL string.
+        # Normalise cover: may be a list of image dicts, a single image dict, or a URL string.
         cover_raw = n.get("cover") or n.get("imageList")
         cover = cover_raw
         if isinstance(cover_raw, list) and cover_raw:
             cover = cover_raw  # keep as-is; _extract_profile handles it
+        elif isinstance(cover_raw, dict):
+            cover = [cover_raw]
         elif isinstance(cover_raw, str):
             cover = [{"urlDefault": cover_raw}]  # wrap for pick_image_url
         note_type = n.get("type")
@@ -351,15 +366,14 @@ def build_blocks(desc: str, images: list[str]) -> list[dict]:
     for src in images:
         blocks.append({"type": "image", "src": src})
     for para in (desc or "").split("\n"):
-        para = para.strip()
-        if para:
-            blocks.append({"type": "text", "text": para})
+        cleaned_para = clean_text(para)
+        if cleaned_para:
+            blocks.append({"type": "text", "text": cleaned_para})
     return blocks
 
 
 def fetch_page(url: str) -> tuple[str, str]:
-    import urllib.request
-
+    check_url_safety(url)
     # Use a desktop UA: the mobile-web shell withholds note content (empty
     # noteData) for some feed-sourced links, while the desktop page embeds the
     # full INITIAL_STATE note detail.
@@ -374,16 +388,17 @@ def fetch_page(url: str) -> tuple[str, str]:
     request = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            data = response.read()
-            charset = response.headers.get_content_charset() or "utf-8"
-            return data.decode(charset, errors="replace"), response.geturl()
+            final_url = response.geturl()
+            check_url_safety(final_url)
+            data = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
+            return decode_text_bytes(data, response.headers.get_content_charset()), final_url
     except urllib.error.URLError:
         return fetch_text(url), url
 
 
 def extract_initial_state(page_html: str) -> dict:
     def _normalize(raw: str) -> str:
-        return re.sub(r":undefined(?=[,}])", ":null", raw)
+        return re.sub(r"(?<=[:\[,])\s*undefined(?=\s*[,}\]])", "null", raw)
     data = extract_script_json(
         page_html,
         r"window\.__INITIAL_STATE__\s*=\s*",
@@ -498,5 +513,8 @@ def pick_image_url(item: dict) -> str | None:
 
 
 def parse_note_id(url: str) -> str | None:
-    match_obj = re.search(r"/(?:item|explore)/([a-fA-F0-9]+)", urllib.parse.urlparse(url).path)
+    path = urllib.parse.urlparse(url).path
+    match_obj = re.search(r"/(?:item|explore)/([a-fA-F0-9]+)", path) or re.search(
+        r"/user/profile/[^/]+/([a-fA-F0-9]+)", path
+    )
     return match_obj.group(1) if match_obj else None

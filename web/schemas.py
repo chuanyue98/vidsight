@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import urllib.parse
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,14 +32,16 @@ def get_allowed_api_bases() -> tuple[str, ...] | None:
 
 
 def validate_api_base(api_base: str) -> str:
-    """Reject a client-supplied api_base that is not on the server allowlist
-    (when configured). Without this, a browser can make the server issue
-    requests to any URL -- including internal IPs (SSRF) -- even if the env
-    key fallback already refuses to attach credentials."""
+    """Validate URL scheme/host on non-empty api_base and enforce optional allowlist."""
+    stripped = api_base.strip()
+    if stripped:
+        parsed = urllib.parse.urlparse(stripped)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"api_base must be an http(s) URL: {api_base!r}")
     allowed = get_allowed_api_bases()
     if allowed is None:
         return api_base
-    normalized = api_base.strip().rstrip("/")
+    normalized = stripped.rstrip("/")
     if normalized not in allowed:
         raise ValueError(
             f"api_base not allowed by server policy: {api_base!r}"
@@ -125,14 +128,21 @@ class AnalyzeRequest(BaseModel):
         resolved = Path(v).expanduser().resolve()
         # Block system-sensitive directories
         blocked_prefixes = [
-            Path("/etc"), Path("/usr"), Path("/bin"), Path("/sbin"),
-            Path("/var"), Path("/sys"), Path("/proc"), Path("/boot"),
-            Path("/dev"), Path("/root"), Path("/lib"),
+            Path(p).resolve()
+            for p in (
+                "/etc", "/usr", "/bin", "/sbin",
+                "/var", "/sys", "/proc", "/boot",
+                "/dev", "/root", "/lib",
+            )
         ]
+        blocked_prefixes.append((Path(__file__).resolve().parents[1] / "web").resolve())
+        sys_root = os.environ.get("SystemRoot", "").strip()
+        if os.name == "nt" and sys_root:
+            blocked_prefixes.append(Path(sys_root).resolve())
         for prefix in blocked_prefixes:
             if resolved == prefix or prefix in resolved.parents:
                 raise ValueError(f"work_dir must not point to a system directory: {resolved}")
-        if resolved == Path("/"):
+        if resolved == resolved.parent:
             raise ValueError("work_dir must not point to the filesystem root")
         return v
 
@@ -181,6 +191,14 @@ class AskRequest(BaseModel):
     max_input_chars: int = Field(DEFAULT_MAX_INPUT_CHARS, ge=100, le=200000)
     request_timeout: float = Field(60.0, ge=1.0, le=600.0)
 
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("model cannot be empty")
+        return s
+
     @field_validator("api_base")
     @classmethod
     def _validate_api_base(cls, v: str) -> str:
@@ -209,6 +227,14 @@ class RewriteRequest(BaseModel):
     max_tokens: int = Field(4096, ge=1, le=32768)
     request_timeout: float = Field(60.0, ge=1.0, le=600.0)
 
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("model cannot be empty")
+        return s
+
     @field_validator("api_base")
     @classmethod
     def _validate_api_base(cls, v: str) -> str:
@@ -223,6 +249,19 @@ class RewriteCommitRequest(BaseModel):
 
     summary: dict[str, Any]
 
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary_shape(cls, v: dict[str, Any]) -> dict[str, Any]:
+        for list_field in ("key_points", "keywords", "action_items"):
+            val = v.get(list_field)
+            if val is not None and not isinstance(val, list):
+                raise ValueError(f"summary.{list_field} must be a list")
+        chapters = v.get("chapter_outline")
+        if chapters is not None:
+            if not isinstance(chapters, list) or not all(isinstance(ch, dict) for ch in chapters):
+                raise ValueError("summary.chapter_outline must be a list of objects")
+        return v
+
 
 class ProofreadRequest(BaseModel):
     api_base: str = DEFAULT_API_BASE
@@ -231,6 +270,14 @@ class ProofreadRequest(BaseModel):
     temperature: float = Field(0.1, ge=0.0, le=2.0)
     max_tokens: int = Field(4096, ge=1, le=32768)
     request_timeout: float = Field(120.0, ge=1.0, le=600.0)
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("model cannot be empty")
+        return s
 
     @field_validator("api_base")
     @classmethod
@@ -283,9 +330,25 @@ class ReanalyzeRequest(BaseModel):
     allow_asr: bool = True
     allow_archive: bool = False
     custom_prompt: str = ""
+    zhihu_cookies: str = ""
     force_asr: bool = False
     key_point_count: int = 0
     show_emoji: bool = False
+    notion_api_key: str = ""
+    notion_parent_id: str = ""
+    obsidian_vault_path: str = ""
+    feishu_app_id: str = ""
+    feishu_app_secret: str = ""
+    feishu_folder_token: str = ""
+    sync_on_complete: bool = False
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("model cannot be empty")
+        return s
 
     @field_validator("api_base")
     @classmethod
@@ -298,12 +361,14 @@ class ReanalyzeRequest(BaseModel):
         return validate_api_base(v)
 
 
-class PlaylistItem(BaseModel):
-    title: str
-    url: str
-    duration: int | None = None
-    thumbnail: str | None = None
-    platform: str | None = None
+class PlaylistResolveRequest(BaseModel):
+    url: str = ""
+    zhihu_cookies: str = ""
+
+    @field_validator("url", "zhihu_cookies", mode="before")
+    @classmethod
+    def _coerce_none_str(cls, v: Any) -> str:
+        return "" if v is None else str(v)
 
 
 class ModelInstallRequest(BaseModel):
