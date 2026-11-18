@@ -5,15 +5,78 @@ export const PLATFORM_LABELS = {
   youtube: "YouTube",
   Youtube: "YouTube",
   "yt-dlp": "网页视频",
+  ytdlp: "网页视频",
   douyin: "抖音",
   xiaohongshu: "小红书",
   twitter: "X",
   zhihu: "知乎",
   weixin: "微信",
   netease: "网易云",
+  weibo: "微博",
+  xiaoyuzhou: "小宇宙",
+  kuaishou: "快手",
+  sspai: "少数派",
+  juejin: "掘金",
+  csdn: "CSDN",
+  cnblogs: "博客园",
+  oschina: "开源中国",
+  segmentfault: "思否",
+  infoq: "InfoQ",
+  "36kr": "36氪",
+  huxiu: "虎嗅",
+  thepaper: "澎湃",
+  toutiao: "头条",
+  v2ex: "V2EX",
+  douban: "豆瓣",
+  tieba: "贴吧",
+  hupu: "虎扑",
+  acfun: "AcFun",
+  ximalaya: "喜马拉雅",
+  ixigua: "西瓜视频",
+  reddit: "Reddit",
+  github: "GitHub",
+  hackernews: "Hacker News",
+  bluesky: "Bluesky",
+  mastodon: "Mastodon",
+  threads: "Threads",
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  vimeo: "Vimeo",
+  twitch: "Twitch",
+  dailymotion: "Dailymotion",
+  ted: "TED",
+  soundcloud: "SoundCloud",
+  bandcamp: "Bandcamp",
+  apple_podcasts: "Apple 播客",
+  substack: "Substack",
+  medium: "Medium",
+  devto: "DEV",
+  hashnode: "Hashnode",
+  telegraph: "Telegraph",
+  telegram: "Telegram",
+  wikipedia: "维基百科",
+  stackoverflow: "Stack Overflow",
+  arxiv: "arXiv",
+  huggingface: "Hugging Face",
+  discourse: "Discourse",
+  pixiv: "Pixiv",
+  artstation: "ArtStation",
+  flickr: "Flickr",
+  pinterest: "Pinterest",
+  tumblr: "Tumblr",
+  imgur: "Imgur",
+  lofter: "LOFTER",
+  deviantart: "DeviantArt",
+  rss: "RSS",
+  webpage: "网页",
   local: "本地",
   asr: "本地",
 };
+
+function lookupPlatformLabel(key) {
+  if (!key) return "";
+  return PLATFORM_LABELS[key] || PLATFORM_LABELS[String(key).toLowerCase()] || "";
+}
 
 export const CONTENT_TYPE_LABELS = {
   article: "文章",
@@ -21,6 +84,7 @@ export const CONTENT_TYPE_LABELS = {
   note: "笔记",
   post: "动态",
   video: "视频",
+  audio: "音频",
   profile: "笔记列表",
 };
 
@@ -28,28 +92,51 @@ export const CATEGORY_OPTIONS = [
   "",
   "B站视频",
   "B站图文",
+  "B站音频",
   "YouTube视频",
   "抖音视频",
   "抖音图文",
   "小红书视频",
   "小红书图文",
+  "快手视频",
+  "快手图文",
+  "微博视频",
+  "微博图文",
+  "微博动态",
+  "微博文章",
   "X视频",
   "X动态",
   "知乎文章",
   "知乎回答",
+  "知乎动态",
   "微信文章",
   "微信动态",
   "网易云音乐",
+  "小宇宙音频",
+  "少数派文章",
+  "掘金文章",
+  "GitHub文章",
+  "Reddit动态",
+  "Hacker News动态",
+  "Instagram视频",
+  "Instagram图文",
+  "TikTok视频",
+  "Apple 播客音频",
+  "RSS音频",
+  "RSS文章",
+  "网页文章",
   "本地视频",
   "本地图文",
   "本地文章",
 ];
 
 export function computeCategory(platform, contentType, source) {
-  const label = PLATFORM_LABELS[platform] || PLATFORM_LABELS[source] || platform || source || "未知";
+  const label = lookupPlatformLabel(platform) || lookupPlatformLabel(source) || platform || source || "未知";
   const ct = (contentType || "video").toLowerCase();
-  if (platform === "netease" && ct === "video") return "网易云音乐";
+  const platLower = (platform || "").toLowerCase();
+  if (platLower === "netease" && (ct === "video" || ct === "audio")) return "网易云音乐";
   if (ct === "video") return `${label}视频`;
+  if (ct === "audio") return `${label}音频`;
   if (ct === "note") return `${label}图文`;
   if (ct === "article") return `${label}文章`;
   if (ct === "answer") return `${label}回答`;
@@ -102,7 +189,7 @@ export const formatDate = (d) => {
 };
 
 export const platformLabel = (item) =>
-  PLATFORM_LABELS[item?.platform] || PLATFORM_LABELS[item?.source] || item?.platform || item?.source || "未知";
+  lookupPlatformLabel(item?.platform) || lookupPlatformLabel(item?.source) || item?.platform || item?.source || "未知";
 
 export const contentTypeLabel = (item) => CONTENT_TYPE_LABELS[item?.content_type] || "视频";
 
@@ -162,6 +249,19 @@ export function isCollectionUrl(url) {
     // 仅纯主页链接（/user/profile/{userId} 或带尾斜杠）是列表页；
     // /user/profile/{userId}/{noteId} 是从主页复制的单条笔记链接，走单条解析。
     return /^\/user\/profile\/[^/]+\/?$/.test(path);
+  }
+  if (host === "xiaoyuzhoufm.com" || host.endsWith(".xiaoyuzhoufm.com")) {
+    return /^\/podcast\/[^/]+\/?$/.test(path);
+  }
+  if (host === "podcasts.apple.com") {
+    return /\/podcast\/.*\/id\d+/.test(path) && !parsed.searchParams.has("i");
+  }
+  if (
+    host === "feeds.feedburner.com" ||
+    /\.(?:rss|atom)$/i.test(path) ||
+    /\/(?:feed|rss|atom)(?:\.xml)?\/?$/i.test(path)
+  ) {
+    return true;
   }
   return false;
 }

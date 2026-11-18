@@ -297,3 +297,151 @@ def test_archive_cover_unknown_ext_uses_jpg(tmp_path, monkeypatch):
     )
     assert result is not None
     assert result.endswith("cover.jpg")
+
+
+def test_archive_video_for_all_video_platforms(tmp_path, monkeypatch):
+    def fake_run_command(cmd, err):
+        video_out = Path(cmd[cmd.index("-o") + 1])
+        video_out.write_bytes(b"ig_video")
+
+    monkeypatch.setattr("core.archive.run_command", fake_run_command)
+    result = archive_content(
+        "https://www.instagram.com/reel/abc/",
+        "instagram",
+        "ig_abc",
+        archive_base_dir=tmp_path,
+        content_type="video",
+    )
+    assert result["files"] == [{"type": "video", "path": "/static/archives/ig_abc/video.mp4"}]
+
+
+def test_archive_audio_existing_and_downloaded(tmp_path, monkeypatch):
+    # 1. Existing downloaded audio file passed via existing_video
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    src_audio = src_dir / "ep.mp3"
+    src_audio.write_bytes(b"mp3data")
+    res1 = archive_content(
+        "https://www.xiaoyuzhoufm.com/episode/ep1",
+        "xiaoyuzhou",
+        "ep1",
+        archive_base_dir=tmp_path,
+        existing_video=src_audio,
+        content_type="audio",
+    )
+    assert res1["files"] == [{"type": "audio", "path": "/static/archives/ep1/audio.mp3"}]
+    assert (tmp_path / "ep1" / "audio.mp3").read_bytes() == b"mp3data"
+
+    # 2. Re-entry reuses existing archived audio file without calling download_audio
+    res2 = archive_content(
+        "https://www.xiaoyuzhoufm.com/episode/ep1",
+        "xiaoyuzhou",
+        "ep1",
+        archive_base_dir=tmp_path,
+        content_type="audio",
+    )
+    assert res2["files"] == [{"type": "audio", "path": "/static/archives/ep1/audio.mp3"}]
+
+    # 3. Downloading audio via download_audio when not yet cached
+    def fake_download_audio(url, work_dir):
+        out = Path(work_dir) / "track.m4a"
+        out.write_bytes(b"m4adata")
+        return out
+
+    monkeypatch.setattr("core.archive.download_audio", fake_download_audio)
+    res3 = archive_content(
+        "https://www.xiaoyuzhoufm.com/episode/ep2",
+        "xiaoyuzhou",
+        "ep2",
+        archive_base_dir=tmp_path,
+        content_type="audio",
+        media_url="https://media.xyzcdn.net/ep2.m4a",
+    )
+    assert res3["files"] == [{"type": "audio", "path": "/static/archives/ep2/audio.m4a"}]
+    assert (tmp_path / "ep2" / "audio.m4a").read_bytes() == b"m4adata"
+
+
+def test_ytdlp_request_args_platform_referers():
+    from core.net import ytdlp_request_args
+
+    cases = [
+        ("https://weibo.com/tv/show/1", "https://weibo.com/"),
+        ("https://f.video.weibocdn.com/a.mp4", "https://weibo.com/"),
+        ("https://www.xiaohongshu.com/explore/1", "https://www.xiaohongshu.com/"),
+        ("https://sns-video-bd.xhscdn.com/v.mp4", "https://www.xiaohongshu.com/"),
+        ("https://www.xiaoyuzhoufm.com/episode/1", "https://www.xiaoyuzhoufm.com/"),
+        ("https://www.kuaishou.com/short-video/1", "https://www.kuaishou.com/"),
+        ("https://www.instagram.com/reel/1/", "https://www.instagram.com/"),
+        ("https://www.tiktok.com/@u/video/1", "https://www.tiktok.com/"),
+    ]
+    for url, expected_referer in cases:
+        args = ytdlp_request_args(url)
+        assert f"Referer:{expected_referer}" in args
+
+
+def test_download_audio_direct_http_fast_path_and_fallback(tmp_path, monkeypatch):
+    import pytest
+
+    from core.models import VideoSummaryError
+    from core.net import download_audio
+
+    class AudioResp:
+        headers = {"Content-Type": "audio/mpeg", "Content-Length": "10"}
+
+        def __init__(self, final_url="https://cdn.example.com/ep.mp3"):
+            self._chunks = [b"12345", b"67890", b""]
+            self._final_url = final_url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def geturl(self):
+            return self._final_url
+
+        def read(self, n=-1):
+            return self._chunks.pop(0)
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=20: AudioResp())
+    progress = []
+    out = download_audio(
+        "https://cdn.example.com/ep.mp3?token=1",
+        tmp_path,
+        progress_callback=lambda cur, tot: progress.append((cur, tot)),
+    )
+    assert out.name == "audio.mp3"
+    assert out.read_bytes() == b"1234567890"
+    assert progress == [(5.0, 10.0), (10.0, 10.0)]
+
+    # SSRF redirect target must raise immediately and not fall back to yt-dlp
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=20: AudioResp(final_url="http://127.0.0.1/secret.mp3"),
+    )
+    with pytest.raises(VideoSummaryError, match="内网"):
+        download_audio("https://cdn.example.com/redirect.mp3", tmp_path)
+
+    # HTML error page or HTTP error on .mp3 URL falls back to yt-dlp
+    class HtmlResp(AudioResp):
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=20: HtmlResp())
+    fallback_dir = tmp_path / "fb"
+    fallback_dir.mkdir()
+    monkeypatch.setattr("core.net.build_ytdlp_download_command", lambda url, **kw: ["yt-dlp", "--", url])
+
+    def fake_stall(cmd, err):
+        (fallback_dir / "audio.m4a").write_bytes(b"fallback")
+
+    monkeypatch.setattr("core.net.run_command_with_stall_timeout", fake_stall)
+    fb_out = download_audio("https://cdn.example.com/protected.mp3", fallback_dir)
+    assert fb_out.name == "audio.m4a"
+
+    # Oversize direct audio must raise VideoSummaryError directly (never fall back to yt-dlp)
+    monkeypatch.setattr("core.net.MAX_AUDIO_DOWNLOAD_BYTES", 8)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10: AudioResp())
+    with pytest.raises(VideoSummaryError, match="大小限制"):
+        download_audio("https://cdn.example.com/too_big.mp3", tmp_path)

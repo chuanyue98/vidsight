@@ -5,6 +5,7 @@ from platforms.htmlblocks import (
     blocks_to_text,
     html_to_blocks,
     images_from_blocks,
+    markdown_to_blocks,
 )
 
 
@@ -76,3 +77,91 @@ def test_images_from_blocks_dedupes_preserving_order():
         {"type": "image", "src": "http://e.com/a.jpg"},
     ]
     assert images_from_blocks(blocks) == ["http://e.com/a.jpg", "http://e.com/b.jpg"]
+
+
+def test_pre_and_nested_code_preserve_indentation_and_newlines():
+    html = (
+        '<p>Intro</p>'
+        '<pre><code>\n\n  def greet(name):\n      return f"&lt;hi {name}&gt;"\n\n</code></pre>'
+        '<pre>  line1\n\n  line2\n</pre>'
+    )
+    assert html_to_blocks(html) == [
+        {"type": "text", "text": "Intro"},
+        {"type": "code", "text": '  def greet(name):\n      return f"<hi {name}>"'},
+        {"type": "code", "text": "  line1\n\n  line2"},
+    ]
+
+
+def test_blockquote_extracts_quote_and_skips_empty():
+    html = (
+        "<blockquote>   \n  </blockquote>"
+        "<blockquote><p>First line</p><p>Second line</p></blockquote>"
+        "<blockquote>  Simple quote  </blockquote>"
+    )
+    assert html_to_blocks(html) == [
+        {"type": "quote", "text": "First line\nSecond line"},
+        {"type": "quote", "text": "Simple quote"},
+    ]
+
+
+def test_base_url_resolves_relative_images():
+    html = '<img src="/assets/pic.png"><img src="sub/other.jpg"><img src="data:image/gif;base64,R0lGOD">'
+    assert html_to_blocks(html, base_url="https://example.com/posts/1") == [
+        {"type": "image", "src": "https://example.com/assets/pic.png"},
+        {"type": "image", "src": "https://example.com/posts/sub/other.jpg"},
+    ]
+
+
+def test_data_lazy_src_and_srcset_fallback():
+    html = (
+        '<img data-lazy-src="https://e.com/lazy2.jpg" src="data:image/gif;base64,AAA">'
+        '<img srcset="https://e.com/small.jpg 320w, https://e.com/large.jpg 1024w">'
+        '<img src="data:image/png;base64,AAA" srcset="https://e.com/1x.png 1x, https://e.com/2x.png 2x">'
+    )
+    assert html_to_blocks(html) == [
+        {"type": "image", "src": "https://e.com/lazy2.jpg"},
+        {"type": "image", "src": "https://e.com/large.jpg"},
+        {"type": "image", "src": "https://e.com/2x.png"},
+    ]
+
+
+def test_blocks_to_text_and_sections_include_code_and_quote():
+    blocks = [
+        {"type": "heading", "level": 2, "text": "Sec 1"},
+        {"type": "quote", "text": "Wise words"},
+        {"type": "code", "text": "x = 1\ny = 2"},
+        {"type": "text", "text": "Summary"},
+    ]
+    assert blocks_to_text(blocks) == "Sec 1 Wise words x = 1 y = 2 Summary"
+    assert blocks_to_sections(blocks) == [
+        {"title": "Sec 1", "text": "Wise words x = 1 y = 2 Summary"},
+    ]
+
+
+def test_markdown_to_blocks_covers_all_block_types():
+    md = (
+        "# Main Title\n\n"
+        "Paragraph with `inline` code.\n\n"
+        "> Quoted thought\n>\n> Second line\n\n"
+        "```python\n  def f():\n      return 42\n```\n\n"
+        "- item one\n"
+        "- item two\n\n"
+        "1. first step\n"
+        "2. second step\n\n"
+        "![Diagram](images/arch.png)\n\n"
+        '<p><img src="/raw.jpg"></p>\n'
+    )
+    blocks = markdown_to_blocks(md, base_url="https://raw.githubusercontent.com/o/r/main/README.md")
+    assert blocks == [
+        {"type": "heading", "level": 1, "text": "Main Title"},
+        {"type": "text", "text": "Paragraph with inline code."},
+        {"type": "quote", "text": "Quoted thought\nSecond line"},
+        {"type": "code", "text": "  def f():\n      return 42"},
+        {"type": "text", "text": "- item one"},
+        {"type": "text", "text": "- item two"},
+        {"type": "text", "text": "1. first step"},
+        {"type": "text", "text": "2. second step"},
+        {"type": "image", "src": "https://raw.githubusercontent.com/o/r/main/images/arch.png"},
+        {"type": "image", "src": "https://raw.githubusercontent.com/raw.jpg"},
+    ]
+    assert markdown_to_blocks("![rel](/rel.png)") == []

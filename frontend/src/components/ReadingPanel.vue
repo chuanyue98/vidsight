@@ -32,7 +32,7 @@ const onSearchInput = debounce(() => {
 function searchClass(text) {
   const q = debouncedQuery.value;
   if (!q) return {};
-  const matches = text.toLowerCase().includes(q);
+  const matches = (text || "").toLowerCase().includes(q);
   return { "vs-search-match": matches, "vs-search-dim": !matches };
 }
 
@@ -205,6 +205,8 @@ function setSearchQuery(query) {
 
 defineExpose({ updatePlaybackTime, requestProofread, isProofreading, proofreadingVideoId, setSearchQuery });
 
+const TEXT_BLOCK_TYPES = new Set(["text", "heading", "code", "quote"]);
+
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
 
@@ -212,12 +214,12 @@ const splitLayout = computed(() => {
   if (!props.transcript) return false;
   const blocks = props.transcript.blocks || [];
   const imgs = blocks.filter(b => b && b.type === "image" && b.src).map(b => b.src);
-  const txt = blocks.filter(b => b && (b.type === "text" || b.type === "heading"));
+  const txt = blocks.filter(b => b && TEXT_BLOCK_TYPES.has(b.type));
   return imgs.length > 0 && txt.length > 0;
 });
 
 const splitImages = computed(() => (props.transcript?.blocks || []).filter(b => b && b.type === "image" && b.src).map(b => b.src));
-const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b => b && (b.type === "text" || b.type === "heading")));
+const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b => b && TEXT_BLOCK_TYPES.has(b.type)));
 
 const blockRefs = [];
 watch(renderableBlocks, () => { blockRefs.length = 0; });
@@ -229,11 +231,11 @@ const matchPositions = computed(() => {
   if (!q) return positions;
   if (splitLayout.value) {
     splitTextBlocks.value.forEach((b, i) => {
-      if (b.text.toLowerCase().includes(q)) positions.push(i);
+      if ((b.text || "").toLowerCase().includes(q)) positions.push(i);
     });
   } else if (hasBlocks.value) {
     renderableBlocks.value.forEach((b, i) => {
-      if (b.kind === "text" && b.text.toLowerCase().includes(q)) positions.push(i);
+      if (b.kind === "text" && (b.text || "").toLowerCase().includes(q)) positions.push(i);
     });
   } else {
     paragraphs.value.forEach((para, i) => {
@@ -361,8 +363,23 @@ onUnmounted(() => {
             v-for="(item, i) in splitTextBlocks"
             :key="i"
           >
+            <pre
+              v-if="item.type === 'code'"
+              :ref="el => { if (el) blockRefs[i] = el; else delete blockRefs[i]; }"
+              class="vs-code-block vs-searchable-block"
+              :class="searchClass(item.text)"
+            ><code>{{ item.text }}</code></pre>
+            <blockquote
+              v-else-if="item.type === 'quote'"
+              :ref="el => { if (el) blockRefs[i] = el; else delete blockRefs[i]; }"
+              class="vs-quote-block vs-searchable-block"
+              :class="searchClass(item.text)"
+            >
+              {{ item.text }}
+            </blockquote>
             <component
               :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
+              v-else
               :ref="el => { if (el) blockRefs[i] = el.$el || el; else delete blockRefs[i]; }"
               class="vs-searchable-block"
               :class="searchClass(item.text)"
@@ -386,6 +403,20 @@ onUnmounted(() => {
             v-if="item.kind === 'carousel'"
             :srcs="item.srcs"
           />
+          <pre
+            v-else-if="item.type === 'code'"
+            :ref="el => { if (el) blockRefs[i] = el; else delete blockRefs[i]; }"
+            class="vs-code-block vs-searchable-block"
+            :class="searchClass(item.text)"
+          ><code>{{ item.text }}</code></pre>
+          <blockquote
+            v-else-if="item.type === 'quote'"
+            :ref="el => { if (el) blockRefs[i] = el; else delete blockRefs[i]; }"
+            class="vs-quote-block vs-searchable-block"
+            :class="searchClass(item.text)"
+          >
+            {{ item.text }}
+          </blockquote>
           <component
             :is="item.type === 'heading' ? ('h' + Math.min(Math.max(item.level || 2, 1), 4)) : 'p'"
             v-else

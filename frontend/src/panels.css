@@ -1046,3 +1046,124 @@
     overflow-y: visible;
   }
 }
+
+/* ── Audio player & external video preview cards ──────────────────── */
+.vs-player.is-audio {
+  aspect-ratio: auto;
+  background: var(--ink-2);
+  padding: 14px;
+}
+
+.vs-audio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vs-audio-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.vs-audio-cover {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.vs-audio-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ink-3);
+  color: var(--fg-muted);
+}
+
+.vs-audio-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.vs-audio-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vs-audio-owner {
+  font-size: 12px;
+  color: var(--fg-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vs-audio-player {
+  width: 100%;
+  height: 40px;
+}
+
+.vs-external-preview {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--ink-2);
+  overflow: hidden;
+}
+
+.vs-external-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.22;
+  filter: blur(4px);
+}
+
+.vs-external-overlay {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+/* ── ReadingPanel code & quote blocks ─────────────────────────────── */
+.vs-code-block {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--fg);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.vs-quote-block {
+  margin: 0 0 14px;
+  padding: 8px 14px;
+  border-left: 3px solid var(--accent-line);
+  background: var(--ink-2);
+  border-radius: 0 6px 6px 0;
+  color: var(--fg-2);
+  line-height: 1.7;
+  white-space: pre-line;
+}

@@ -136,8 +136,56 @@ function onLocalVideoTimeUpdate(e) {
   readingPanelRef.value?.updatePlaybackTime?.(e.target.currentTime);
 }
 
+const DIRECT_VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
+const DIRECT_AUDIO_EXT_RE = /\.(?:mp3|m4a|aac|wav|ogg|opus|flac)(?:$|[?#])/i;
+const EMBEDDABLE_IFRAME_RULES = [
+  { host: "player.bilibili.com", pathPrefix: "/" },
+  { host: "www.youtube.com", pathPrefix: "/embed/" },
+  { host: "youtube.com", pathPrefix: "/embed/" },
+  { host: "www.youtube-nocookie.com", pathPrefix: "/embed/" },
+  { host: "youtube-nocookie.com", pathPrefix: "/embed/" },
+  { host: "player.vimeo.com", pathPrefix: "/video/" },
+  { host: "music.163.com", pathPrefix: "/outchain/" },
+  { host: "player.twitch.tv", pathPrefix: "/" },
+  { host: "clips.twitch.tv", pathPrefix: "/embed" },
+  { host: "www.dailymotion.com", pathPrefix: "/embed/" },
+  { host: "dailymotion.com", pathPrefix: "/embed/" },
+  { host: "geo.dailymotion.com", pathPrefix: "/player" },
+  { host: "embed.ted.com", pathPrefix: "/" },
+  { host: "w.soundcloud.com", pathPrefix: "/player/" },
+  { host: "bandcamp.com", pathPrefix: "/EmbeddedPlayer" },
+];
+
+function isSafeMediaUrl(url) {
+  return !!url && (/^https?:\/\//i.test(url) || (url.startsWith("/") && !url.startsWith("//")));
+}
+
+function isDirectVideoUrl(url) {
+  return isSafeMediaUrl(url) && DIRECT_VIDEO_EXT_RE.test(url);
+}
+
+function isDirectAudioUrl(url) {
+  return isSafeMediaUrl(url) && DIRECT_AUDIO_EXT_RE.test(url);
+}
+
+function isEmbeddableIframeUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(String(url), window.location.origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+    return EMBEDDABLE_IFRAME_RULES.some(
+      (rule) => host === rule.host && path.startsWith(rule.pathPrefix)
+    );
+  } catch {
+    return false;
+  }
+}
+
 // 代理播放失败（如抖音播放地址已失效）时回退到“开启归档”提示。
 const proxyFailed = ref(false);
+const playerCoverError = ref(false);
 function onLocalVideoError() {
   if (playerKind.value === "douyin-proxy") proxyFailed.value = true;
 }
@@ -146,20 +194,48 @@ watch(
   () => props.data,
   () => {
     proxyFailed.value = false;
+    playerCoverError.value = false;
   },
   { immediate: true }
 );
 
+const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
+const archiveAudioPath = computed(() => archive.value?.files?.find((f) => f.type === "audio")?.path || "");
+const audioSrc = computed(() => {
+  if (archiveAudioPath.value) return archiveAudioPath.value;
+  const media = video.value?.media_url || "";
+  if (!isSafeMediaUrl(media)) return "";
+  if (isDirectAudioUrl(media)) return media;
+  if (
+    video.value?.content_type === "audio" &&
+    media !== video.value?.source_url &&
+    !isEmbeddableIframeUrl(video.value?.embed_url)
+  ) {
+    return media;
+  }
+  return "";
+});
+
 const playerKind = computed(() => {
   if (!video.value) return "iframe";
   if (docMode.value) return "none";
-  if (archive.value?.files?.some((f) => f.type === "video")) return "archive-video";
+  if (video.value.content_type === "audio" || archiveAudioPath.value) {
+    if (audioSrc.value) return "audio";
+    if (isEmbeddableIframeUrl(video.value.embed_url)) return "iframe";
+    return "external-video";
+  }
+  if (archiveVideoPath.value) return "archive-video";
   if (video.value.platform === "xiaohongshu") return video.value.media_url ? "xhs-video" : "xhs-blocked";
   if (video.value.platform === "douyin") {
     // 抖音禁止第三方网页直链播放：优先走同源流代理（无需开归档/重解析），
     // 代理失败或缺 external_id 时回退到提示开启本地归档。
     if (proxyFailed.value) return "douyin-blocked";
     return video.value.external_id ? "douyin-proxy" : "douyin-blocked";
+  }
+  if (isDirectVideoUrl(video.value.media_url)) return "direct-video";
+  const embed = video.value.embed_url || "";
+  if (embed && (embed === video.value.source_url || !isEmbeddableIframeUrl(embed))) {
+    return "external-video";
   }
   return "iframe";
 });
@@ -169,8 +245,6 @@ const douyinProxySrc = computed(() =>
     ? `/api/media-proxy?platform=douyin&id=${encodeURIComponent(video.value.external_id)}`
     : ""
 );
-
-const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
 
 watch([playerKind, () => video.value?.embed_url], ([kind]) => {
   if (kind !== "iframe") {
@@ -658,6 +732,7 @@ defineExpose({
           v-show="!docMode"
           id="wb-player-wrap"
           class="vs-player"
+          :class="{ 'is-audio': playerKind === 'audio' }"
         >
           <iframe
             v-if="playerKind === 'iframe'"
@@ -669,7 +744,45 @@ defineExpose({
             allowfullscreen
           />
           <div
-            v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video' || playerKind === 'douyin-proxy'"
+            v-else-if="playerKind === 'audio'"
+            id="wb-audio-player-container"
+            class="vs-audio-card"
+          >
+            <div class="vs-audio-meta">
+              <img
+                v-if="video?.pic && !playerCoverError"
+                :src="video.pic"
+                alt=""
+                class="vs-audio-cover"
+                referrerpolicy="no-referrer"
+                @error="playerCoverError = true"
+              >
+              <div
+                v-else
+                class="vs-audio-cover vs-audio-cover-fallback"
+              >
+                <span class="material-symbols-outlined mi-md">podcasts</span>
+              </div>
+              <div class="vs-audio-info">
+                <div class="vs-audio-title">
+                  {{ video?.title || '音频播放' }}
+                </div>
+                <div class="vs-audio-owner">
+                  {{ video?.owner || video?.author || '音频播客' }}
+                </div>
+              </div>
+            </div>
+            <audio
+              id="local-audio"
+              ref="localVideoRef"
+              controls
+              class="vs-audio-player"
+              :src="audioSrc"
+              @timeupdate="onLocalVideoTimeUpdate"
+            />
+          </div>
+          <div
+            v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video' || playerKind === 'douyin-proxy' || playerKind === 'direct-video'"
             id="wb-local-player-container"
             style="width:100%; height:100%;"
           >
@@ -682,6 +795,41 @@ defineExpose({
               @timeupdate="onLocalVideoTimeUpdate"
               @error="onLocalVideoError"
             />
+          </div>
+          <div
+            v-else-if="playerKind === 'external-video'"
+            id="wb-external-player-container"
+            class="vs-external-preview"
+          >
+            <img
+              v-if="video?.pic && !playerCoverError"
+              :src="video.pic"
+              alt=""
+              class="vs-external-cover"
+              referrerpolicy="no-referrer"
+              @error="playerCoverError = true"
+            >
+            <div class="vs-external-overlay">
+              <span
+                class="material-symbols-outlined mi-lg"
+                style="color: var(--fg-muted); margin-bottom: 8px;"
+              >smart_display</span>
+              <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 82%;">
+                该平台暂不支持第三方内嵌播放。<br>
+                <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
+                  可在原网站观看，或开启 <strong>“本地归档”</strong> 后重新解析以本地播放。
+                </span>
+              </div>
+              <button
+                id="btn-wb-open-external"
+                type="button"
+                class="vs-btn sm primary"
+                style="margin-top: 12px;"
+                @click="onOpenSource"
+              >
+                <span class="material-symbols-outlined mi-sm">open_in_new</span>{{ video?.content_type === 'audio' ? '打开原音频链接' : '打开原视频链接' }}
+              </button>
+            </div>
           </div>
           <div
             v-else-if="playerKind === 'xhs-blocked'"

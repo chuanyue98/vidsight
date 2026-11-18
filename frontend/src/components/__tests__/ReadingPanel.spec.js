@@ -358,4 +358,44 @@ describe("ImageCarousel integration", () => {
     expect(wrapper.findComponent(ImageCarousel).exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it("renders and searches code and quote blocks in both standard and split layouts", async () => {
+    vi.useFakeTimers();
+    const standard = {
+      blocks: [
+        { type: "quote", text: "引言内容" },
+        { type: "code", text: "  def hello():\n      return 'world'" },
+      ],
+    };
+    const w1 = mount(ReadingPanel, { props: { transcript: standard, activeTab: "reading" } });
+    expect(w1.find("blockquote.vs-quote-block.vs-searchable-block").text()).toBe("引言内容");
+    expect(w1.find("pre.vs-code-block.vs-searchable-block code").element.textContent).toBe("  def hello():\n      return 'world'");
+
+    await w1.find("input.vs-reading-search-input").setValue("hello");
+    vi.advanceTimersByTime(200);
+    await w1.vm.$nextTick();
+    expect(w1.find(".vs-search-nav-count").text()).toBe("1 / 1");
+    expect(w1.find("pre.vs-code-block").classes()).toContain("vs-search-match");
+    expect(w1.find("blockquote.vs-quote-block").classes()).toContain("vs-search-dim");
+    w1.unmount();
+
+    const split = {
+      blocks: [
+        { type: "image", src: "/img1.jpg" },
+        { type: "quote", text: "分栏引用" },
+        { type: "code", text: "print(123)" },
+      ],
+    };
+    const w2 = mount(ReadingPanel, { props: { transcript: split, activeTab: "reading" } });
+    expect(w2.find(".xhs-split-layout").exists()).toBe(true);
+    expect(w2.find("blockquote.vs-quote-block.vs-searchable-block").text()).toBe("分栏引用");
+    expect(w2.find("pre.vs-code-block.vs-searchable-block code").text()).toBe("print(123)");
+    await w2.find("input.vs-reading-search-input").setValue("分栏引用");
+    vi.advanceTimersByTime(200);
+    await w2.vm.$nextTick();
+    expect(w2.find(".vs-search-nav-count").text()).toBe("1 / 1");
+    expect(w2.find("blockquote.vs-quote-block").classes()).toContain("vs-search-match");
+    w2.unmount();
+    vi.useRealTimers();
+  });
 });

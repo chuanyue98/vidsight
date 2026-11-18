@@ -379,8 +379,17 @@ def _build_merge_prompt(
     )
     count_text = f"{config.key_point_count} 个" if config.key_point_count > 0 else "5-10 个"
     emoji_rule = "每条要点中加入一个贴切的 emoji。" if config.show_emoji else ""
-    kind_label = "图文内容" if is_document(info) else "视频"
-    kind_word = "图文" if is_document(info) else "视频"
+    is_doc = is_document(info)
+    is_audio = (info.content_type or "").lower() == "audio"
+    if is_doc:
+        kind_label = "图文内容"
+        kind_word = "图文"
+    elif is_audio:
+        kind_label = "音频/播客"
+        kind_word = "音频/播客"
+    else:
+        kind_label = "视频"
+        kind_word = "视频"
 
     parts = [
         f"【第 {i} 段总结】\n{json.dumps(p, ensure_ascii=False, indent=2)}"
@@ -453,10 +462,13 @@ def _build_summary_prompt(
 6. `action_items` 基于内容给出 3-5 条实际操作建议或深入思考。{additional_req}
 """
     else:
-        kind_label = "视频"
+        is_audio = (info.content_type or "").lower() == "audio"
+        kind_label = "音频/播客" if is_audio else "视频"
+        media_word = "音频/播客" if is_audio else "视频"
+        title_label = "音频标题" if is_audio else "视频标题"
         has_timestamps = bool(TIMESTAMP_MARK_RE.search(full_transcript))
         if has_timestamps:
-            timestamp_note = "转写内容中的 [mm:ss] 标记表示该句在视频中的开始时间。\n"
+            timestamp_note = f"转写内容中的 [mm:ss] 标记表示该句在{media_word}中的开始时间。\n"
             key_points_example = '"[02:35] 核心要点1", "[08:12] 核心要点2", ...'
             key_point_rule = (
                 f"`key_points` 提取 {count_text}关键细节，每条以其出处的时间戳开头"
@@ -471,8 +483,8 @@ def _build_summary_prompt(
                 "`chapter_outline` 按内容划分章节；转写中没有时间戳，"
                 "`timestamp` 一律留空字符串，不要编造时间。"
             )
-        merged_prompt = f"""请为以下视频内容生成结构化总结。
-视频标题：{info.title}
+        merged_prompt = f"""请为以下{media_word}内容生成结构化总结。
+{title_label}：{info.title}
 作者：{info.author or info.owner or "未知"}
 描述：{info.description or "无"}
 {timestamp_note}
@@ -481,7 +493,7 @@ def _build_summary_prompt(
 
 请严格按以下 JSON 格式输出，不要包含任何额外文字：
 {{
-  "title": "视频标题",
+  "title": "{title_label}",
   "overview": "500字以内的核心内容综述",
   "key_points": [{key_points_example}],
   "chapter_outline": [{{ "timestamp": "mm:ss", "title": "章节标题", "summary": "章节简述" }}, ...],
@@ -491,11 +503,11 @@ def _build_summary_prompt(
 
 要求：
 1. 语言必须为中文。
-2. `overview` 需包含视频的主旨、背景及核心结论。
+2. `overview` 需包含{media_word}的主旨、背景及核心结论。
 3. {key_point_rule}
 4. {chapter_rule}
 5. `keywords` 提供 5-8 个标签。
-6. `action_items` 基于视频内容给出 3-5 条实际操作建议或深入思考。
+6. `action_items` 基于{media_word}内容给出 3-5 条实际操作建议或深入思考。
 7. 转写来自语音识别，可能包含错别字或断句错误，请在总结中自行纠正，无需说明。{additional_req}
 """
     return merged_prompt, kind_label
