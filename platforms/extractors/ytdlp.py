@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import subprocess
@@ -15,6 +16,7 @@ from core.net import (
     check_url_safety,
     decode_text_bytes,
     read_limited_response_bytes,
+    url_has_domain,
     yt_dlp_command,
 )
 from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_subtitles
@@ -22,11 +24,78 @@ from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_
 from ..base import ContentInfo, ContentItem
 
 logger = logging.getLogger(__name__)
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        check_url_safety(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+_AUDIO_EXTENSIONS = frozenset({"mp3", "m4a", "opus", "ogg", "wav", "flac", "aac"})
+_DIRECT_MEDIA_EXTENSIONS = _AUDIO_EXTENSIONS | frozenset({"mp4", "mkv", "webm", "mov", "m4v", "flv", "m3u8"})
+_AUDIO_EXTRACTOR_KEYS = frozenset({
+    "soundcloud",
+    "soundcloud:set",
+    "soundcloud:playlist",
+    "bandcamp",
+    "bandcamp:album",
+    "applepodcasts",
+    "ximalaya",
+    "bilibiliaudio",
+    "bilibili:audio",
+    "mixcloud",
+    "audiomack",
+})
 
 
 def match(url: str) -> bool:
     parsed = urllib.parse.urlparse(url)
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+@functools.lru_cache(maxsize=1)
+def _cached_specific_extractors() -> tuple[Any, ...]:
+    """Load and cache yt-dlp extractor classes excluding generic fallbacks."""
+    import yt_dlp.extractor
+
+    extractors: list[Any] = []
+    for ie in yt_dlp.extractor.gen_extractor_classes():
+        ie_name = (getattr(ie, "IE_NAME", "") or "").lower()
+        if not ie_name or ie_name == "generic" or ie_name.startswith("generic:"):
+            continue
+        extractors.append(ie)
+    return tuple(extractors)
+
+
+def has_specific_extractor(url: str) -> bool:
+    """Return True if *url* is SSRF-safe and matched by a non-generic yt-dlp extractor or direct media extension."""
+    if not match(url):
+        return False
+    try:
+        check_url_safety(url)
+    except VideoSummaryError:
+        return False
+
+    path_lower = urllib.parse.urlparse(url).path.lower()
+    if any(path_lower.endswith(f".{ext}") for ext in _DIRECT_MEDIA_EXTENSIONS):
+        return True
+
+    for ie in _cached_specific_extractors():
+        try:
+            if ie.suitable(url):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _order_language_keys(subs_dict: dict[str, Any]) -> list[str]:
@@ -97,10 +166,17 @@ def _extract_subtitles_from_metadata(
                     try:
                         check_url_safety(sub_url)
                         req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
-                        with urllib.request.urlopen(req, timeout=15) as resp:
+                        ctx = (
+                            urllib.request.build_opener(_SafeRedirectHandler()).open(req, timeout=15)
+                            if urllib.request.urlopen is _STDLIB_URLOPEN
+                            else urllib.request.urlopen(req, timeout=15)
+                        )
+                        with ctx as resp:
+                            final_sub_url = resp.geturl() or sub_url
+                            check_url_safety(final_sub_url)
                             raw_bytes = read_limited_response_bytes(
                                 resp,
-                                sub_url,
+                                final_sub_url,
                                 max_bytes=MAX_TEXT_FETCH_BYTES,
                             )
                             raw_content = decode_text_bytes(
@@ -145,6 +221,71 @@ def _safe_duration(raw_dur: Any) -> int | None:
     return None
 
 
+def _is_audio_only(data: dict[str, Any]) -> bool:
+    vcodec = str(data.get("vcodec") or "").strip().lower()
+    acodec = str(data.get("acodec") or "").strip().lower()
+    if vcodec == "none" and acodec and acodec != "none":
+        return True
+    ext = str(data.get("ext") or "").strip().lower()
+    if ext in _AUDIO_EXTENSIONS:
+        return True
+    extractor_key = str(data.get("extractor_key") or data.get("extractor") or "").strip().lower()
+    if extractor_key in _AUDIO_EXTRACTOR_KEYS:
+        return True
+    req_downloads = data.get("requested_downloads")
+    if isinstance(req_downloads, list) and req_downloads:
+        if all(
+            isinstance(d, dict)
+            and str(d.get("vcodec") or "").strip().lower() == "none"
+            and str(d.get("acodec") or "").strip().lower() not in ("", "none")
+            for d in req_downloads
+        ):
+            return True
+    return False
+
+
+def _resolve_embed_url(data: dict[str, Any], webpage_url: str) -> str:
+    embed_url = data.get("embed_url")
+    if isinstance(embed_url, str) and embed_url.strip():
+        return embed_url.strip()
+
+    extractor_key = str(data.get("extractor_key") or data.get("extractor") or "").strip().lower()
+    vid = str(data.get("id") or "").strip()
+
+    if extractor_key == "youtube" and vid:
+        return f"https://www.youtube.com/embed/{vid}"
+    if extractor_key == "vimeo" and vid:
+        return f"https://player.vimeo.com/video/{vid}"
+    if extractor_key == "dailymotion" and vid:
+        return f"https://geo.dailymotion.com/player.html?video={vid}"
+    if extractor_key in {"twitchvod", "twitch:vod"} and vid:
+        return f"https://player.twitch.tv/?video={vid}&parent=localhost"
+    if extractor_key in {"tedtalk", "ted"} and "/talks/" in webpage_url:
+        if url_has_domain(webpage_url, "ted.com"):
+            parsed = urllib.parse.urlparse(webpage_url)
+            return f"https://embed.ted.com{parsed.path}"
+
+    return webpage_url
+
+
+def _unwrap_playlist_entry(data: dict[str, Any]) -> dict[str, Any]:
+    if data.get("_type") != "playlist":
+        return data
+    entries = data.get("entries")
+    if not isinstance(entries, list):
+        raise VideoSummaryError("该链接为播放列表，未找到可直接解析的单条媒体。")
+    first = next((item for item in entries if isinstance(item, dict)), None)
+    if first is None:
+        raise VideoSummaryError("该播放列表为空，未找到可解析的视频或音频。")
+    merged = dict(first)
+    for key in ("extractor", "extractor_key", "uploader", "channel", "thumbnail"):
+        if not merged.get(key) and data.get(key):
+            merged[key] = data[key]
+    if not merged.get("webpage_url"):
+        merged["webpage_url"] = merged.get("url") or data.get("webpage_url")
+    return merged
+
+
 def extract(url: str) -> ContentItem:
     check_url_safety(url)
     user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -170,16 +311,20 @@ def extract(url: str) -> ContentItem:
     except json.JSONDecodeError as exc:
         raise VideoSummaryError("yt-dlp 返回的元数据不是有效 JSON。") from exc
 
-    title = data.get("title") or data.get("fulltitle") or "未命名视频"
+    if not isinstance(data, dict):
+        raise VideoSummaryError("yt-dlp 返回的元数据格式不正确。")
+
+    data = _unwrap_playlist_entry(data)
+    content_type = "audio" if _is_audio_only(data) else "video"
+    default_title = "未命名音频" if content_type == "audio" else "未命名视频"
+    title = data.get("title") or data.get("fulltitle") or default_title
     webpage_url = data.get("webpage_url") or url
-    embed_url = data.get("embed_url")
-    if not embed_url and (data.get("extractor_key") or "").lower() == "youtube" and data.get("id"):
-        embed_url = f"https://www.youtube.com/embed/{data['id']}"
-    if not embed_url:
-        embed_url = webpage_url
+    check_url_safety(webpage_url)
+    embed_url = _resolve_embed_url(data, webpage_url)
+
     info = ContentInfo(
         title=title,
-        content_type="video",
+        content_type=content_type,
         external_id=str(data.get("id") or "ytdlp"),
         author=data.get("uploader") or data.get("channel"),
         owner=data.get("uploader") or data.get("channel"),

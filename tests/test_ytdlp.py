@@ -213,3 +213,149 @@ def test_extract_auto_captions_fallback(monkeypatch):
     assert item.transcript_source == "auto_subtitle"
     assert len(item.transcript) == 1
     assert item.transcript[0].text == "Auto caption text"
+
+
+def test_has_specific_extractor_matches_platforms_and_direct_media():
+    assert ytdlp.has_specific_extractor("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    assert ytdlp.has_specific_extractor("https://vimeo.com/12345678")
+    assert ytdlp.has_specific_extractor("https://soundcloud.com/artist/track-name")
+    assert ytdlp.has_specific_extractor("https://cdn.example.com/media/podcast.mp3?token=1")
+    assert ytdlp.has_specific_extractor("https://cdn.example.com/media/clip.mp4")
+    assert ytdlp.has_specific_extractor("https://cdn.example.com/live/stream.m3u8")
+
+
+def test_has_specific_extractor_rejects_generic_and_unsafe_urls():
+    assert not ytdlp.has_specific_extractor("https://example.com/blog/some-article")
+    assert not ytdlp.has_specific_extractor("http://127.0.0.1/video.mp4")
+    assert not ytdlp.has_specific_extractor("file:///tmp/video.mp4")
+    assert not ytdlp.has_specific_extractor("ftp://example.com/video.mp4")
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected_type"),
+    [
+        ({"vcodec": "none", "acodec": "opus"}, "audio"),
+        ({"ext": "mp3"}, "audio"),
+        ({"extractor_key": "Soundcloud"}, "audio"),
+        ({"extractor_key": "Bandcamp"}, "audio"),
+        ({"extractor_key": "ApplePodcasts"}, "audio"),
+        ({"vcodec": "avc1", "acodec": "mp4a", "ext": "mp4"}, "video"),
+    ],
+)
+def test_extract_detects_audio_only_entries(monkeypatch, extra, expected_type):
+    metadata = {
+        "id": "track1",
+        "title": "Sample Track",
+        "webpage_url": "https://soundcloud.com/a/b",
+        **extra,
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract("https://soundcloud.com/a/b")
+    assert item.info.content_type == expected_type
+
+
+@pytest.mark.parametrize(
+    ("extractor_key", "vid", "webpage_url", "expected_embed"),
+    [
+        ("Vimeo", "998877", "https://vimeo.com/998877", "https://player.vimeo.com/video/998877"),
+        ("Dailymotion", "x8abc", "https://www.dailymotion.com/video/x8abc", "https://geo.dailymotion.com/player.html?video=x8abc"),
+        ("TwitchVod", "123456", "https://www.twitch.tv/videos/123456", "https://player.twitch.tv/?video=123456&parent=localhost"),
+        ("TedTalk", "42", "https://www.ted.com/talks/demo_talk", "https://embed.ted.com/talks/demo_talk"),
+    ],
+)
+def test_extract_populates_platform_embed_urls(monkeypatch, extractor_key, vid, webpage_url, expected_embed):
+    metadata = {
+        "id": vid,
+        "title": "Embed Test",
+        "extractor_key": extractor_key,
+        "webpage_url": webpage_url,
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract(webpage_url)
+    assert item.info.embed_url == expected_embed
+    assert item.embed_url == expected_embed
+
+
+def test_extract_handles_playlist_only_json_and_missing_duration(monkeypatch):
+    metadata = {
+        "_type": "playlist",
+        "extractor_key": "Bandcamp:album",
+        "uploader": "Artist",
+        "entries": [
+            {
+                "id": "t1",
+                "title": "Track One",
+                "url": "https://artist.bandcamp.com/track/one",
+                "ext": "mp3",
+            }
+        ],
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract("https://artist.bandcamp.com/album/demo")
+    assert item.info.title == "Track One"
+    assert item.info.content_type == "audio"
+    assert item.info.duration is None
+    assert item.source_url == "https://artist.bandcamp.com/track/one"
+
+
+def test_extract_empty_playlist_raises(monkeypatch):
+    _patch_run(monkeypatch, stdout=json.dumps({"_type": "playlist", "entries": []}))
+
+    with pytest.raises(VideoSummaryError, match="播放列表"):
+        ytdlp.extract("https://example.com/playlist")
+
+
+def test_extract_youtube_missing_embed_url_and_ted_spoof_rejected(monkeypatch):
+    metadata = {
+        "id": "yt999",
+        "title": "YT No Embed",
+        "extractor_key": "Youtube",
+        "webpage_url": "https://www.youtube.com/watch?v=yt999",
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+    item = ytdlp.extract("https://www.youtube.com/watch?v=yt999")
+    assert item.info.embed_url == "https://www.youtube.com/embed/yt999"
+
+    # Spoofed evilted.com must not receive embed.ted.com rewrite
+    spoof_meta = {
+        "id": "1",
+        "title": "Spoof",
+        "extractor_key": "TedTalk",
+        "webpage_url": "https://evilted.com/talks/fake",
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(spoof_meta))
+    spoof_item = ytdlp.extract("https://evilted.com/talks/fake")
+    assert spoof_item.info.embed_url == "https://evilted.com/talks/fake"
+
+
+def test_extract_subtitle_redirect_ssrf_is_skipped(monkeypatch):
+    class _RedirectSubResp:
+        def geturl(self) -> str:
+            return "http://127.0.0.1/secret.vtt"
+
+        def read(self, n: int = -1) -> bytes:
+            return b"WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nleaked\n"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    metadata = {
+        "id": "sub_ssrf",
+        "title": "Sub SSRF",
+        "webpage_url": "https://www.youtube.com/watch?v=sub_ssrf",
+        "subtitles": {
+            "en": [{"ext": "vtt", "url": "https://example.com/redir.vtt"}]
+        },
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+    monkeypatch.setattr(ytdlp.urllib.request, "urlopen", lambda req, timeout=15: _RedirectSubResp())
+
+    item = ytdlp.extract("https://www.youtube.com/watch?v=sub_ssrf")
+    assert item.requires_asr is True
+    assert item.transcript is None
