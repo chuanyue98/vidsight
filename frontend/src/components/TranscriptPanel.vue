@@ -180,7 +180,8 @@ async function onExtract(clean) {
       } else if (ev.msg) {
         progressMsg.value = ev.msg;
       }
-    });
+    }, controller.signal);
+    if (!done.value) throw new Error("提取连接提前结束，未收到转写结果");
   } catch (err) {
     if (controller.signal.aborted || err?.name === "AbortError") {
       notify("已取消提取", "info");
@@ -248,7 +249,7 @@ async function startBatchExtract() {
   batchController = controller;
   try {
     for (let i = 0; i < urls.length; i++) {
-      if (batchCancel.value) break;
+      if (controller.signal.aborted) break;
       const targetUrl = urls[i];
       batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${itemTitle(targetUrl)}`;
       try {
@@ -257,14 +258,11 @@ async function startBatchExtract() {
           controller.signal,
         );
         let text = "", src = "", t = "";
+        let receivedResult = false;
         await readTranscriptStream(resp, (ev) => {
-          // 取消时立即中断在途请求，让长 ASR 也能快速停止
-          if (batchCancel.value) {
-            controller.abort();
-            throw new Error("已取消");
-          }
           if (ev.error) throw new Error(ev.error);
           if (ev.result) {
+            receivedResult = true;
             text = ev.text || "";
             src = ev.source || "";
             t = ev.title || "";
@@ -275,11 +273,11 @@ async function startBatchExtract() {
           } else if (ev.msg) {
             batchProgress.value = `正在提取 ${i + 1}/${urls.length}：${t || itemTitle(targetUrl)}（${ev.msg}）`;
           }
-        });
-        if (batchCancel.value) break;
+        }, controller.signal);
+        if (!receivedResult) throw new Error("提取连接提前结束，未收到转写结果");
         batchResults.value.push({ url: targetUrl, title: t || itemTitle(targetUrl), text, source: src, error: null });
       } catch (err) {
-        if (batchCancel.value) break;
+        if (controller.signal.aborted) break;
         batchResults.value.push({ url: targetUrl, title: itemTitle(targetUrl), text: "", source: "", error: err.message || "提取失败" });
       }
     }
@@ -348,7 +346,7 @@ function downloadBatchResult(res) {
           :disabled="batchRunning"
           placeholder="粘贴视频 / 图文链接，或抖音用户主页 / 知乎收藏夹 / 小红书主页链接（自动识别）"
           @input="urlError = ''"
-          @keydown.enter="onSubmit"
+          @keydown.enter="!$event.isComposing && onSubmit()"
         >
         <button
           id="btn-tx-submit"

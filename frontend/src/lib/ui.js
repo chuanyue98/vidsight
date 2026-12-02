@@ -142,8 +142,7 @@ function setInertExcept(except, on) {
 }
 export function confirmDialog({ title = "确认操作", message = "此操作不可撤销。", okText = "确认", danger = true } = {}) {
     const modal = $("confirm-modal");
-    if (!modal) return Promise.resolve(false);
-    if (currentDialogPromise) return currentDialogPromise;
+    if (!modal || currentDialogPromise) return Promise.resolve(false);
     const titleEl = $("confirm-title");
     const msgEl = $("confirm-message");
     const cancelBtn = $("confirm-cancel");
@@ -189,7 +188,7 @@ export function confirmDialog({ title = "确认操作", message = "此操作不�
 
 // P1-6: self-hosted input dialog to replace native prompt()
 export function promptDialog({ title = "请输入", message = "", placeholder = "", defaultValue = "", okText = "确认" } = {}) {
-    if (currentDialogPromise) return currentDialogPromise;
+    if (currentDialogPromise) return Promise.resolve(null);
     const modal = document.createElement("div");
     modal.className = "vs-confirm";
     modal.setAttribute("role", "dialog");

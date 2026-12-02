@@ -387,6 +387,21 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.findAll(".vs-paragraph.active")).toHaveLength(1);
   });
 
+  it("enables seeking in YouTube privacy-enhanced embeds", async () => {
+    const wrapper = mountPanel({
+      videoId: "v1",
+      data: makeData({ video: { platform: "youtube", embed_url: "https://www.youtube-nocookie.com/embed/clip" } }),
+    });
+    const iframe = wrapper.get("#wb-player");
+    expect(iframe.attributes("src")).toBe("https://www.youtube-nocookie.com/embed/clip?enablejsapi=1");
+    const seek = vi.spyOn(iframe.element.contentWindow, "postMessage");
+    await wrapper.get("#wb-chapters-list .vs-chap").trigger("click");
+    expect(seek).toHaveBeenCalledWith(
+      JSON.stringify({ event: "command", func: "seekTo", args: [10, true] }),
+      "https://www.youtube-nocookie.com",
+    );
+  });
+
   it("renders audio player card with cover and <audio> for archived or remote audio", async () => {
     const data = makeData({
       video: {

@@ -23,6 +23,7 @@ vi.mock("../../lib/api.js", async (importOriginal) => {
     DEFAULT_CONFIG: { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat", temperature: 0.2, model_modality: "auto" },
     PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature", "model_modality"],
     getConfigBool: actual.getConfigBool,
+    getServerConfig: vi.fn(() => Promise.resolve({})),
   };
 });
 import {
@@ -181,7 +182,13 @@ describe("SettingsPanel", () => {
 });
 
 describe("SettingsPanel model discovery", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    listAvailableModels.mockReset().mockResolvedValue({ models: [] });
+    const providerWithoutKey = { ...MOCK_PROVIDER, api_key: "" };
+    getProviders.mockReturnValue([providerWithoutKey]);
+    getActiveProvider.mockReturnValue(providerWithoutKey);
+  });
 
   it("fetches models using the current (unsaved) form values, not localStorage", async () => {
     listAvailableModels.mockResolvedValueOnce({ models: ["deepseek-chat", "deepseek-reasoner"] });
@@ -207,6 +214,24 @@ describe("SettingsPanel model discovery", () => {
     expect(wrapper.get("#model").element.value).toBe("still-typeable");
   });
 
+  it("ignores a model list that arrives after switching to a provider without a key", async () => {
+    let resolveFetch;
+    listAvailableModels.mockReturnValueOnce(new Promise((resolve) => { resolveFetch = resolve; }));
+    const second = { ...MOCK_PROVIDER, id: "prov-2", name: "Second", api_key: "" };
+    getProviders.mockReturnValue([MOCK_PROVIDER, second]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+
+    expect(wrapper.get("#btn-fetch-models").attributes("disabled")).toBeDefined();
+    await wrapper.get("#sel-provider").setValue("prov-2");
+    expect(wrapper.get("#btn-fetch-models").attributes("disabled")).toBeUndefined();
+    resolveFetch({ models: ["stale-model"] });
+    await flushPromises();
+
+    expect(listAvailableModels).toHaveBeenCalledTimes(1);
+    expect(wrapper.findAll("#model option")).toHaveLength(0);
+  });
+
   it("disables the fetch button while the request is in flight", async () => {
     let resolveFetch;
     listAvailableModels.mockReturnValueOnce(new Promise((r) => { resolveFetch = r; }));
@@ -221,7 +246,11 @@ describe("SettingsPanel model discovery", () => {
 });
 
 describe("SettingsPanel 测试连接按钮", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getProviders.mockReturnValue([MOCK_PROVIDER]);
+    getActiveProvider.mockReturnValue(MOCK_PROVIDER);
+  });
 
   it("成功时 notify 模型数量", async () => {
     // mount-time onFetchModels(true) consumes the first resolved value, so
@@ -508,6 +537,20 @@ describe("SettingsPanel 模型管理", () => {
     await flushPromises();
     const delBtn = wrapper.find("#sec-models").findAll("button").find((b) => b.text() === "删除");
     expect(delBtn.attributes("style")).toContain("var(--err)");
+  });
+
+  it("离开设置后迟到的模型列表不会重启轮询", async () => {
+    vi.useFakeTimers();
+    let resolveModels;
+    listStoreModels.mockReturnValueOnce(new Promise((resolve) => { resolveModels = resolve; }));
+    const wrapper = mountSettingsPanel({ props: { active: true } });
+    await wrapper.setProps({ active: false });
+    resolveModels({ models: [{ id: "whisper-base", status: "installing" }] });
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(listStoreModels).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+    vi.useRealTimers();
   });
 
   it("无安装中模型时停止轮询", async () => {

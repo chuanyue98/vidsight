@@ -37,11 +37,12 @@ describe("createRunTracker", () => {
 
   it("cancel aborts the active signal and clears it", () => {
     const t = createRunTracker();
-    const { signal } = t.begin();
+    const { runId, signal } = t.begin();
     expect(signal.aborted).toBe(false);
     t.cancel();
     expect(signal.aborted).toBe(true);
     expect(t.hasActive()).toBe(false);
+    expect(t.isActive(runId)).toBe(false);
   });
 
   it("cancel is a no-op when no run is active", () => {

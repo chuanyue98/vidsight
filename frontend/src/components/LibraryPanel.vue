@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from "vue";
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
 import VidsightEmpty from "./VidsightEmpty.vue";
 import {
@@ -33,33 +33,39 @@ const libraryActionMenuRef = ref(null);
 const total = ref(0);
 const offset = ref(0);
 const loading = ref(true);
+const loadFailed = ref(false);
 const loadingMore = ref(false);
 const PAGE_SIZE = 60;
 let requestSeq = 0;
 
 const hasActiveFilter = computed(() => query.value.trim() !== "" || platform.value !== "" || category.value !== "" || dateRange.value !== "");
+const filters = computed(() => ({
+  q: query.value,
+  source: platform.value,
+  category: category.value,
+  date_range: dateRange.value,
+  sort_order: sortOrder.value,
+  limit: PAGE_SIZE,
+}));
+const loadedFilters = shallowRef(null);
 
 async function load() {
   const seq = ++requestSeq;
   loading.value = true;
+  loadFailed.value = false;
   loadingMore.value = false;
   selectedIds.value = new Set();
+  const requestedFilters = filters.value;
   try {
-      const data = await listAnalyses({
-        q: query.value,
-        source: platform.value,
-        category: category.value,
-        date_range: dateRange.value,
-        sort_order: sortOrder.value,
-        limit: PAGE_SIZE,
-        offset: 0,
-      });
-    if (seq !== requestSeq) return;
+    const data = await listAnalyses({ ...requestedFilters, offset: 0 });
+    if (seq !== requestSeq || requestedFilters !== filters.value) return;
+    loadedFilters.value = requestedFilters;
     items.value = data.items || [];
     total.value = data.total || 0;
     offset.value = items.value.length;
   } catch (e) {
-    if (seq !== requestSeq) return;
+    if (seq !== requestSeq || requestedFilters !== filters.value) return;
+    loadFailed.value = true;
     reportError("Load library full failed:", e);
     notify("无法加载内容库", "error");
   } finally {
@@ -68,26 +74,18 @@ async function load() {
 }
 
 async function loadMore() {
-  if (loading.value || loadingMore.value || items.value.length >= total.value) return;
+  const requestedFilters = filters.value;
+  if (loading.value || loadingMore.value || requestedFilters !== loadedFilters.value || items.value.length >= total.value) return;
   const seq = ++requestSeq;
   loadingMore.value = true;
-  loading.value = false;
   try {
-      const data = await listAnalyses({
-        q: query.value,
-        source: platform.value,
-        category: category.value,
-        date_range: dateRange.value,
-        sort_order: sortOrder.value,
-        limit: PAGE_SIZE,
-        offset: offset.value,
-      });
-    if (seq !== requestSeq) return;
+    const data = await listAnalyses({ ...requestedFilters, offset: offset.value });
+    if (seq !== requestSeq || requestedFilters !== filters.value) return;
     items.value = [...items.value, ...(data.items || [])];
     total.value = data.total || total.value;
     offset.value = items.value.length;
   } catch (e) {
-    if (seq !== requestSeq) return;
+    if (seq !== requestSeq || requestedFilters !== filters.value) return;
     reportError("Load more failed:", e);
     notify("加载更多失败", "error");
   } finally {
@@ -160,24 +158,20 @@ const deleting = ref(false);
 
 async function deleteSelected() {
   if (selectedIds.value.size === 0 || deleting.value) return;
+  const ids = [...selectedIds.value];
   deleting.value = true;
-  const confirmed = await confirmDialog({
-    title: "删除选中记录",
-    message: `将永久删除选中的 ${selectedIds.value.size} 项记录（当前共加载 ${items.value.length} 项，库内共 ${total.value} 项），此操作不可撤销。如需删除全部 ${total.value} 项，请改用“清空所有”。`,
-    okText: "删除",
-  });
-  if (!confirmed) {
-    deleting.value = false;
-    return;
-  }
-
   try {
+    const confirmed = await confirmDialog({
+      title: "删除选中记录",
+      message: `将永久删除选中的 ${ids.length} 项记录（当前共加载 ${items.value.length} 项，库内共 ${total.value} 项），此操作不可撤销。如需删除全部 ${total.value} 项，请改用“清空所有”。`,
+      okText: "删除",
+    });
+    if (!confirmed) return;
 
-    await deleteAnalyses(Array.from(selectedIds.value));
+    await deleteAnalyses(ids);
     notify("删除成功", "success");
-    selectedIds.value = new Set();
+    emit("changed", ids);
     await load();
-    emit("changed");
   } catch (e) {
     reportError("Delete selected failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -196,8 +190,8 @@ async function deleteOne(id) {
   try {
     await deleteAnalyses([id]);
     notify("删除成功", "success");
+    emit("changed", [id]);
     await load();
-    emit("changed");
   } catch (e) {
     reportError("Delete one failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -214,8 +208,8 @@ async function clearAll() {
   try {
     await clearAllAnalyses();
     notify("记录已清空", "success");
+    emit("changed", null);
     await load();
-    emit("changed");
   } catch (e) {
     reportError("Clear all failed:", e);
     notify("操作失败: " + e.message, "error");
@@ -224,16 +218,17 @@ async function clearAll() {
 
 async function exportSelected() {
   if (selectedIds.value.size === 0 || exporting.value) return;
+  const ids = [...selectedIds.value];
   exporting.value = true;
   try {
-    const blob = await exportBatch(Array.from(selectedIds.value), exportFormat.value);
+    const blob = await exportBatch(ids, exportFormat.value);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = `vidsight_batch_export_${new Date().toISOString().slice(0,10)}.zip`;
     a.click();
     URL.revokeObjectURL(url);
-    notify(`已导出 ${selectedIds.value.size} 条记录`, "success");
+    notify(`已导出 ${ids.length} 条记录`, "success");
   } catch (e) {
     notify("导出失败: " + e.message, "error");
   } finally {
@@ -242,7 +237,10 @@ async function exportSelected() {
 }
 
 function onSlashKey(e) {
-  if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+  if (
+    props.active && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey &&
+    !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName) && !e.target?.isContentEditable
+  ) {
     e.preventDefault();
     searchInputRef.value?.focus();
   }
@@ -278,6 +276,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       <button
         v-if="batchMode"
         class="vs-btn"
+        :disabled="loading || loadFailed || loadedFilters !== filters || items.length === 0"
         @click="toggleSelectAll"
       >
         <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
@@ -287,6 +286,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
         v-if="batchMode && selectedIds.size > 0"
         v-model="exportFormat"
         class="vs-select"
+        aria-label="批量导出格式"
       >
         <option value="markdown">
           Markdown
@@ -305,10 +305,11 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
         v-if="batchMode && selectedIds.size > 0"
         class="vs-btn"
         :disabled="exporting"
+        title="打包选中记录的摘要、原文或字幕，不含媒体文件"
         @click="exportSelected"
       >
         <span class="material-symbols-outlined mi-sm">download</span>
-        {{ exporting ? '导出中...' : '导出选中' }} ({{ selectedIds.size }})
+        {{ exporting ? '导出中...' : '导出 ZIP' }} ({{ selectedIds.size }})
       </button>
       <button
         v-if="selectedIds.size > 0"
@@ -474,6 +475,22 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       />
     </div>
   </div>
+  <VidsightEmpty
+    v-else-if="loadFailed"
+    icon="error_outline"
+    title="无法加载内容库"
+  >
+    <template #actions>
+      <button
+        id="btn-library-retry"
+        class="vs-btn sm"
+        type="button"
+        @click="load"
+      >
+        重试
+      </button>
+    </template>
+  </VidsightEmpty>
   <div
     v-else-if="items.length > 0"
     style="flex: 1; overflow-y: auto; padding-bottom: 20px; display: flex; flex-direction: column; gap: 16px;"
@@ -495,7 +512,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       v-if="items.length < total"
       class="vs-btn"
       style="align-self: center;"
-      :disabled="loadingMore"
+      :disabled="loadingMore || loadedFilters !== filters"
       @click="loadMore"
     >
       <span

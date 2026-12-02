@@ -45,7 +45,7 @@ describe("ChatDrawer", () => {
     await wrapper.get("#btn-chat-send").trigger("click");
     await flushPromises();
 
-    expect(askQuestion).toHaveBeenCalledWith("v1", "这是什么？", []);
+    expect(askQuestion).toHaveBeenCalledWith("v1", "这是什么？", [], expect.any(AbortSignal));
     expect(wrapper.text()).toContain("这是答案");
     expect(wrapper.get("#chat-input").element.value).toBe("");
 
@@ -57,7 +57,7 @@ describe("ChatDrawer", () => {
     expect(askQuestion).toHaveBeenLastCalledWith("v1", "追问", [
       { role: "user", content: "这是什么？" },
       { role: "assistant", content: "这是答案" },
-    ]);
+    ], expect.any(AbortSignal));
   });
 
   it("shows an error bubble when the request rejects", async () => {
@@ -94,7 +94,7 @@ describe("ChatDrawer", () => {
     await input.setValue("enter 测试");
     await input.trigger("keydown", { key: "Enter" });
     await flushPromises();
-    expect(askQuestion).toHaveBeenCalledWith("v1", "enter 测试", []);
+    expect(askQuestion).toHaveBeenCalledWith("v1", "enter 测试", [], expect.any(AbortSignal));
   });
 
   it("switching videoId while a query is in-flight does not pollute the new video's chat or leave it stuck busy", async () => {
@@ -116,7 +116,7 @@ describe("ChatDrawer", () => {
     await wrapper.get("#chat-input").setValue("v2 的问题");
     await wrapper.get("#btn-chat-send").trigger("click");
     await flushPromises();
-    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 的问题", []);
+    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 的问题", [], expect.any(AbortSignal));
     expect(wrapper.text()).toContain("v2 的答案");
 
     // Now let the stale v1 request resolve late — it must not appear in the
@@ -132,7 +132,7 @@ describe("ChatDrawer", () => {
     expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 追问", [
       { role: "user", content: "v2 的问题" },
       { role: "assistant", content: "v2 的答案" },
-    ]);
+    ], expect.any(AbortSignal));
   });
 
   it("renders markdown formatting in the assistant's answer", async () => {
@@ -249,7 +249,7 @@ describe("ChatDrawer", () => {
     expect(askQuestion).toHaveBeenCalledWith("v1", "追问", [
       { role: "user", content: "上次的问题" },
       { role: "assistant", content: "上次的答案" },
-    ]);
+    ], expect.any(AbortSignal));
   });
 
   it("does not leak a restored history into a different record", async () => {
@@ -270,7 +270,20 @@ describe("ChatDrawer", () => {
     await wrapper.get("#btn-chat-send").trigger("click");
     await flushPromises();
 
-    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 的问题", []);
+    expect(askQuestion).toHaveBeenLastCalledWith("v2", "v2 的问题", [], expect.any(AbortSignal));
+  });
+
+  it("restores an actual answer containing the text 思考中", async () => {
+    askQuestion.mockResolvedValueOnce({ answer: "‘思考中’是一个状态。" });
+    const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    await wrapper.get("#chat-input").setValue("这是什么状态？");
+    await wrapper.get("#btn-chat-send").trigger("click");
+    await flushPromises();
+    wrapper.unmount();
+
+    const remounted = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
+    expect(remounted.text()).toContain("‘思考中’是一个状态。");
+    remounted.unmount();
   });
 
   it("persists a successful answer immediately so it survives a reload", async () => {
@@ -342,12 +355,10 @@ describe("ChatDrawer", () => {
     expect(persisted[0].role).toBe("assistant");
   });
 
-  it("clearing while a request is in-flight aborts it, frees chatBusy, and discards the late reply", async () => {
+  it("aborts the request when clearing and ignores a late reply", async () => {
     confirmDialog.mockResolvedValueOnce(true);
-    // The request never resolves — it gets aborted when the user clears.
-    // We intentionally don't keep a resolve handle; the test below drives
-    // a follow-up question to verify chatBusy was freed.
-    askQuestion.mockReturnValueOnce(new Promise(() => {}));
+    let resolveAsk;
+    askQuestion.mockImplementationOnce(() => new Promise((resolve) => { resolveAsk = resolve; }));
     const wrapper = mount(ChatDrawer, { props: { open: true, videoId: "v1" } });
     await wrapper.get("#chat-input").setValue("问题");
     await wrapper.get("#btn-chat-send").trigger("click");
@@ -366,15 +377,16 @@ describe("ChatDrawer", () => {
     // chatBusy must be reset so a new question is sendable right away.
     expect(wrapper.find("#btn-chat-send").attributes("disabled")).toBeUndefined();
 
-    // The stale request resolves late — its reply must not pollute the
-    // cleared conversation, and must not get pushed into chatHistory for
-    // the next question.
+    expect(askQuestion.mock.calls[0][3].aborted).toBe(true);
+    resolveAsk({ answer: "迟到答案" });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("迟到答案");
     askQuestion.mockResolvedValueOnce({ answer: "第二个答案" });
     await wrapper.get("#chat-input").setValue("追问");
     await wrapper.get("#btn-chat-send").trigger("click");
     await flushPromises();
 
-    expect(askQuestion).toHaveBeenLastCalledWith("v1", "追问", []);
+    expect(askQuestion).toHaveBeenLastCalledWith("v1", "追问", [], expect.any(AbortSignal));
     expect(wrapper.text()).toContain("第二个答案");
   });
 });

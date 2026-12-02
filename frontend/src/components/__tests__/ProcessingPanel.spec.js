@@ -42,7 +42,8 @@ vi.mock("../../lib/ui.js", () => ({
   confirmDialog: vi.fn(),
 }));
 
-import { submitAgentAnalysis, submitLocalAnalysis, getAgentJobStatus, getAnalysisDetail } from "../../lib/api.js";
+import { cancelAgentJob, submitAgentAnalysis, submitLocalAnalysis, getAgentJobStatus, getAnalysisDetail } from "../../lib/api.js";
+import { useAppStore } from "../../stores/app.js";
 import { notify, confirmDialog } from "../../lib/ui.js";
 
 function makeJobMock(jobId = "job-1") {
@@ -143,7 +144,7 @@ describe("ProcessingPanel", () => {
     expect(wrapper.get("#proc-platform-label").text()).toBe("VIDEO");
     expect(wrapper.get("#proc-source-label").text()).toBe("用户");
     expect(wrapper.get("#proc-duration-label").text()).toBe("1:30");
-    expect(wrapper.get("#proc-steps-done").text()).toBe("2");
+    expect(wrapper.get("#proc-steps-done").text()).toBe("1");
     // step 1 owns the 20–40% slice; without asr_progress the bar sits at
     // the bottom of that slice (20%) rather than jumping to 40%.
     expect(wrapper.get("#proc-percent").text()).toBe("20%");
@@ -197,6 +198,32 @@ describe("ProcessingPanel", () => {
     expect(notify).toHaveBeenCalledWith("已取消上传", "warning");
     expect(wrapper.get("#proc-status-tag").text()).toBe("CANCELLED");
     expect(wrapper.get("#proc-btn-text").text()).toBe("返回首页");
+    vi.useRealTimers();
+  });
+
+  it("ignores a late result while the server is still handling cancellation", async () => {
+    vi.useFakeTimers();
+    let resolveCancel;
+    let resolveDetail;
+    cancelAgentJob.mockReturnValueOnce(new Promise((resolve) => { resolveCancel = resolve; }));
+    submitAgentAnalysis.mockResolvedValueOnce({ job_id: "job-late" });
+    getAgentJobStatus.mockResolvedValueOnce({ status: "done", record_id: "late-record" });
+    getAnalysisDetail.mockReturnValueOnce(new Promise((resolve) => { resolveDetail = resolve; }));
+    confirmDialog.mockResolvedValue(true);
+    const wrapper = mountPanel();
+    useAppStore().activeScreen = "processing";
+    wrapper.vm.startParse("https://a.example/late");
+    await flushPromises();
+
+    await wrapper.get("#btn-proc-cancel").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("#proc-status-tag").text()).toBe("CANCELLED");
+    expect(cancelAgentJob).toHaveBeenCalledWith("job-late");
+    resolveDetail({ video: { id: "late-record" } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.emitted("complete")).toBeUndefined();
+    expect(localStorage.getItem("vidsight_active_job")).toBeNull();
+    resolveCancel({ status: "cancelled" });
     vi.useRealTimers();
   });
 
@@ -254,6 +281,28 @@ describe("ProcessingPanel", () => {
 
     vi.useRealTimers();
     localStorage.removeItem("vidsight_active_job");
+  });
+
+  it("resumes a persisted raw job and retries in raw mode", async () => {
+    vi.useFakeTimers();
+    const url = "https://a.example/raw";
+    localStorage.setItem("vidsight_active_job", JSON.stringify({ jobId: "job-raw", url, extractOnly: true }));
+    getAgentJobStatus.mockResolvedValueOnce({ status: "error", error: "Extraction failed" });
+    submitAgentAnalysis.mockResolvedValueOnce({ job_id: "job-retry" });
+    getAgentJobStatus.mockResolvedValue({ status: "running", step: 0 });
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    expect(getAgentJobStatus).toHaveBeenCalledWith("job-raw");
+    expect(submitAgentAnalysis).not.toHaveBeenCalled();
+    await wrapper.get("#proc-retry-btn").trigger("click");
+    await flushPromises();
+
+    expect(submitAgentAnalysis).toHaveBeenCalledWith({ url, extract_only: true });
+    expect(JSON.parse(localStorage.getItem("vidsight_active_job")).extractOnly).toBe(true);
+    expect(wrapper.get("#proc-stepper").text()).toContain("读取平台内容");
+    expect(wrapper.get("#proc-stepper").text()).not.toContain("生成总结");
+    expect(wrapper.findAll("#proc-stepper .vs-step")).toHaveLength(4);
   });
 
   it("does nothing on mount when no job is persisted", () => {
@@ -472,6 +521,22 @@ describe("ProcessingPanel", () => {
     expect(submitAgentAnalysis).toHaveBeenCalledTimes(2);
     expect(submitAgentAnalysis).toHaveBeenNthCalledWith(1, { url: "https://a.example/1" });
     expect(submitAgentAnalysis).toHaveBeenNthCalledWith(2, { url: "https://a.example/2" });
+    vi.useRealTimers();
+  });
+
+  it("opens the last batch result once all selected links have completed", async () => {
+    vi.useFakeTimers();
+    submitAgentAnalysis.mockResolvedValueOnce({ job_id: "job-a" }).mockResolvedValueOnce({ job_id: "job-b" });
+    getAgentJobStatus.mockResolvedValueOnce({ status: "done", record_id: "rec-a" }).mockResolvedValueOnce({ status: "done", record_id: "rec-b" });
+    getAnalysisDetail.mockImplementation(async (id) => ({ video: { id } }));
+    const wrapper = mountPanel();
+    useAppStore().activeScreen = "processing";
+    wrapper.vm.startBatchParse(["https://a.example/1", "https://a.example/2"]);
+    await flushPromises();
+
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(wrapper.emitted("complete")).toHaveLength(1);
+    expect(wrapper.emitted("complete")[0][0].video.id).toBe("rec-b");
     vi.useRealTimers();
   });
 

@@ -83,6 +83,7 @@ const localVideoRef = ref(null);
 const embedSrc = ref("about:blank");
 
 function seekTo(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return;
   const iframe = playerRef.value;
   const localVideo = localVideoRef.value;
 
@@ -98,17 +99,11 @@ function seekTo(seconds) {
 
   // Derive the exact origin of the embedded iframe so postMessage only
   // targets the intended frame instead of broadcasting to any origin.
-  let targetOrigin;
-  try {
-    targetOrigin = new URL(iframe.src).origin;
-  } catch {
-    return;
-  }
-
-  if (iframe.src.includes("bilibili.com")) {
-    iframe.contentWindow.postMessage({ type: "seek", data: seconds }, targetOrigin);
-  } else if (iframe.src.includes("youtube.com")) {
-    iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }), targetOrigin);
+  const playerUrl = new URL(iframe.src);
+  if (playerUrl.hostname === "player.bilibili.com") {
+    iframe.contentWindow?.postMessage({ type: "seek", data: seconds }, playerUrl.origin);
+  } else if (YOUTUBE_EMBED_HOSTS.has(playerUrl.hostname)) {
+    iframe.contentWindow?.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }), playerUrl.origin);
   }
 }
 
@@ -142,12 +137,10 @@ function onLocalVideoTimeUpdate(e) {
 
 const DIRECT_VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
 const DIRECT_AUDIO_EXT_RE = /\.(?:mp3|m4a|aac|wav|ogg|opus|flac)(?:$|[?#])/i;
+const YOUTUBE_EMBED_HOSTS = new Set(["www.youtube.com", "youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"]);
 const EMBEDDABLE_IFRAME_RULES = [
   { host: "player.bilibili.com", pathPrefix: "/" },
-  { host: "www.youtube.com", pathPrefix: "/embed/" },
-  { host: "youtube.com", pathPrefix: "/embed/" },
-  { host: "www.youtube-nocookie.com", pathPrefix: "/embed/" },
-  { host: "youtube-nocookie.com", pathPrefix: "/embed/" },
+  ...Array.from(YOUTUBE_EMBED_HOSTS, (host) => ({ host, pathPrefix: "/embed/" })),
   { host: "player.vimeo.com", pathPrefix: "/video/" },
   { host: "music.163.com", pathPrefix: "/outchain/" },
   { host: "player.twitch.tv", pathPrefix: "/" },
@@ -266,7 +259,7 @@ watch([playerKind, () => video.value?.embed_url], ([kind]) => {
       const parsed = new URL(url, window.location.origin);
       if (!["http:", "https:"].includes(parsed.protocol)) {
         url = "about:blank";
-      } else if (parsed.hostname.includes("youtube.com") && !parsed.searchParams.has("enablejsapi")) {
+      } else if (YOUTUBE_EMBED_HOSTS.has(parsed.hostname) && !parsed.searchParams.has("enablejsapi")) {
         parsed.searchParams.set("enablejsapi", "1");
         url = parsed.toString();
       }
@@ -345,12 +338,13 @@ const reanalyzing = ref(false);
 const retranscribing = ref(false);
 
 async function onRunSummarize() {
-  if (summarizing.value || !props.videoId) return;
+  const id = props.videoId;
+  if (summarizing.value || !id) return;
   summarizing.value = true;
   try {
-    await summarizeAnalysis(props.videoId);
+    await summarizeAnalysis(id);
     notify("摘要生成完成", "success");
-    emit("refresh");
+    emit("refresh", id);
   } catch (e) {
     notify("生成摘要失败: " + (e?.message ?? String(e)), "error");
   } finally {
@@ -359,12 +353,13 @@ async function onRunSummarize() {
 }
 
 async function onRunOcr() {
-  if (ocring.value || !props.videoId) return;
+  const id = props.videoId;
+  if (ocring.value || !id) return;
   ocring.value = true;
   try {
-    await ocrAnalysis(props.videoId);
+    await ocrAnalysis(id);
     notify("图片 OCR 完成", "success");
-    emit("refresh");
+    emit("refresh", id);
   } catch (e) {
     notify("OCR 失败: " + (e?.message ?? String(e)), "error");
   } finally {
@@ -448,7 +443,7 @@ async function onProofread() {
   moreMenuOpen.value = false;
   await readingPanelRef.value?.requestProofread?.();
   if (String(props.videoId) === String(targetId)) {
-    emit("refresh");
+    emit("refresh", targetId);
   }
 }
 
@@ -458,7 +453,8 @@ function onOpenRewrite() {
 }
 
 async function onDeleteRecord() {
-  if (!props.videoId) return;
+  const id = props.videoId;
+  if (!id) return;
   moreMenuOpen.value = false;
   const confirmed = await confirmDialog({
     title: "删除记录",
@@ -467,9 +463,9 @@ async function onDeleteRecord() {
   });
   if (!confirmed) return;
   try {
-    await deleteAnalyses([props.videoId]);
+    await deleteAnalyses([id]);
     notify("删除成功", "success");
-    emit("deleted");
+    emit("deleted", id);
   } catch (err) {
     notify("删除失败: " + err.message, "error");
   }
@@ -540,7 +536,16 @@ const modelLabel = computed(() => {
   return parts.join(" | ");
 });
 
+const hasRawTranscript = computed(() =>
+  Boolean(
+    (transcript.value?.blocks?.length || 0) > 0
+    || (transcript.value?.lines?.length || 0) > 0
+    || (transcript.value?.plain_text || "").trim(),
+  ),
+);
+
 defineExpose({
+  switchTab,
   handlePlayerMessage,
   requestProofread: () => readingPanelRef.value?.requestProofread(),
   updatePlaybackTime: (t) => readingPanelRef.value?.updatePlaybackTime(t),
@@ -1154,110 +1159,133 @@ defineExpose({
                 >{{ highlights.length }}<span class="u">条</span></span>
               </div>
             </div>
-            <div
-              v-if="summary?.truncated_input"
-              id="wb-summary-truncated-warning"
-              style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px;"
-            >
-              <span class="material-symbols-outlined mi-sm">warning</span>
-              <span>内容过长，本次总结只覆盖了前面一部分，后续内容未参与总结。</span>
-            </div>
-            <section
-              class="vs-block"
-            >
-              <header class="h">
-                <span class="ix">01</span><h2>摘要</h2><span class="rule" />
-              </header>
-              <p id="wb-overview">
-                {{ summary?.overview || '无摘要内容' }}
-              </p>
-            </section>
-            <section
-              class="vs-block"
-            >
-              <header class="h">
-                <span class="ix">02</span><h2>亮点</h2><span class="rule" /><span class="meta"><span id="wb-hl-count">{{ highlights.length }}</span> 条</span>
-              </header>
-              <div id="wb-highlights-list">
-                <div
-                  v-if="highlights.length === 0"
-                  style="padding:10px; color:var(--fg-subtle); font-style:italic;"
-                >
-                  无亮点信息
-                </div>
-                <div
-                  v-for="(h, i) in highlights"
-                  :key="i"
-                  class="vs-hl"
-                  :style="{ cursor: h.seekSeconds !== null ? 'pointer' : '' }"
-                  :role="h.seekSeconds !== null ? 'button' : undefined"
-                  :tabindex="h.seekSeconds !== null ? 0 : undefined"
-                  :aria-label="h.seekSeconds !== null ? `跳转到亮点：${h.content}` : undefined"
-                  @click="h.seekSeconds !== null && seekTo(h.seekSeconds)"
-                  @keydown.enter="h.seekSeconds !== null && seekTo(h.seekSeconds)"
-                  @keydown.space.prevent="h.seekSeconds !== null && seekTo(h.seekSeconds)"
-                >
-                  <span class="idx">{{ h.idx }}</span>
-                  <div class="body">
-                    {{ h.content }}
-                  </div>
-                </div>
-              </div>
-            </section>
-            <div
-              id="wb-tags-list"
-              class="vs-tags-inline"
-            >
-              <span
-                v-for="(k, i) in keywords"
-                :key="i"
-                class="vs-tag-inline"
-                :data-keyword="k"
-                role="button"
-                tabindex="0"
-                :aria-label="`在原文中查找 “${k}”`"
-                :title="`在原文中查找 “${k}”`"
-                @click="filterByKeyword(k)"
-                @keydown.enter.prevent="filterByKeyword(k)"
-              ><span class="hash">#</span>{{ k }}</span>
-            </div>
-            <section
-              class="vs-block"
-            >
-              <header class="h">
-                <span class="ix">03</span><h2>思考</h2><span class="rule" />
-              </header>
+            <template v-if="!isRawRecord">
               <div
-                id="wb-thoughts-list"
-                ref="thoughtsListRef"
-                style="display: flex; flex-direction: column; gap: 10px;"
+                v-if="summary?.truncated_input"
+                id="wb-summary-truncated-warning"
+                style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13px;"
               >
-                <template
-                  v-for="(t, i) in thoughts"
-                  :key="i"
-                >
+                <span class="material-symbols-outlined mi-sm">warning</span>
+                <span>内容过长，本次总结只覆盖了前面一部分，后续内容未参与总结。</span>
+              </div>
+              <section
+                class="vs-block"
+              >
+                <header class="h">
+                  <span class="ix">01</span><h2>摘要</h2><span class="rule" />
+                </header>
+                <p id="wb-overview">
+                  {{ summary?.overview || '无摘要内容' }}
+                </p>
+              </section>
+              <section
+                class="vs-block"
+              >
+                <header class="h">
+                  <span class="ix">02</span><h2>亮点</h2><span class="rule" /><span class="meta"><span id="wb-hl-count">{{ highlights.length }}</span> 条</span>
+                </header>
+                <div id="wb-highlights-list">
                   <div
-                    v-if="typeof t === 'string'"
-                    class="vs-hl"
-                    style="background:var(--ink-2); border-color:var(--line);"
+                    v-if="highlights.length === 0"
+                    style="padding:10px; color:var(--fg-subtle); font-style:italic;"
                   >
-                    <span
-                      class="n"
-                      style="background:var(--accent-lo); color:white;"
-                    >●</span><span class="txt">{{ t }}</span>
+                    无亮点信息
                   </div>
                   <div
-                    v-else
-                    class="vs-qa"
+                    v-for="(h, i) in highlights"
+                    :key="i"
+                    class="vs-hl"
+                    :style="{ cursor: h.seekSeconds !== null ? 'pointer' : '' }"
+                    :role="h.seekSeconds !== null ? 'button' : undefined"
+                    :tabindex="h.seekSeconds !== null ? 0 : undefined"
+                    :aria-label="h.seekSeconds !== null ? `跳转到亮点：${h.content}` : undefined"
+                    @click="h.seekSeconds !== null && seekTo(h.seekSeconds)"
+                    @keydown.enter="h.seekSeconds !== null && seekTo(h.seekSeconds)"
+                    @keydown.space.prevent="h.seekSeconds !== null && seekTo(h.seekSeconds)"
                   >
-                    <div class="q">
-                      {{ t?.q || '' }}
-                    </div><div class="a">
-                      {{ t?.a || '' }}
+                    <span class="idx">{{ h.idx }}</span>
+                    <div class="body">
+                      {{ h.content }}
                     </div>
                   </div>
-                </template>
+                </div>
+              </section>
+              <div
+                id="wb-tags-list"
+                class="vs-tags-inline"
+              >
+                <span
+                  v-for="(k, i) in keywords"
+                  :key="i"
+                  class="vs-tag-inline"
+                  :data-keyword="k"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`在原文中查找 “${k}”`"
+                  :title="`在原文中查找 “${k}”`"
+                  @click="filterByKeyword(k)"
+                  @keydown.enter.prevent="filterByKeyword(k)"
+                ><span class="hash">#</span>{{ k }}</span>
               </div>
+              <section
+                class="vs-block"
+              >
+                <header class="h">
+                  <span class="ix">03</span><h2>思考</h2><span class="rule" />
+                </header>
+                <div
+                  id="wb-thoughts-list"
+                  ref="thoughtsListRef"
+                  style="display: flex; flex-direction: column; gap: 10px;"
+                >
+                  <template
+                    v-for="(t, i) in thoughts"
+                    :key="i"
+                  >
+                    <div
+                      v-if="typeof t === 'string'"
+                      class="vs-hl"
+                      style="background:var(--ink-2); border-color:var(--line);"
+                    >
+                      <span
+                        class="n"
+                        style="background:var(--accent-lo); color:white;"
+                      >●</span><span class="txt">{{ t }}</span>
+                    </div>
+                    <div
+                      v-else
+                      class="vs-qa"
+                    >
+                      <div class="q">
+                        {{ t?.q || '' }}
+                      </div><div class="a">
+                        {{ t?.a || '' }}
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </section>
+            </template>
+            <section
+              v-else
+              id="wb-raw-content"
+              class="vs-block"
+            >
+              <header class="h">
+                <span class="ix">原文</span><h2>原生内容与字幕</h2><span class="rule" />
+              </header>
+              <ReadingPanel
+                v-if="hasRawTranscript"
+                :transcript="transcript"
+                active-tab="summary"
+                @seek="seekTo"
+              />
+              <p
+                v-else
+                style="color: var(--fg-muted); font-size: 13px; margin: 0;"
+              >
+                该内容暂无平台原生文本/字幕。可直接在左侧播放原媒体，或点击上方「启动语音转写 (ASR)」/「生成 AI 总结」。
+              </p>
             </section>
           </div>
         </div>

@@ -14,7 +14,7 @@ export const CONFIG_FIELDS = [
   { key: "key_point_count", default: 0, type: "int" },
   { key: "show_emoji", default: false, type: "bool" },
   { key: "use_llm", default: true, type: "bool" },
-  { key: "allow_asr", default: true, type: "bool", formField: false },
+  { key: "allow_asr", default: true, type: "bool" },
   { key: "allow_archive", default: false, type: "bool", formField: false },
   { key: "enable_ocr", default: true, type: "bool", formField: false },
   { key: "notion_api_key", default: "", type: "string" },

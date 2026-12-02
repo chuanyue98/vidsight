@@ -42,6 +42,17 @@ describe("ReadingPanel transcript parsing", () => {
     expect(wrapper.text()).toContain("无转写数据");
   });
 
+  it("renders and searches a record with only plain_text", async () => {
+    const wrapper = mount(ReadingPanel, {
+      props: { transcript: { lines: [], blocks: [], plain_text: "旧记录第一段\r\n\r\n第二段" } },
+    });
+    expect(wrapper.findAll(".vs-searchable-block").map((block) => block.text())).toEqual(["旧记录第一段", "第二段"]);
+    wrapper.vm.setSearchQuery("第二段");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get(".vs-search-match").text()).toBe("第二段");
+    wrapper.unmount();
+  });
+
   it("groups lines transcripts into paragraphs of up to 5 lines", () => {
     const wrapper = mount(ReadingPanel, { props: { transcript: linesTranscript } });
     const paragraphs = wrapper.findAll(".vs-paragraph");

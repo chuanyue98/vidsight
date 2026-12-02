@@ -12,6 +12,7 @@ const props = defineProps({
 const emit = defineEmits(["close"]);
 
 const GREETING_HTML = "嗨！关于这条记录，你想深入了解什么？";
+const PENDING_HTML = '<span style="color:var(--fg-muted);">思考中…</span>';
 
 // Allowlist-based HTML sanitizer used when restoring chat history from
 // localStorage. The stored message format is pre-rendered HTML, so we cannot
@@ -22,7 +23,6 @@ const GREETING_HTML = "嗨！关于这条记录，你想深入了解什么？";
 // javascript:/data: URLs, CSS expression(), etc.).
 const SANITIZE_ALLOWED_TAGS = new Set(["p", "br", "strong", "em", "code", "span", "div"]);
 const SANITIZE_ALLOWED_ATTRS = new Set(["style", "class"]);
-const SANITIZE_DANGEROUS_URL = /^\s*(javascript|vbscript|data|file):/i;
 const SANITIZE_DANGEROUS_CSS = /(expression\s*\(|url\s*\(\s*['"]?\s*(javascript|vbscript|data):|@import|behavior\s*:)/i;
 function sanitizeHtml(html) {
   if (typeof html !== "string") return "";
@@ -37,14 +37,7 @@ function sanitizeHtml(html) {
     }
     [...node.attributes].forEach((attr) => {
       const name = attr.name.toLowerCase();
-      if (!SANITIZE_ALLOWED_ATTRS.has(name)) {
-        node.removeAttribute(attr.name);
-        return;
-      }
-      const value = attr.value;
-      if ((name === "href" || name === "src") && SANITIZE_DANGEROUS_URL.test(value)) {
-        node.removeAttribute(attr.name);
-      } else if (name === "style" && SANITIZE_DANGEROUS_CSS.test(value)) {
+      if (!SANITIZE_ALLOWED_ATTRS.has(name) || (name === "style" && SANITIZE_DANGEROUS_CSS.test(attr.value))) {
         node.removeAttribute(attr.name);
       }
     });
@@ -95,6 +88,8 @@ function resetChat() {
 // the persisted localStorage entry. Re-opening the drawer will start fresh.
 async function clearConversation() {
   if (!canClear.value) return;
+  const id = props.videoId;
+  const generation = chatGen;
 
   const ok = await confirmDialog({
     title: "清空当前会话",
@@ -102,7 +97,7 @@ async function clearConversation() {
     okText: "清空",
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || id !== props.videoId || generation !== chatGen) return;
 
   // Bump generation first so the in-flight request's tail (catch/finally)
   // becomes a no-op for this conversation.
@@ -155,13 +150,13 @@ function restoreHistory(id) {
 }
 
 function loadMessages() {
+  chatGen += 1;
+  chatAbortController.value?.abort();
+  chatAbortController.value = null;
+  question.value = "";
   if (!props.videoId) {
     resetChat();
     return;
-  }
-  if (chatAbortController.value) {
-    chatAbortController.value.abort();
-    chatAbortController.value = null;
   }
   chatHistory = restoreHistory(props.videoId);
   chatBusy.value = false;
@@ -172,10 +167,9 @@ function loadMessages() {
       // Re-sanitize stored HTML on load to defend against tampered
       // localStorage being rendered via v-html.
       if (Array.isArray(parsed)) {
-        const restored = parsed.map((m) => ({ ...m, html: sanitizeHtml(m.html) }));
-        messages.value = restored.filter((m, i) =>
-          !(m.role === "assistant" && i === restored.length - 1 && /思考中/.test(m.html || ""))
-        );
+        messages.value = parsed
+          .filter((message) => message && !(message.role === "assistant" && message.html === PENDING_HTML))
+          .map((message) => ({ ...message, html: sanitizeHtml(message.html) }));
       } else {
         messages.value = freshGreeting();
       }
@@ -217,7 +211,7 @@ async function sendChatMessage() {
   chatBusy.value = true;
   question.value = "";
   appendBubble("user", escapeHtml(q));
-  const pending = appendBubble("assistant", '<span style="color:var(--fg-muted);">思考中…</span>');
+  const pending = appendBubble("assistant", PENDING_HTML);
 
   if (chatAbortController.value) {
     chatAbortController.value.abort();
@@ -233,22 +227,8 @@ async function sendChatMessage() {
 
   const signal = myController.signal;
   try {
-    const { answer, truncated } = await Promise.race([
-      askQuestion(activeId, q, [...chatHistory]),
-      new Promise((_, reject) => {
-        if (signal.aborted) {
-          const err = new Error("The operation was aborted");
-          err.name = "AbortError";
-          reject(err);
-          return;
-        }
-        signal.addEventListener("abort", () => {
-          const err = new Error("The operation was aborted");
-          err.name = "AbortError";
-          reject(err);
-        });
-      }),
-    ]);
+    const { answer, truncated } = await askQuestion(activeId, q, [...chatHistory], signal);
+    signal.throwIfAborted();
     // The user may have switched to a different record or cleared the
     // conversation while this request was in flight — discard the stale
     // result instead of polluting the new conversation.
@@ -272,6 +252,7 @@ async function sendChatMessage() {
     if (props.videoId !== activeId || chatGen !== myGen) return;
     reportError("[Chat] ask failed", err);
     pending.html = `<span style="color:var(--err);">${escapeHtml(err.message || "问答失败")}</span>`;
+    saveMessages();
   } finally {
     // Only null the controller if it's still ours — a newer request may
     // have already swapped in its own controller while we were awaiting.
@@ -286,7 +267,7 @@ async function sendChatMessage() {
 }
 
 function onKeydown(e) {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     sendChatMessage();
   }
@@ -300,7 +281,11 @@ function onEscape(e) {
   if (e.key === "Escape" && props.open) emit("close");
 }
 onMounted(() => window.addEventListener("keydown", onEscape));
-onUnmounted(() => window.removeEventListener("keydown", onEscape));
+onUnmounted(() => {
+  chatGen += 1;
+  chatAbortController.value?.abort();
+  window.removeEventListener("keydown", onEscape);
+});
 </script>
 
 <template>

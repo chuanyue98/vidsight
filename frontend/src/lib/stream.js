@@ -12,7 +12,7 @@ export function abortableSleep(signal, ms) {
       clearTimeout(handle);
       reject(Object.assign(new Error("操作已被取消"), { name: "AbortError" }));
     }
-    signal.addEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -28,7 +28,7 @@ export function createRunTracker() {
   }
 
   function isActive(id) {
-    return id === runId;
+    return hasActive() && id === runId;
   }
 
   function cancel() {

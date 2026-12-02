@@ -246,6 +246,7 @@ function onCloseFromSaved() {
             id="btn-rewrite-done"
             class="vs-btn primary"
             style="flex: 1; justify-content: center;"
+            :disabled="undoing"
             @click="onDone"
           >
             完成

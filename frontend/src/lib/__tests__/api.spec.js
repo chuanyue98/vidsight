@@ -3,7 +3,7 @@ import {
   getAnalysisConfig, createLocalAnalysisFormData, getConfigBool,
   getProviders, getActiveProvider, setActiveProvider,
   saveProvider, deleteProvider, createAnalyzePayload,
-  checkedFetch, fetchJson, fetchAnalysisStream,
+  checkedFetch, fetchJson,
   listAnalyses, getAnalysisDetail, askQuestion,
   deleteAnalyses, clearAllAnalyses, syncAnalysis,
   listAvailableModels, submitAgentAnalysis,
@@ -82,10 +82,11 @@ describe("createLocalAnalysisFormData", () => {
     expect(fd.get("show_emoji")).toBe("true");
   });
 
-  it("excludes fields with formField: false", () => {
+  it("includes the local transcription setting and omits unsupported fields", () => {
+    localStorage.setItem("allow_asr", "false");
     const fd = createLocalAnalysisFormData(new File(["x"], "a.mp3"));
     expect(fd.has("zhihu_cookies")).toBe(false);
-    expect(fd.has("allow_asr")).toBe(false);
+    expect(fd.get("allow_asr")).toBe("false");
     expect(fd.has("allow_archive")).toBe(false);
     expect(fd.has("enable_ocr")).toBe(false);
     expect(fd.has("api_base")).toBe(true);
@@ -307,6 +308,23 @@ describe("checkedFetch / fetchJson", () => {
     expect(result).toEqual(data);
   });
 
+  it("times out while reading a JSON response body", async () => {
+    vi.useFakeTimers();
+    try {
+      fetch.mockImplementation(async (_url, { signal }) => ({
+        ok: true,
+        json: () => new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      }));
+      const rejection = expect(fetchJson("/api/config", {}, "API Error", 100)).rejects.toThrow("请求超时");
+      await vi.advanceTimersByTimeAsync(100);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("checkedFetch rewrites 401 on /api/agent/* to the Agent re-auth prompt", async () => {
     const resp = { ok: false, status: 401, text: vi.fn().mockResolvedValue("Unauthorized") };
     fetch.mockResolvedValue(resp);
@@ -324,20 +342,6 @@ describe("API endpoint functions", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     globalThis.fetch = vi.fn();
-  });
-
-  it("fetchAnalysisStream calls /api/analyze with POST", async () => {
-    const resp = { ok: true };
-    fetch.mockResolvedValue(resp);
-    const payload = { url: "https://example.com" };
-    const signal = new AbortController().signal;
-    const result = await fetchAnalysisStream(payload, signal);
-    expect(fetch).toHaveBeenCalledWith("/api/analyze", expect.objectContaining({
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }));
-    expect(result).toBe(resp);
   });
 
   it("fetchTranscriptExtract calls /api/transcript/extract with POST", async () => {

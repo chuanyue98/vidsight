@@ -6,6 +6,7 @@ import { notify, notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
 
 const props = defineProps({
   url: { type: String, default: "" },
+  extractOnly: { type: Boolean, default: false },
 });
 const emit = defineEmits(["back", "parse-batch"]);
 
@@ -158,7 +159,7 @@ function submit() {
         :disabled="selected.size === 0"
         @click="submit"
       >
-        批量解析 ({{ selected.size }})
+        {{ props.extractOnly ? '批量提取原文' : '批量解析' }} ({{ selected.size }})
       </button>
     </div>
   </div>

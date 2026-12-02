@@ -2,7 +2,7 @@
 import { reactive, ref, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import { isNavigationFailure } from "vue-router";
 import { router } from "./router.js";
-import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, reanalyzeAnalysis, retranscribeAnalysis, extractRawContent } from "./lib/api.js";
+import { getAnalysisDetail, getConfigBool, DEFAULT_CONFIG, getServerConfig, reanalyzeAnalysis, retranscribeAnalysis } from "./lib/api.js";
 import { useAppStore } from "./stores/app.js";
 import HomeScreen from "./components/HomeScreen.vue";
 import ProcessingPanel from "./components/ProcessingPanel.vue";
@@ -24,6 +24,9 @@ const appIconUrl = `${import.meta.env.BASE_URL}vidsight-icon.svg`;
 
 const useLlm = ref(getConfigBool("use_llm", DEFAULT_CONFIG.use_llm));
 watch(useLlm, (v) => localStorage.setItem("use_llm", String(v)));
+watch(() => store.configVersion, () => {
+  useLlm.value = getConfigBool("use_llm", DEFAULT_CONFIG.use_llm);
+});
 
 const failedImages = reactive(new Set());
 function onImgError(id) {
@@ -34,7 +37,10 @@ function onImgError(id) {
 const processingPanelRef = ref(null);
 const workbenchPanelRef = ref(null);
 const collectionUrl = ref("");
+const collectionExtractOnly = ref(false);
 let stopRouteSync = null;
+let mounted = true;
+let detailRequest = 0;
 
 function formatShortDate(d) {
   if (!d) return "";
@@ -52,31 +58,21 @@ async function runPanelAction(action) {
   if (processingPanelRef.value) action(processingPanelRef.value);
 }
 
-function onResolveList(url) {
+function onResolveList(url, { extractOnly = false } = {}) {
   collectionUrl.value = url;
+  collectionExtractOnly.value = extractOnly;
   showScreen("collection");
 }
 
-const extractingRaw = ref(false);
-
-async function onExtractRaw(url) {
-  if (extractingRaw.value) return;
-  extractingRaw.value = true;
-  try {
-    const res = await extractRawContent(url, { save_to_library: true });
-    notify("原文提取完成", "success");
-    await loadLibrary();
-    viewDetail(res.saved_id || res.id);
-  } catch (e) {
-    notify("提取失败: " + (e?.message ?? String(e)), "error");
-  } finally {
-    extractingRaw.value = false;
-  }
+function onExtractRaw(url) {
+  showScreen("processing");
+  runPanelAction((panel) => panel.startExtract(url));
 }
 
 function onCollectionBatchParse(urls) {
+  const extractOnly = collectionExtractOnly.value;
   showScreen("processing");
-  runPanelAction((panel) => panel.startBatchParse(urls));
+  runPanelAction((panel) => panel.startBatchParse(urls, { extractOnly }));
 }
 
 async function loadLibrary() {
@@ -90,10 +86,19 @@ function onProcessingStart() {
   showScreen("processing");
 }
 
-function onProcessingComplete(finalData, finalDuration) {
+function onProcessingComplete(finalData, finalDuration, meta = {}) {
   store.workbenchData = { ...finalData, procTime: finalDuration };
   store.currentVideoId = finalData?.video?.id || finalData?.video?.bvid;
   showScreen("workbench");
+  if (meta?.extractOnly) {
+    const isRaw = finalData?.summary?.mode === "raw";
+    notify(isRaw ? "原文提取完成" : "已打开该链接的原文内容", "success");
+    if (!isRaw) {
+      nextTick(() => {
+        workbenchPanelRef.value?.switchTab?.("reading");
+      });
+    }
+  }
   loadLibrary();
 }
 
@@ -154,26 +159,24 @@ async function viewDetail(id) {
   }
   if (store.currentlyLoadingId === id) return;
   store.currentlyLoadingId = id;
-  const currentRoute = router.currentRoute.value;
-  if (currentRoute && (currentRoute.name !== "workbench" || String(currentRoute.params.id) !== String(id))) {
-    const navFailure = await router.push({ name: "workbench", params: { id } }).catch(() => null);
-    if (navFailure && isNavigationFailure(navFailure)) {
-      if (store.currentlyLoadingId === id) store.currentlyLoadingId = null;
-      return;
-    }
+  const request = ++detailRequest;
+  function matchesRoute() {
+    const route = router.currentRoute.value;
+    return route.name === "workbench" && String(route.params.id) === String(id);
   }
   try {
+    if (!matchesRoute()) {
+      const navFailure = await router.push({ name: "workbench", params: { id } });
+      if (navFailure || request !== detailRequest || !matchesRoute()) return;
+    }
     debugLog("[Data] Fetching detail for:", id);
     const data = await getAnalysisDetail(id);
-    const activeRoute = router.currentRoute.value;
-    if (activeRoute && (activeRoute.name !== "workbench" || String(activeRoute.params.id) !== String(id))) {
-      debugLog("[Data] Discarding stale fetch or navigated away for:", id);
-      return;
-    }
+    if (request !== detailRequest || !matchesRoute()) return;
     store.workbenchData = data;
     store.currentVideoId = id;
     showScreen("workbench");
   } catch (e) {
+    if (request !== detailRequest || !matchesRoute()) return;
     reportError("View detail failed:", e);
     notify("无法加载记录: " + (e?.message ?? String(e)), "error");
     const fallbackScreen = ["home", "processing", "library"].find((s) => store.activeScreen === s) || "home";
@@ -183,17 +186,39 @@ async function viewDetail(id) {
       if (fallbackScreen === "home") loadLibrary();
     }
   } finally {
-    if (store.currentlyLoadingId === id) store.currentlyLoadingId = null;
+    if (request === detailRequest) store.currentlyLoadingId = null;
   }
 }
 
-function onWorkbenchRefresh() {
-  if (store.currentVideoId) viewDetail(store.currentVideoId);
+function onWorkbenchRefresh(id = store.currentVideoId) {
+  const route = router.currentRoute.value;
+  if (id && route.name === "workbench" && String(route.params.id) === String(id)) viewDetail(id);
 }
 
-function onWorkbenchDeleted() {
+function onWorkbenchDeleted(id = store.currentVideoId) {
   store.refreshLibrary();
-  showScreen("library");
+  onLibraryChanged([id]);
+}
+
+function clearWorkbench() {
+  store.currentVideoId = null;
+  store.workbenchData = null;
+  store.chatOpen = false;
+  store.rewriteOpen = false;
+}
+
+function onLibraryChanged(ids) {
+  const includesId = (id) => id != null && (ids == null || ids.some((deletedId) => String(deletedId) === String(id)));
+  if (includesId(store.currentlyLoadingId)) {
+    detailRequest += 1;
+    store.currentlyLoadingId = null;
+  }
+  if (includesId(store.currentVideoId)) clearWorkbench();
+  const route = router.currentRoute.value;
+  if (route.name === "workbench" && includesId(route.params.id) && !store.currentlyLoadingId) {
+    router.replace({ name: "library" }).catch(() => {});
+  }
+  loadLibrary();
 }
 
 async function onReanalyze(id) {
@@ -218,7 +243,7 @@ async function onRetranscribe(id) {
 
 function onRewriteSuccess() {
   store.rewriteOpen = false;
-  if (store.currentVideoId) viewDetail(store.currentVideoId);
+  onWorkbenchRefresh();
 }
 
 function onMessage(event) {
@@ -227,8 +252,13 @@ function onMessage(event) {
 
 onMounted(async () => {
   window.addEventListener("message", onMessage);
-
   await router.isReady();
+  if (!mounted) return;
+  if (router.currentRoute.value.name !== "settings") {
+    getServerConfig().then((config) => {
+      if (mounted && config && "has_env_api_key" in config) store.hasEnvApiKey = Boolean(config.has_env_api_key);
+    }).catch(() => {});
+  }
   stopRouteSync = router.afterEach((to, _from, failure) => {
     if (failure) return;
     if (!store.activeScreen || !to.name) return;
@@ -257,6 +287,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  mounted = false;
   window.removeEventListener("message", onMessage);
   stopRouteSync?.();
 });
@@ -450,7 +481,6 @@ defineExpose({
         <HomeScreen
           :items="store.libraryItems"
           :total="store.libraryTotal"
-          :extracting="extractingRaw"
           @parse="processingPanelRef?.startParse($event)"
           @upload="processingPanelRef?.handleFileUpload($event)"
           @resolve-list="onResolveList"
@@ -469,6 +499,7 @@ defineExpose({
       >
         <CollectionPanel
           :url="collectionUrl"
+          :extract-only="collectionExtractOnly"
           @back="showScreen('home')"
           @parse-batch="onCollectionBatchParse"
         />
@@ -483,7 +514,7 @@ defineExpose({
         <LibraryPanel
           :active="store.activeScreen === 'library'"
           @open="viewDetail"
-          @changed="loadLibrary"
+          @changed="onLibraryChanged"
         />
       </section>
 

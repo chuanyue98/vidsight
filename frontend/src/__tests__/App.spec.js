@@ -18,8 +18,6 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     deleteAnalyses: vi.fn(() => Promise.resolve({})),
     clearAllAnalyses: vi.fn(() => Promise.resolve({})),
     createAnalyzePayload: vi.fn((url) => ({ url })),
-    fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
-    uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
     submitAgentAnalysis: vi.fn(() => Promise.resolve({ job_id: "job-1" })),
     getAgentJobStatus: vi.fn(() => Promise.resolve({ status: "running" })),
     getAnalysisDetail: vi.fn(),
@@ -28,7 +26,6 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     rewriteSummary: vi.fn(),
     commitRewriteSummary: vi.fn(),
     askQuestion: vi.fn(),
-    extractRawContent: vi.fn(() => Promise.resolve({ id: "new-1" })),
     getProviders: vi.fn(() => []),
     getActiveProvider: vi.fn(() => null),
     setActiveProvider: vi.fn(),
@@ -37,6 +34,7 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     DEFAULT_CONFIG: { temperature: 0.2, use_llm: true },
     PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature", "model_modality"],
     getConfigBool: actual.getConfigBool,
+    getServerConfig: vi.fn(() => Promise.resolve({ has_env_api_key: false })),
   };
 });
 
@@ -47,7 +45,7 @@ import WorkbenchPanel from "../components/WorkbenchPanel.vue";
 import RewriteModal from "../components/RewriteModal.vue";
 import SettingsPanel from "../components/SettingsPanel.vue";
 import { confirmDialog, notify } from "../lib/ui.js";
-import { proofreadSubtitles, listAnalyses, createAnalyzePayload, submitAgentAnalysis, getAnalysisDetail } from "../lib/api.js";
+import { proofreadSubtitles, listAnalyses, createAnalyzePayload, submitAgentAnalysis, getAnalysisDetail, getServerConfig } from "../lib/api.js";
 
 const DETAIL_FIXTURE = {
   video: { id: "vid-1", title: "示例标题", owner: "up主", platform: "bilibili", duration: 10 },
@@ -81,6 +79,14 @@ describe("App.vue", () => {
     mounted.forEach((w) => w.unmount());
     mounted = [];
     await router.push("/").catch(() => {});
+  });
+
+  it("uses server API key availability on initial home load", async () => {
+    getServerConfig.mockResolvedValueOnce({ has_env_api_key: true });
+    const wrapper = mountApp();
+    await flushPromises();
+    expect(useAppStore().hasEnvApiKey).toBe(true);
+    expect(wrapper.find("#home-config-banner").exists()).toBe(false);
   });
 
   it("mounts with the router and shows the home screen by default", async () => {
@@ -265,6 +271,41 @@ describe("App.vue", () => {
     expect(listAnalyses).toHaveBeenCalled();
   });
 
+  it("keeps opening a new record when deletion of the previous record finishes", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    const workbench = wrapper.findComponent(WorkbenchPanel);
+    let resolveDetail;
+    getAnalysisDetail.mockImplementationOnce(() => new Promise((resolve) => { resolveDetail = resolve; }));
+    const opening = wrapper.vm.viewDetail("vid-2");
+    await flushPromises();
+    expect(getAnalysisDetail).toHaveBeenLastCalledWith("vid-2");
+
+    workbench.vm.$emit("deleted", "vid-1");
+    resolveDetail({ ...DETAIL_FIXTURE, video: { ...DETAIL_FIXTURE.video, id: "vid-2", title: "新记录" } });
+    await opening;
+    await flushPromises();
+
+    expect(wrapper.vm.$route.params.id).toBe("vid-2");
+    expect(wrapper.get("#wb-title").text()).toBe("新记录");
+  });
+
+  it("ignores a late detail error after opening a different record", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    let rejectDetail;
+    getAnalysisDetail.mockImplementationOnce(() => new Promise((_, reject) => { rejectDetail = reject; }));
+    const stale = wrapper.vm.viewDetail("stale");
+    await flushPromises();
+    await wrapper.vm.viewDetail("vid-1");
+    rejectDetail(new Error("stale record missing"));
+    await stale;
+    await flushPromises();
+
+    expect(wrapper.vm.$route.params.id).toBe("vid-1");
+    expect(wrapper.get("#wb-title").text()).toBe("示例标题");
+  });
+
   it("open-chat from WorkbenchPanel opens the ChatDrawer", async () => {
     const wrapper = mountApp();
     await wrapper.vm.viewDetail("vid-1");
@@ -351,6 +392,18 @@ describe("App.vue", () => {
       expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(false);
     });
 
+    it("保存设置中的 AI 总结开关后同步到侧栏和移动端", async () => {
+      const wrapper = mountApp();
+      await flushPromises();
+      await wrapper.get("#btn-sidebar-settings").trigger("click");
+      await flushPromises();
+      await wrapper.get("#use_llm").setValue(false);
+      await wrapper.get("#btn-settings-save").trigger("click");
+      expect(localStorage.getItem("use_llm")).toBe("false");
+      expect(wrapper.get("#sidebar-ai-toggle").element.checked).toBe(false);
+      expect(wrapper.get('[aria-label="切换 AI 总结"]').attributes("aria-pressed")).toBe("false");
+    });
+
     it("点击开关立即持久化到 localStorage", async () => {
       const wrapper = mountApp();
       await flushPromises();
@@ -406,6 +459,21 @@ describe("App.vue", () => {
     });
   });
 
+  it("reattempts fetching a cached record after that record is deleted in the library", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    await wrapper.vm.viewDetail("vid-1");
+    wrapper.vm.showScreen("library");
+    await flushPromises();
+    wrapper.findComponent(LibraryPanel).vm.$emit("changed", ["vid-1"]);
+    expect(useAppStore().workbenchData).toBeNull();
+    getAnalysisDetail.mockRejectedValueOnce(new Error("missing record"));
+    await router.push({ name: "workbench", params: { id: "vid-1" } });
+    await flushPromises();
+    expect(getAnalysisDetail).toHaveBeenCalledTimes(2);
+    expect(router.currentRoute.value.name).toBe("library");
+  });
+
   it("reports a detail fetch error and returns home without a secondary exception", async () => {
     const wrapper = mountApp();
     await flushPromises();
@@ -432,6 +500,16 @@ describe("App.vue", () => {
     expect(notify).toHaveBeenCalledWith("AI 字幕校对进行中，请稍候再切换", "info");
     store.isProofreading = false;
     store.proofreadingTargetId = null;
+  });
+
+  it("extract-raw event from HomeScreen immediately switches to processing and calls startExtract", async () => {
+    submitAgentAnalysis.mockClear();
+    const wrapper = mountApp();
+    await flushPromises();
+    wrapper.findComponent(HomeScreen).vm.$emit("extract-raw", "https://example.com/post/1");
+    await flushPromises();
+    expect(wrapper.find("#screen-processing").isVisible()).toBe(true);
+    expect(submitAgentAnalysis).toHaveBeenCalledWith({ url: "https://example.com/post/1", extract_only: true });
   });
 
 });

@@ -64,6 +64,21 @@ describe("LibraryPanel", () => {
     expect(wrapper.findAll(".lib-card")).toHaveLength(2);
   });
 
+  it("shows a retry instead of stale results when a new filter fails", async () => {
+    const wrapper = await mountWithItems([item("old")]);
+    listAnalyses.mockRejectedValueOnce(new Error("offline"));
+    await wrapper.findAll("select")[0].setValue("youtube");
+    await flushPromises();
+    expect(wrapper.findAll(".lib-card")).toHaveLength(0);
+    expect(wrapper.text()).toContain("无法加载内容库");
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("fresh")], total: 1 });
+    await wrapper.get("#btn-library-retry").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".lib-card").text()).toContain("标题fresh");
+    expect(listAnalyses).toHaveBeenLastCalledWith(expect.objectContaining({ source: "youtube" }));
+  });
+
   it("shows empty state when no items", async () => {
     const wrapper = await mountWithItems([]);
     expect(wrapper.text()).toContain("还没有任何记录");
@@ -191,6 +206,26 @@ describe("LibraryPanel", () => {
     expect(wrapper.findAll(".lib-card")).toHaveLength(61);
   });
 
+  it("does not paginate old results while a new search is debounced", async () => {
+    vi.useFakeTimers();
+    listAnalyses.mockResolvedValueOnce({ items: [item("old")], total: 2 });
+    const wrapper = mountPanel();
+    useAppStore().refreshLibrary();
+    await flushPromises();
+    listAnalyses.mockClear();
+
+    await wrapper.find("input").setValue("new query");
+    const more = wrapper.findAll("button").find((button) => button.text().includes("加载更多"));
+    expect(more.attributes("disabled")).toBeDefined();
+    await more.trigger("click");
+    expect(listAnalyses).not.toHaveBeenCalled();
+
+    listAnalyses.mockResolvedValueOnce({ items: [item("new")], total: 1 });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(listAnalyses).toHaveBeenCalledWith(expect.objectContaining({ q: "new query", offset: 0 }));
+    expect(wrapper.findAll(".lib-card")).toHaveLength(1);
+  });
+
   it("batch mode toggle selects and deselects all in current page", async () => {
     const wrapper = await mountWithItems([item("a"), item("b")]);
     const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
@@ -261,7 +296,7 @@ describe("LibraryPanel", () => {
     const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
     await batchToggle.trigger("click");
     await wrapper.findAll(".lib-card")[0].trigger("click");
-    expect(wrapper.text()).toContain("导出选中 (1)");
+    expect(wrapper.text()).toContain("导出 ZIP (1)");
     expect(wrapper.find("select").exists()).toBe(true);
   });
 
@@ -276,7 +311,7 @@ describe("LibraryPanel", () => {
 
       const select = wrapper.find("select");
       await select.setValue("srt");
-      const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出选中"));
+      const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出 ZIP"));
       await exportBtn.trigger("click");
       await flushPromises();
 
@@ -294,7 +329,7 @@ describe("LibraryPanel", () => {
     const batchToggle = wrapper.findAll("button").find((b) => b.text().includes("批量管理"));
     await batchToggle.trigger("click");
     await wrapper.findAll(".lib-card")[0].trigger("click");
-    const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出选中"));
+    const exportBtn = wrapper.findAll("button").find((b) => b.text().includes("导出 ZIP"));
     await exportBtn.trigger("click");
     await flushPromises();
 

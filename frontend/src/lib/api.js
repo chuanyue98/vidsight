@@ -201,7 +201,7 @@ export function isAgentEndpoint(url) {
   return idx !== -1 && url.indexOf("/api/agent/", idx + 1) === -1;
 }
 
-export async function checkedFetch(url, options = {}, fallback = "API Error", timeoutMs = 30000) {
+async function request(url, options, fallback, timeoutMs, readBody) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -224,7 +224,7 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
       }
       throw new Error(await errorMessage(response, fallback));
     }
-    return response;
+    return readBody ? await readBody(response) : response;
   } catch (err) {
     if (err.name === "AbortError") {
       if (options.signal?.aborted) {
@@ -241,22 +241,11 @@ export async function checkedFetch(url, options = {}, fallback = "API Error", ti
   }
 }
 
-export const fetchJson = async (url, options = {}, fallback = "API Error", timeoutMs = 30000) => {
-  const response = await checkedFetch(url, options, fallback, timeoutMs);
-  return response.json();
-};
+export const checkedFetch = (url, options = {}, fallback = "API Error", timeoutMs = 30000) =>
+  request(url, options, fallback, timeoutMs);
 
-export const fetchAnalysisStream = (payload, signal) =>
-  checkedFetch(
-    "/api/analyze",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal,
-    },
-    "API Error",
-  );
+export const fetchJson = (url, options = {}, fallback = "API Error", timeoutMs = 30000) =>
+  request(url, options, fallback, timeoutMs, (response) => response.json());
 
 export const fetchTranscriptExtract = (payload, signal) =>
   checkedFetch(
@@ -268,17 +257,6 @@ export const fetchTranscriptExtract = (payload, signal) =>
       signal,
     },
     "API Error",
-  );
-
-export const uploadLocalAnalysis = (file, signal) =>
-  checkedFetch(
-    "/api/analyze/local",
-    {
-      method: "POST",
-      body: createLocalAnalysisFormData(file),
-      signal,
-    },
-    "Upload Error",
   );
 
 export const listAnalyses = (params = {}) => {
@@ -453,8 +431,8 @@ export const retranscribeAnalysis = (id) =>
     body: JSON.stringify(getAnalysisConfig()),
   }, "重新 ASR 失败");
 
-export async function exportBatch(ids, format = "markdown") {
-  const response = await checkedFetch(
+export function exportBatch(ids, format = "markdown") {
+  return request(
     "/api/analyses/export/batch",
     {
       method: "POST",
@@ -463,8 +441,8 @@ export async function exportBatch(ids, format = "markdown") {
     },
     "批量导出失败",
     60000,
+    (response) => response.blob(),
   );
-  return response.blob();
 }
 
 // Douyin user-homepage lists resolve through a headless browser; Douyin
@@ -512,28 +490,6 @@ export const removeStoreModel = (modelId) =>
 
 export const getServerConfig = () =>
   fetchJson("/api/config", {}, "获取系统配置失败");
-
-export const extractRawContent = (url, options = {}) => {
-  const config = getAnalysisConfig();
-  return fetchJson(
-    "/api/extract",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url,
-        zhihu_cookies: config.zhihu_cookies,
-        include_ocr: false,
-        save_to_library: true,
-        allow_archive: config.allow_archive,
-        force: false,
-        ...options,
-      }),
-    },
-    "提取失败",
-    60000,
-  );
-};
 
 export const summarizeAnalysis = (id, overrides = {}) =>
   fetchJson(

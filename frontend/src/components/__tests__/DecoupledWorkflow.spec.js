@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { mount, flushPromises } from "@vue/test-utils";
 import { resolveModelCapabilities, modalityBadgeText } from "../../lib/modelCapabilities.js";
 import HomeScreen from "../HomeScreen.vue";
+import ProcessingPanel from "../ProcessingPanel.vue";
 import WorkbenchPanel from "../WorkbenchPanel.vue";
 
 vi.mock("../../lib/ui.js", () => ({
@@ -24,11 +25,18 @@ vi.mock("../../lib/api.js", () => ({
   summarizeAnalysis: vi.fn(() => Promise.resolve({})),
   ocrAnalysis: vi.fn(() => Promise.resolve({})),
   getActiveProvider: vi.fn(() => null),
+  createAnalyzePayload: vi.fn((url) => ({ url })),
+  createLocalAnalysisFormData: vi.fn(() => new FormData()),
+  submitAgentAnalysis: vi.fn(() => Promise.resolve({ job_id: "job-ext-1" })),
+  submitLocalAnalysis: vi.fn(),
+  cancelAgentJob: vi.fn(() => Promise.resolve({ status: "cancelled" })),
+  getAgentJobStatus: vi.fn(() => Promise.resolve({ status: "done", record_id: "rec-ext-1", elapsed_seconds: 0.4 })),
+  getAnalysisDetail: vi.fn(() => Promise.resolve({ video: { id: "rec-ext-1", title: "Extracted" }, summary: { mode: "raw" }, transcript: { lines: [] } })),
 }));
 vi.mock("../../lib/debug.js", () => ({ debugLog: vi.fn() }));
 
 import { notify } from "../../lib/ui.js";
-import { summarizeAnalysis, ocrAnalysis } from "../../lib/api.js";
+import { summarizeAnalysis, ocrAnalysis, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail } from "../../lib/api.js";
 
 // --- modelCapabilities tests ---
 describe("resolveModelCapabilities", () => {
@@ -138,14 +146,16 @@ describe("HomeScreen #btn-home-extract", () => {
     expect(wrapper.text()).toContain("请输入链接");
   });
 
-  it(":extracting prop disables #btn-home-extract", () => {
+  it(":extracting prop disables #btn-home-extract and shows loading label", () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0, extracting: true } });
     expect(wrapper.get("#btn-home-extract").element.disabled).toBe(true);
+    expect(wrapper.get("#btn-home-extract").text()).toContain("提取中");
   });
 
   it(":extracting false does not disable #btn-home-extract", () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0, extracting: false } });
     expect(wrapper.get("#btn-home-extract").element.disabled).toBe(false);
+    expect(wrapper.get("#btn-home-extract").text()).toContain("仅提取原文");
   });
 });
 
@@ -244,6 +254,66 @@ describe("WorkbenchPanel raw record on-demand card", () => {
   it("shows 总结完成 receipt for normal summaries", () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     expect(wrapper.text()).toContain("总结完成");
+  });
+
+  it("raw record hides empty summary placeholders and renders native transcript inline", () => {
+    const wrapper = mountPanel({
+      videoId: "v1",
+      data: makeData({
+        summary: { mode: "raw", overview: "", chapter_outline: [], key_points: [], keywords: [], action_items: [] },
+        transcript: {
+          blocks: [{ type: "text", text: "第一段原文正文" }],
+          lines: [{ start: 0, end: 0, text: "第一段原文正文" }],
+          plain_text: "第一段原文正文",
+        },
+      }),
+    });
+    expect(wrapper.find("#wb-overview").exists()).toBe(false);
+    expect(wrapper.find("#wb-raw-content").exists()).toBe(true);
+    expect(wrapper.get("#wb-raw-content").text()).toContain("第一段原文正文");
+  });
+
+  it("raw record with empty transcript shows clear guidance without empty summary boxes", () => {
+    const wrapper = mountPanel({
+      videoId: "v1",
+      data: makeData({
+        summary: { mode: "raw", overview: "", chapter_outline: [], key_points: [], keywords: [], action_items: [] },
+        transcript: { blocks: [], lines: [], plain_text: "" },
+      }),
+    });
+    expect(wrapper.find("#wb-overview").exists()).toBe(false);
+    expect(wrapper.get("#wb-raw-content").text()).toContain("暂无平台原生文本/字幕");
+    expect(wrapper.text()).not.toContain("已总结");
+  });
+});
+
+describe("ProcessingPanel startExtract workflow", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.removeItem("vidsight_active_job");
+    setActivePinia(createPinia());
+  });
+
+  it("submits agent job with extract_only=true and emits complete with extractOnly flag", async () => {
+    const rawDetail = { video: { id: "rec-ext-1", title: "Extracted" }, summary: { mode: "raw" }, transcript: { lines: [] } };
+    submitAgentAnalysis.mockResolvedValueOnce({ job_id: "job-ext-1" });
+    getAgentJobStatus.mockResolvedValueOnce({ status: "done", record_id: "rec-ext-1", elapsed_seconds: 0.4 });
+    getAnalysisDetail.mockResolvedValueOnce(rawDetail);
+
+    const wrapper = mount(ProcessingPanel, { global: { plugins: [createPinia()] } });
+    wrapper.vm.startExtract("https://x.com/user/status/123");
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted("start")).toHaveLength(1);
+    expect(wrapper.get("#proc-status-title").text()).toBe("提取原文中");
+    expect(wrapper.get("#proc-status-tag").text()).toBe("EXTRACT");
+
+    await flushPromises();
+    expect(submitAgentAnalysis).toHaveBeenCalledWith({ url: "https://x.com/user/status/123", extract_only: true });
+    expect(wrapper.get("#proc-status-title").text()).toBe("原文提取完成");
+
+    await wrapper.get("#proc-done-btn").trigger("click");
+    expect(wrapper.emitted("complete")).toEqual([[rawDetail, "0.4", { extractOnly: true }]]);
   });
 });
 

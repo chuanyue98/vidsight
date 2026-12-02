@@ -17,8 +17,8 @@ describe("CONFIG_FIELDS", () => {
     }
   });
 
-  it("excludes zhihu_cookies/allow_asr/allow_archive/enable_ocr from form fields (not applicable to local uploads)", () => {
+  it("excludes fields that local uploads do not accept", () => {
     const excluded = CONFIG_FIELDS.filter((f) => f.formField === false).map((f) => f.key);
-    expect(excluded.sort()).toEqual(["allow_archive", "allow_asr", "enable_ocr", "zhihu_cookies"]);
+    expect(excluded.sort()).toEqual(["allow_archive", "enable_ocr", "zhihu_cookies"]);
   });
 });

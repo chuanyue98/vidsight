@@ -36,7 +36,14 @@ function searchClass(text) {
   return { "vs-search-match": matches, "vs-search-dim": !matches };
 }
 
-const blocks = computed(() => props.transcript?.blocks || []);
+const lines = computed(() => props.transcript?.lines || []);
+const blocks = computed(() => {
+  const saved = props.transcript?.blocks;
+  if (saved?.length) return saved;
+  if (lines.value.length) return [];
+  const text = props.transcript?.plain_text?.trim();
+  return text ? text.split(/\r?\n/).filter((line) => line.trim()).map((line) => ({ type: "text", text: line })) : [];
+});
 
 const ocrBlock = computed(() => blocks.value.find(b => b && b.type === "ocr_text"));
 
@@ -63,8 +70,6 @@ const renderableBlocks = computed(() => {
   }
   return out;
 });
-
-const lines = computed(() => props.transcript?.lines || []);
 
 const PARAGRAPH_SIZE = 5;
 
@@ -210,16 +215,9 @@ const TEXT_BLOCK_TYPES = new Set(["text", "heading", "code", "quote"]);
 const hasBlocks = computed(() => blocks.value.length > 0);
 const hasLines = computed(() => !hasBlocks.value && lines.value.length > 0);
 
-const splitLayout = computed(() => {
-  if (!props.transcript) return false;
-  const blocks = props.transcript.blocks || [];
-  const imgs = blocks.filter(b => b && b.type === "image" && b.src).map(b => b.src);
-  const txt = blocks.filter(b => b && TEXT_BLOCK_TYPES.has(b.type));
-  return imgs.length > 0 && txt.length > 0;
-});
-
-const splitImages = computed(() => (props.transcript?.blocks || []).filter(b => b && b.type === "image" && b.src).map(b => b.src));
-const splitTextBlocks = computed(() => (props.transcript?.blocks || []).filter(b => b && TEXT_BLOCK_TYPES.has(b.type)));
+const splitImages = computed(() => blocks.value.filter(b => b && b.type === "image" && b.src).map(b => b.src));
+const splitTextBlocks = computed(() => blocks.value.filter(b => b && TEXT_BLOCK_TYPES.has(b.type)));
+const splitLayout = computed(() => splitImages.value.length > 0 && splitTextBlocks.value.length > 0);
 
 const blockRefs = [];
 watch(renderableBlocks, () => { blockRefs.length = 0; });

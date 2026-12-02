@@ -88,7 +88,7 @@ function onParseClick() {
 }
 
 function onUrlKeydown(e) {
-  if (e.key === "Enter") {
+  if (e.key === "Enter" && !e.isComposing) {
     onParseClick();
   }
 }
@@ -102,7 +102,7 @@ function onExtractClick() {
   urlError.value = "";
   const clean = extractFirstUrl(url.value);
   if (isCollectionUrl(clean)) {
-    emit("resolve-list", clean);
+    emit("resolve-list", clean, { extractOnly: true });
     url.value = "";
     return;
   }
@@ -214,10 +214,16 @@ function onFileChange() {
         id="btn-home-extract"
         class="vs-btn lg"
         type="button"
+        title="仅获取平台原生标题、正文、字幕、图片或原视频链接，不执行语音转写与 AI 总结"
         :disabled="extracting"
         @click="onExtractClick"
       >
-        仅提取原文
+        <span
+          v-if="extracting"
+          class="vs-spin"
+          style="width: 12px; height: 12px; border-top-color: currentColor;"
+        />
+        {{ extracting ? "提取中…" : "仅提取原文" }}
       </button>
     </div>
 

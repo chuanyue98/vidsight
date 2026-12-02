@@ -195,6 +195,24 @@ describe("TranscriptPanel batch mode", () => {
     expect(wrapper.findAll(".lib-card")).toHaveLength(0);
   });
 
+  it("卸载文案页时终止当前批量提取，不再请求后续条目", async () => {
+    resolvePlaylist.mockResolvedValue({ items: ITEMS, platform: "douyin" });
+    let releaseStream;
+    readTranscriptStream.mockImplementationOnce(() => new Promise((resolve) => { releaseStream = resolve; }));
+    const wrapper = mount(TranscriptPanel);
+    await resolveList(wrapper);
+    await wrapper.findAll(".lib-card")[0].trigger("click");
+    await wrapper.findAll(".lib-card")[1].trigger("click");
+    await wrapper.get("#btn-tx-batch-start").trigger("click");
+    await flushPromises();
+
+    wrapper.unmount();
+    releaseStream();
+    await flushPromises();
+    expect(fetchTranscriptExtract).toHaveBeenCalledTimes(1);
+    expect(fetchTranscriptExtract.mock.calls[0][1].aborted).toBe(true);
+  });
+
   it("批量提取进行中点击取消：不再启动后续条目，保留已完成部分并恢复可再次启动", async () => {
     resolvePlaylist.mockResolvedValue({ items: ITEMS, platform: "douyin" });
     // 第一条的流悬起，便于中途取消；第二条不应被启动

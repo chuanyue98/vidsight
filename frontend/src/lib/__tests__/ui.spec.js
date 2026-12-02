@@ -140,12 +140,12 @@ describe("confirmDialog", () => {
     await promise;
   });
 
-  it("returns the same promise when called while a dialog is already open", async () => {
+  it("cancels a second confirmation without sharing the first approval", async () => {
     const first = confirmDialog({ title: "t", message: "m" });
     const second = confirmDialog({ title: "t2", message: "m2" });
-    expect(second).toBe(first);
-    document.getElementById("confirm-cancel").click();
-    await first;
+    await expect(second).resolves.toBe(false);
+    document.getElementById("confirm-ok").click();
+    await expect(first).resolves.toBe(true);
   });
 
   it("resolves false when no modal element exists", async () => {

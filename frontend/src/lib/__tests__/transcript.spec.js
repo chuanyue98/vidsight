@@ -87,6 +87,20 @@ describe("readTranscriptStream", () => {
     ).rejects.toThrow("HTTP 500");
   });
 
+  it("取消已收到响应头的流并释放 reader", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const body = new ReadableStream({ cancel() { cancelled = true; } });
+    const reading = readTranscriptStream({ ok: true, body }, () => {}, controller.signal);
+    expect(body.locked).toBe(true);
+
+    controller.abort();
+
+    await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+    expect(cancelled).toBe(true);
+    expect(body.locked).toBe(false);
+  });
+
   it("没有响应体时抛错", async () => {
     await expect(
       readTranscriptStream(fakeResponse([], { body: false }), () => {}),

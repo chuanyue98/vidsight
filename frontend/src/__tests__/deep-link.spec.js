@@ -22,15 +22,12 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     deleteAnalyses: vi.fn(() => Promise.resolve({})),
     clearAllAnalyses: vi.fn(() => Promise.resolve({})),
     createAnalyzePayload: vi.fn((url) => ({ url })),
-    fetchAnalysisStream: vi.fn(() => Promise.resolve({ body: null })),
-    uploadLocalAnalysis: vi.fn(() => Promise.resolve({ body: null })),
     getAnalysisDetail: vi.fn(() => Promise.resolve(null)),
     syncAnalysis: vi.fn(),
     getAnalysisConfig: vi.fn(() => ({})),
     rewriteSummary: vi.fn(),
     commitRewriteSummary: vi.fn(),
     askQuestion: vi.fn(),
-    extractRawContent: vi.fn(() => Promise.resolve({ id: "new-1" })),
     getProviders: vi.fn(() => []),
     getActiveProvider: vi.fn(() => null),
     setActiveProvider: vi.fn(),
@@ -39,6 +36,7 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     DEFAULT_CONFIG: { temperature: 0.2 },
     PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature", "model_modality"],
     getConfigBool: actual.getConfigBool,
+    getServerConfig: vi.fn(() => Promise.resolve({})),
   };
 });
 

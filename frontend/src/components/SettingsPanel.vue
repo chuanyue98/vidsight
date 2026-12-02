@@ -125,6 +125,8 @@ const storeModels = ref([]);
 const storeTotalBytes = ref(0);
 const storeDir = ref("");
 let storePollTimer = null;
+let storeModelsRequest = 0;
+let settingsDisposed = false;
 
 function fmtBytes(n) {
   if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -148,23 +150,32 @@ function anyInstalling() {
 }
 
 async function fetchStoreModels() {
+  if (!props.active || settingsDisposed) return;
+  const request = ++storeModelsRequest;
   try {
     const data = await listStoreModels();
+    if (request !== storeModelsRequest) return;
     storeModels.value = data.models || [];
     storeTotalBytes.value = data.total_bytes || 0;
     storeDir.value = data.models_dir || "";
     if (anyInstalling()) startStorePolling();
     else stopStorePolling();
   } catch (err) {
-    if (!storePollTimer) {
+    if (request === storeModelsRequest && !storePollTimer) {
       notify("获取模型列表失败: " + (err.message || ""), "error");
     }
   }
 }
 
 function startStorePolling() {
-  stopStorePolling();
-  storePollTimer = setInterval(fetchStoreModels, 2000);
+  if (storePollTimer) return;
+  let polling = false;
+  storePollTimer = setInterval(async () => {
+    if (polling) return;
+    polling = true;
+    await fetchStoreModels();
+    polling = false;
+  }, 2000);
 }
 
 function stopStorePolling() {
@@ -324,17 +335,21 @@ function onModelSelectChange() {
 }
 
 async function onFetchModels(silent = false) {
-  if (silent && (!form.api_base || !form.api_key)) return;
   const seq = ++fetchModelsSeq;
+  const { api_base: base, api_key: key } = form;
+  if (silent && (!base || !key)) {
+    fetchingModels.value = false;
+    return;
+  }
+  const isCurrent = () => seq === fetchModelsSeq && base === form.api_base && key === form.api_key;
   fetchingModels.value = true;
   try {
-    const res = await listAvailableModels(form.api_base, form.api_key);
-    if (seq !== fetchModelsSeq) return;
+    const res = await listAvailableModels(base, key);
+    if (!isCurrent()) return;
     availableModels.value = res.models;
     if (!silent) notify(`已获取 ${res.models.length} 个可用模型`, "success");
   } catch (err) {
-    if (seq !== fetchModelsSeq) return;
-    if (!silent) notify(err.message, "error");
+    if (isCurrent() && !silent) notify(err.message, "error");
   } finally {
     if (seq === fetchModelsSeq) fetchingModels.value = false;
   }
@@ -373,6 +388,7 @@ async function onSwitchProvider() {
   if (provider) {
     suppressDirty.value = true;
     setActiveProvider(provider.id);
+    store.configVersion += 1;
     form.api_base = provider.api_base || "";
     form.api_key = provider.api_key || "";
     form.model = provider.model || "";
@@ -427,6 +443,7 @@ async function onDeleteProvider() {
   });
   if (!confirmed) return;
   deleteProvider(provider.id);
+  store.configVersion += 1;
   suppressDirty.value = true;
   loadProviders();
   await nextTick();
@@ -460,9 +477,10 @@ watch(() => props.active, (v) => {
     fetchStoreModels();
     fetchServerInfo();
   } else {
+    storeModelsRequest += 1;
     stopStorePolling();
   }
-});
+}, { immediate: true });
 
 function onSaveAll() {
   const active = getActiveProvider();
@@ -476,7 +494,7 @@ function onSaveAll() {
     // 和非数字一样回退到默认值，字段旁的标红提示负责告诉用户为什么。
     const temp = parseFloat(form.temperature);
     const tempInRange = Number.isFinite(temp) && temp >= 0 && temp <= 2;
-    saveProvider({
+    const saved = saveProvider({
       ...active,
       api_base: form.api_base,
       api_key: form.api_key,
@@ -484,6 +502,7 @@ function onSaveAll() {
       temperature: tempInRange ? temp : DEFAULT_CONFIG.temperature,
       model_modality: form.model_modality || "auto",
     });
+    providers.value = providers.value.map((provider) => provider.id === saved.id ? saved : provider);
   }
   for (const k of Object.keys(FIELD_DEFAULTS)) {
     if (PROVIDER_FIELDS.includes(k)) continue;
@@ -521,12 +540,9 @@ onMounted(() => {
     if (el) observer.observe(el);
   }
 });
-onMounted(() => {
-  if (props.active) {
-    fetchStoreModels();
-  }
-});
 onBeforeUnmount(() => {
+  settingsDisposed = true;
+  storeModelsRequest += 1;
   observer?.disconnect();
   stopStorePolling();
 });
@@ -571,7 +587,6 @@ onBeforeUnmount(() => {
               type="radio"
               name="theme-radio"
               :value="'light'"
-              @change="() => {}"
             >
             <span style="font-size: 13px; color: var(--fg);">浅色</span>
           </label>
@@ -581,7 +596,6 @@ onBeforeUnmount(() => {
               type="radio"
               name="theme-radio"
               :value="'dark'"
-              @change="() => {}"
             >
             <span style="font-size: 13px; color: var(--fg);">深色</span>
           </label>
