@@ -67,6 +67,32 @@ def test_get_info_extracts_owner_pic(monkeypatch):
     assert info.owner_pic == "https://example.com/face.jpg"
 
 
+def test_extract_video_passes_cookies_and_falls_back_when_subtitle_download_fails(monkeypatch):
+    import json
+
+    requests = []
+
+    def fake_fetch(url, **kwargs):
+        requests.append((url, kwargs.get("headers")))
+        if "/web-interface/view?" in url:
+            return json.dumps({"code": 0, "data": {
+                "bvid": "BV1xx", "aid": 1, "pages": [{"page": 1, "cid": 100}],
+            }})
+        if "/x/v2/dm/view?" in url:
+            return json.dumps({"code": 0, "data": {"subtitle": {"subtitles": [
+                {"subtitle_url": "https://cdn.example.com/sub.json"},
+            ]}}})
+        raise VideoSummaryError("subtitle download failed")
+
+    monkeypatch.setattr(bilibili, "fetch_text", fake_fetch)
+    item = bilibili.extract("https://www.bilibili.com/video/BV1xx", raw_cookies="SESSDATA=example")
+
+    assert [headers for _, headers in requests] == [{"Cookie": "SESSDATA=example"}] * 2 + [None]
+    assert item.info.external_id == "BV1xx"
+    assert item.requires_asr is True
+    assert item.transcript is None
+
+
 def test_match_extended_url_shapes():
     assert bilibili.match("https://www.bilibili.com/read/cv123456")
     assert bilibili.match("https://www.bilibili.com/read/mobile/123456")

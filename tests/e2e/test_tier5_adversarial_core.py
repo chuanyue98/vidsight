@@ -309,9 +309,10 @@ class TestNetAdversarial:
         assert parse_download_progress(DOWNLOAD_PROGRESS_PREFIX) is None
         assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} 1024") is None
 
-        # 2. Non-numeric or garbage numbers
+        # 2. Malformed counters are ignored, not reported as a reset to zero.
         assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} abc def ghi") is None
-        assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} bad 100 200") == (0.0, 100.0)
+        assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} bad 100 200") is None
+        assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} 0 100 200") == (0.0, 100.0)
 
         # 3. Total is zero or negative
         assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} 1024 0 0") is None

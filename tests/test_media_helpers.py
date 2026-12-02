@@ -16,6 +16,7 @@ from platforms.media_helpers import (
     fetch_html_page,
     fetch_json_api,
     maybe_ocr_images,
+    parse_duration_seconds,
 )
 
 
@@ -149,6 +150,23 @@ def test_extract_page_metadata_all_sources():
     assert meta["site_name"] == "ExampleSite"
     assert meta["published_time"] == "2026-01-02"
     assert len(meta["json_ld"]) == 1
+
+
+def test_page_metadata_ignores_invalid_optional_json_ld_values():
+    page = '''<title>Article</title><script type="application/ld+json">
+        {"@type": "VideoObject", "contentUrl": {}, "image": {"url": ["invalid"]}, "duration": "PT1..2S"}
+        </script>'''
+    meta = extract_page_metadata(page, "https://example.com/article")
+    assert meta["title"] == "Article"
+    assert meta["images"] == []
+    assert meta["media_url"] == ""
+    assert meta["duration"] is None
+
+
+def test_parse_duration_seconds_handles_nonfinite_fractional_and_invalid_values():
+    assert parse_duration_seconds(float("inf")) is None
+    assert parse_duration_seconds("²") is None
+    assert parse_duration_seconds("P1DT2H3M4.99S") == 93784
 
 
 def test_maybe_ocr_images_caps_filters_and_degrades(monkeypatch):
@@ -292,7 +310,8 @@ def test_fetch_html_page_bounded_decompression_and_corrupt_gzip(monkeypatch):
         fetch_html_page("https://example.com/bomb", max_bytes=512)
 
 
-def test_shared_meta_upgrade_and_media_shortcut(monkeypatch):
+@pytest.mark.parametrize("content_type", ["audio/mpeg", "application/octet-stream", ""])
+def test_shared_meta_upgrade_and_media_shortcut(monkeypatch, content_type):
     from platforms.media_helpers import extract_meta_content, fetch_response, upgrade_https
 
     assert extract_meta_content('<meta property="og:title" content="Hello &amp; World">', "og:title") == "Hello & World"
@@ -309,11 +328,11 @@ def test_shared_meta_upgrade_and_media_shortcut(monkeypatch):
         "urlopen",
         lambda req, timeout=20: _UnreadResp(
             b"abc",
-            headers={"Content-Type": "audio/mpeg"},
+            headers={"Content-Type": content_type},
             final_url="https://cdn.example.com/ep.mp3",
         ),
     )
     raw, final_url, ctype, _ = fetch_response("https://cdn.example.com/ep.mp3", stream_media_shortcut=True)
     assert raw == b""
     assert final_url == "https://cdn.example.com/ep.mp3"
-    assert ctype == "audio/mpeg"
+    assert ctype == content_type

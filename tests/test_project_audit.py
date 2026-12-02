@@ -430,5 +430,6 @@ def test_archived_image_cannot_get_executable_html_extension(tmp_path, monkeypat
         "https://example.com/note", "xiaohongshu", "note",
         ["https://example.com/untrusted.html"], archive_base_dir=tmp_path,
     )
-    assert archive["images"] == ["/static/archives/note/image_0.jpg"]
-    assert (tmp_path / "note" / "image_0.jpg").read_bytes() == b"image bytes"
+    directory = core.archive.safe_archive_id("note")
+    assert archive["images"] == [f"/static/archives/{directory}/image_0.jpg"]
+    assert (tmp_path / directory / "image_0.jpg").read_bytes() == b"image bytes"

@@ -10,7 +10,7 @@ from pathlib import Path
 from cli.client import delegate_api_call, is_server_available, resolve_cli_api_key
 from core.models import VideoSummaryError
 from web.library import AnalysisNotFound, init_db, load_analysis_detail
-from web.schemas import DEFAULT_API_BASE, DEFAULT_MODEL, AskRequest
+from web.schemas import DEFAULT_MODEL, AskRequest
 from web.summarization import answer_question
 
 
@@ -35,8 +35,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(args_list)
 
-    is_local = args.local_only or args.no_server or "--local-only" in args_list or "--no-server" in args_list
-    if not is_local and not args.db_path and is_server_available():
+    question = args.question.strip()
+    if not question:
+        parser.error("问题不能为空")
+
+    if not (args.local_only or args.no_server or args.db_path) and is_server_available():
         code = delegate_api_call("ask", args_list)
         if code is not None:
             return code
@@ -59,20 +62,20 @@ def main(argv: list[str] | None = None) -> int:
     title = (data.get("video") or {}).get("title") or ""
     api_key = resolve_cli_api_key(args.api_key, args.api_base)
 
-    req_kwargs: dict = {
-        "question": args.question,
-        "model": args.model or DEFAULT_MODEL,
-        "api_key": api_key,
-    }
-    if args.api_base:
-        req_kwargs["api_base"] = args.api_base
-    config = AskRequest(**req_kwargs)
-    if not config.effective_api_key() and config.api_base.strip().rstrip("/") == DEFAULT_API_BASE:
-        print("错误: 未配置 API Key，请传入 --api-key 或设置 DEEPSEEK_API_KEY。", file=sys.stderr)
-        return 1
-
     try:
-        answer, truncated = answer_question(title, context, args.question, [], config)
+        req_kwargs: dict = {
+            "question": question,
+            "model": args.model or DEFAULT_MODEL,
+            "api_key": api_key,
+        }
+        if args.api_base:
+            req_kwargs["api_base"] = args.api_base
+        config = AskRequest(**req_kwargs)
+        if not config.effective_api_key():
+            print("错误: 未配置 API Key，请传入 --api-key 或设置对应的官方服务环境变量。", file=sys.stderr)
+            return 1
+
+        answer, truncated = answer_question(title, context, question, [], config)
         if truncated:
             print("提示: 视频转写内容较长，问答仅基于前段截断内容。", file=sys.stderr)
         print(answer)

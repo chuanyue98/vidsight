@@ -66,6 +66,17 @@ def normalize_twitter_url(url: str) -> str:
     return urllib.parse.urlunparse(("https", "x.com", parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
+def _normalize_ytdlp_item(item: ContentItem, status_id: str) -> ContentItem:
+    item.platform = "twitter"
+    item.info.content_type = "video"
+    item.info.external_id = status_id
+    if not item.info.embed_url:
+        item.info.embed_url = canonical_url(status_id)
+    if not item.embed_url:
+        item.embed_url = item.info.embed_url
+    return item
+
+
 def extract(url: str) -> ContentItem:
     check_url_safety(url)
     status_id = parse_status_id(url)
@@ -74,23 +85,21 @@ def extract(url: str) -> ContentItem:
     target_url = normalize_twitter_url(url)
 
     try:
-        item = ytdlp.extract(target_url)
-        item.platform = "twitter"
-        item.info.content_type = "video"
-        item.info.external_id = status_id
-        if not item.info.embed_url:
-            item.info.embed_url = canonical_url(status_id)
-        if not item.embed_url:
-            item.embed_url = item.info.embed_url
-        return item
-    except VideoSummaryError as ytdlp_error:
+        return extract_from_public_metadata(target_url, status_id)
+    except VideoSummaryError as metadata_error:
         try:
-            return extract_from_public_metadata(target_url, status_id, article_url=article_url_from_error(ytdlp_error))
-        except VideoSummaryError as metadata_error:
+            return _normalize_ytdlp_item(ytdlp.extract(target_url), status_id)
+        except VideoSummaryError as ytdlp_error:
+            art_url = article_url_from_error(ytdlp_error)
+            if art_url:
+                try:
+                    return extract_from_public_metadata(target_url, status_id, article_url=art_url)
+                except VideoSummaryError:
+                    pass
             raise VideoSummaryError(
                 "无法解析该 X/Twitter 链接。视频推文通常需要当前网络可访问 X，"
-                f"或由 yt-dlp 支持的登录态；yt-dlp 错误: {ytdlp_error}; 元数据错误: {metadata_error}"
-            ) from metadata_error
+                f"或由 yt-dlp 支持的登录态；元数据错误: {metadata_error}; yt-dlp 错误: {ytdlp_error}"
+            ) from ytdlp_error
 
 
 def extract_from_public_metadata(url: str, status_id: str, article_url: str | None = None) -> ContentItem:
@@ -114,7 +123,8 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
     owner_pic = avatar_url_from_syndication_user(user)
     source_url = canonical_url(status_id, screen_name)
 
-    media_details = data.get("mediaDetails") if isinstance(data.get("mediaDetails"), list) else []
+    raw_media = data.get("mediaDetails")
+    media_details = [media for media in raw_media if isinstance(media, dict)] if isinstance(raw_media, list) else []
     images = [
         safe_img
         for media in media_details
@@ -122,6 +132,10 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
         and (safe_img := upgrade_https(media.get("media_url_https") or media.get("media_url"), safe_only=True))
     ]
     video_url = best_video_url(media_details)
+    if not video_url and any(
+        media.get("type") in ("video", "animated_gif") or media.get("video_info") for media in media_details
+    ):
+        raise VideoSummaryError("公开元数据表明该推文含视频，但没有可用的 MP4 直链。")
 
     title = clean_text(article_meta.get("title") or text[:80] or f"X/Twitter status {status_id}")
     info = ContentInfo(
@@ -201,7 +215,8 @@ def fetch_tweet_result(status_id: str) -> dict[str, Any]:
         check_url_safety(url)
         with _open_twitter_request(request, timeout=20) as response:
             raw = read_limited_response_bytes(response, url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            return json.loads(decode_text_bytes(raw, "utf-8"))
+            data = json.loads(decode_text_bytes(raw, "utf-8"))
+            return data if isinstance(data, dict) else {}
     except urllib.error.HTTPError as exc:
         raise VideoSummaryError(f"抓取 X/Twitter 公开元数据失败: HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
@@ -233,7 +248,8 @@ def fetch_fxtwitter_result(url: str) -> dict[str, Any]:
         check_url_safety(api_url)
         with _open_twitter_request(request, timeout=20) as response:
             raw = read_limited_response_bytes(response, api_url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            return json.loads(decode_text_bytes(raw, "utf-8"))
+            data = json.loads(decode_text_bytes(raw, "utf-8"))
+            return data if isinstance(data, dict) else {}
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, json.JSONDecodeError, VideoSummaryError):
         return {}
 
@@ -604,10 +620,10 @@ def best_video_url(media_details: list[dict[str, Any]]) -> str | None:
         video_info = media.get("video_info") if isinstance(media.get("video_info"), dict) else {}
         variants = video_info.get("variants") if isinstance(video_info.get("variants"), list) else []
         for variant in variants:
-            variant_url = variant.get("url")
-            content_type = variant.get("content_type")
-            if variant_url and content_type == "video/mp4":
-                candidates.append((safe_int(variant.get("bitrate")), variant_url))
+            if isinstance(variant, dict) and variant.get("content_type") == "video/mp4":
+                variant_url = upgrade_https(variant.get("url"), safe_only=True)
+                if variant_url:
+                    candidates.append((safe_int(variant.get("bitrate")), variant_url))
     if not candidates:
         return None
     return max(candidates, key=lambda item: item[0])[1]

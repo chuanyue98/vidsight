@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import logging
@@ -30,11 +31,13 @@ from core import (
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
 )
-from core.archive import _AUDIO_ARCHIVE_SUFFIXES, safe_archive_id
+from core.archive import _AUDIO_ARCHIVE_SUFFIXES, find_archive_video, safe_archive_id
 from core.export import to_srt
 from core.llm_capabilities import ModelCapabilities, resolve_model_capabilities
 from core.perception import (
+    _resolve_archive_file,
     apply_ocr_to_blocks_and_lines,
+    build_raw_payload,
     encode_media_file_for_native_video,
     enrich_with_ocr,
     prepare_vision_image_inputs,
@@ -45,7 +48,6 @@ from platforms.base import ContentInfo, ContentItem
 from platforms.options import ocr_scope
 from web.schemas import AnalyzeRequest, ExtractRequest, OcrRecordRequest, SyncRequest
 
-_VIDEO_ARCHIVE_SUFFIXES = frozenset({".mp4", ".webm", ".mov", ".m4v", ".mkv"})
 _AUDIO_ONLY_SUFFIXES = frozenset({".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac"})
 
 
@@ -190,9 +192,8 @@ class AnalysisDependencies:
     update_analysis_pic: Callable[[str, str, Path], None]
 
 
-def build_entry_id(platform: str, info: ContentInfo) -> str:
-    """Namespace the DB primary key / archive dir name for a NEW record by
-    platform (and, for multi-part content like bilibili `?p=2`, by page).
+def build_entry_id(platform: str, info: ContentInfo, source_url: str = "") -> str:
+    """Namespace the DB primary key for a new record by platform and page.
 
     Without this, two platforms that happen to emit the same raw external_id
     collide, and bilibili's different pages of the same BV share one bare
@@ -200,9 +201,13 @@ def build_entry_id(platform: str, info: ContentInfo) -> str:
     minted -- existing rows already in the DB keep their old bare-external_id
     primary key, so no migration/backfill is needed.
     """
-    external_id = info.external_id or "local"
+    external_id = info.external_id
+    if not external_id:
+        # Use the same URL fingerprint as CLI extraction when the provider
+        # has no stable ID, instead of colliding on one row for the platform.
+        external_id = hashlib.sha256(source_url.encode()).hexdigest()[:16] if source_url else "local"
     page_no = (info.metadata or {}).get("page_no")
-    if page_no and page_no != 1:
+    if page_no and str(page_no) != "1":
         return f"{platform}:{external_id}:p{page_no}"
     return f"{platform}:{external_id}"
 
@@ -291,71 +296,39 @@ class AnalysisService:
             else:
                 raise
 
-    def _find_archived_media(self, entry_id: str) -> Path | None:
-        safe_id = safe_archive_id(str(entry_id))
-        if not safe_id:
-            return None
-        archive_subdir = self.archive_dir / safe_id
-        candidate_video = archive_subdir / "video.mp4"
-        if candidate_video.exists() and candidate_video.is_file():
-            return candidate_video
-        if archive_subdir.is_dir():
-            archived_videos = sorted(
-                p
-                for p in archive_subdir.glob("video.*")
-                if p.is_file() and p.suffix.lower() in _VIDEO_ARCHIVE_SUFFIXES
-            )
-            if archived_videos:
-                return archived_videos[0]
-            archived_audios = sorted(
-                p
-                for p in archive_subdir.glob("audio.*")
-                if p.is_file() and p.suffix.lower() in _AUDIO_ARCHIVE_SUFFIXES
-            )
-            if archived_audios:
-                return archived_audios[0]
-        return None
+    async def _save_raw_payload(self, payload: dict[str, Any], entry_id: str) -> dict[str, Any] | None:
+        """Save a raw record, or return the existing record protected from overwrite."""
+        from web.library import load_analysis_detail, save_analysis
 
-    @staticmethod
-    def _build_raw_payload(content: ContentItem, entry_id: str) -> dict[str, Any]:
-        info = content.info
-        lines = list(content.transcript or [])
-        plain_text = transcript_lines_to_text(lines)
-        timestamped_text = transcript_lines_to_timestamped_text(lines)
-        summary_block = {
-            "title": info.title,
-            "overview": "",
-            "key_points": [],
-            "chapter_outline": [],
-            "keywords": [],
-            "action_items": [],
-            "mode": "raw",
-            "llm_model": None,
-            "asr_model": None,
-            "asr_backend": None,
-        }
-        return {
-            "video": {
-                **asdict(info),
-                "id": entry_id,
-                "owner": info.owner if info.owner is not None else (info.author or ""),
-                "author": info.author or info.owner,
-                "platform": content.platform,
-                "source_url": content.source_url,
-                "embed_url": content.embed_url or "",
-                "media_url": content.media_url,
-                "images": list(content.images or []),
-                "source": content.transcript_source or "raw",
-            },
-            "transcript": {
-                "plain_text": plain_text,
-                "timestamped_text": timestamped_text,
-                "line_count": len(lines),
-                "lines": [asdict(line) if is_dataclass(line) else line for line in lines],
-                "blocks": list(content.blocks or []),
-            },
-            "summary": summary_block,
-        }
+        if await run_in_threadpool(save_analysis, payload, self.db_path, replace_raw_only=True):
+            return None
+        return await run_in_threadpool(load_analysis_detail, entry_id, self.db_path, self.archive_dir)
+
+    def _find_archived_media(self, entry_id: str) -> Path | None:
+        from web.library import load_analysis_archive
+
+        # Legacy directories can belong to several IDs. Only reuse a legacy
+        # file when the exact record points to it.
+        files = load_analysis_archive(entry_id, self.db_path).get("files")
+        if isinstance(files, list):
+            for media_type in ("video", "audio"):
+                for file in files:
+                    if not isinstance(file, dict) or file.get("type") != media_type:
+                        continue
+                    url = file.get("path")
+                    if isinstance(url, str):
+                        path = _resolve_archive_file(url, self.archive_dir)
+                        if path is not None:
+                            return path
+
+        archive_subdir = self.archive_dir / safe_archive_id(entry_id)
+        video = find_archive_video(archive_subdir)
+        if video is not None:
+            return video
+        return next((
+            path for path in sorted(archive_subdir.glob("audio.*"))
+            if path.is_file() and path.suffix.lower() in _AUDIO_ARCHIVE_SUFFIXES
+        ), None)
 
     @staticmethod
     def _payload_to_content_item(payload: dict[str, Any], fallback_url: str = "") -> ContentItem:
@@ -467,7 +440,7 @@ class AnalysisService:
             include_ocr=req.include_ocr,
         )
         info = content.info
-        entry_id = build_entry_id(content.platform, info)
+        entry_id = build_entry_id(content.platform, info, content.source_url or req.url)
 
         if req.save_to_library and not req.force:
             existing_by_id = await run_in_threadpool(self._load_existing_if_valid, entry_id)
@@ -490,8 +463,15 @@ class AnalysisService:
         if not req.save_to_library:
             return {"extracted": raw_data, "saved_id": None, "reused": False}
 
-        payload = self._build_raw_payload(content, entry_id)
-        await self._save_payload(payload)
+        payload = build_raw_payload(content, entry_id)
+        protected_record = await self._save_raw_payload(payload, entry_id)
+        if protected_record is not None:
+            return {
+                "extracted": raw_data,
+                "saved_id": entry_id,
+                "reused": True,
+                "record": protected_record,
+            }
 
         if req.allow_archive and background_tasks is not None:
             background_tasks.add_task(
@@ -569,41 +549,12 @@ class AnalysisService:
                 },
             }
 
-        # Strip prior ocr_text segment from existing lines when no non-image text
-        # block exists, so repeated OCR calls remain idempotent.
-        has_non_image_text_block = any(
-            isinstance(b, dict)
-            and b.get("type") not in ("ocr_text", "image")
-            and (b.get("text") or "").strip()
-            for b in existing_blocks
-        )
-        cleaned_lines = list(existing_lines)
-        if not has_non_image_text_block:
-            prev_ocr_texts = [
-                (b.get("text") or "").strip()
-                for b in existing_blocks
-                if isinstance(b, dict)
-                and b.get("type") == "ocr_text"
-                and (b.get("text") or "").strip()
-            ]
-            if prev_ocr_texts:
-                stripped_lines: list[SubtitleLine] = []
-                for line in cleaned_lines:
-                    txt = (line.text or "").strip()
-                    for prev_ocr in prev_ocr_texts:
-                        if txt == prev_ocr:
-                            txt = ""
-                        elif txt.endswith(f"\n\n{prev_ocr}"):
-                            txt = txt[: -(len(prev_ocr) + 2)].strip()
-                    if txt:
-                        stripped_lines.append(
-                            SubtitleLine(start=line.start, end=line.end, text=txt)
-                        )
-                cleaned_lines = stripped_lines
+        if not existing_lines and (plain_text := (transcript.get("plain_text") or "").strip()):
+            existing_lines = [SubtitleLine(start=0.0, end=0.0, text=plain_text)]
 
         new_blocks, new_lines = apply_ocr_to_blocks_and_lines(
             existing_blocks,
-            cleaned_lines,
+            existing_lines,
             ocr_text,
             fallback_title=title,
         )
@@ -708,8 +659,10 @@ class AnalysisService:
                 text=str(line.get("text") or ""),
             )
             for line in raw_lines
-            if isinstance(line, dict)
+            if isinstance(line, dict) and (line.get("text") or "").strip()
         ]
+        if not lines and (plain_text := (transcript.get("plain_text") or "").strip()):
+            lines = [SubtitleLine(start=0.0, end=0.0, text=plain_text)]
 
         blocks = transcript.get("blocks") or []
         metadata: dict[str, Any] = {}
@@ -761,7 +714,15 @@ class AnalysisService:
             raise ResummarizeInputError("该记录没有可重新总结的字幕或媒体内容")
 
         if use_llm_active:
-            llm_input = transcript_lines_to_prompt_text(lines) if lines else ""
+            llm_input = transcript_lines_to_prompt_text(lines)
+            if any(line.start or line.end for line in lines):
+                ocr_text = "\n\n".join(
+                    block.get("text") or ""
+                    for block in blocks
+                    if isinstance(block, dict) and block.get("type") == "ocr_text"
+                ).strip()
+                if ocr_text:
+                    llm_input = f"{llm_input}\n\n图片 OCR：\n{ocr_text}"
             summary = await run_in_threadpool(
                 self._call_summarize_with_llm,
                 info,
@@ -774,11 +735,15 @@ class AnalysisService:
             summary = await run_in_threadpool(self.deps.summarize_locally, info, lines)
             mode = "local"
 
+        previous_summary = record.get("summary") or {}
         persisted_summary = {
             **summary,
             "mode": mode,
             "llm_model": config.model if mode == "llm" else None,
         }
+        for field in ("asr_model", "asr_backend", "elapsed_seconds"):
+            if previous_summary.get(field) is not None:
+                persisted_summary[field] = previous_summary[field]
         if persist:
             await run_in_threadpool(
                 update_analysis_summary, record_id, persisted_summary, self.db_path
@@ -870,7 +835,7 @@ class AnalysisService:
                 include_ocr=ocr_enabled,
             )
             info = content.info
-            entry_id = build_entry_id(content.platform, info)
+            entry_id = build_entry_id(content.platform, info, content.source_url or config.url)
             run_key = f"{entry_id}:{uuid.uuid4().hex}"
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
             await _ensure_connected()
@@ -890,12 +855,17 @@ class AnalysisService:
                         yield {"saved": entry_id, "step": 4, "msg": "摘要已复用", "reused": True}
                         yield {"done": True, "payload": existing_by_id}
                         return
-                payload = self._build_raw_payload(content, entry_id)
+                payload = build_raw_payload(content, entry_id)
+                payload["summary"]["elapsed_seconds"] = round(time.monotonic() - started_at, 2)
                 raw_lines = content.transcript or []
                 yield {"step": 2, "msg": f"提取完成（共 {len(raw_lines)} 条原生文本）"}
                 await _ensure_connected()
-                await self._save_payload(payload)
-                yield {"saved": payload["video"]["id"], "step": 4, "msg": "原文提取完成"}
+                protected_record = await self._save_raw_payload(payload, entry_id)
+                if protected_record is not None:
+                    yield {"saved": entry_id, "step": 4, "msg": "原文提取完成，已保留现有摘要", "reused": True}
+                    yield {"done": True, "payload": protected_record}
+                    return
+                yield {"saved": entry_id, "step": 4, "msg": "原文提取完成"}
                 if config.allow_archive and background_tasks is not None:
                     background_tasks.add_task(
                         self.archive_task,
@@ -1518,7 +1488,7 @@ class AnalysisService:
                 include_ocr=config.enable_ocr,
             )
             info = content.info
-            entry_id = build_entry_id(content.platform, info)
+            entry_id = build_entry_id(content.platform, info, content.source_url or config.url)
             run_key = f"{entry_id}:{uuid.uuid4().hex}"
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
             await _ensure_connected()

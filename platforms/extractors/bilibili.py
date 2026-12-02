@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 import urllib.error
 import urllib.parse
@@ -37,6 +38,8 @@ from ..htmlblocks import (
 )
 from ..media_helpers import extract_meta_content, maybe_ocr_images, upgrade_https
 from . import extract_script_json
+
+logger = logging.getLogger(__name__)
 
 MAX_OCR_IMAGES = 10
 _LRC_TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
@@ -328,12 +331,12 @@ def parse_bilibili_url(url: str) -> tuple[str, int | None]:
     return canonical_id, requested_page
 
 
-def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
+def get_bilibili_info(video_id: str, requested_page: int | None, *, raw_cookies: str | None = None) -> ContentInfo:
     params = {"bvid": video_id}
     if video_id.lower().startswith("av"):
         params = {"aid": video_id[2:]}
     api = "https://api.bilibili.com/x/web-interface/view?" + urllib.parse.urlencode(params)
-    payload = _fetch_json(api, referer="https://www.bilibili.com/")
+    payload = _fetch_json(api, referer="https://www.bilibili.com/", raw_cookies=raw_cookies)
     if payload.get("code") != 0:
         raise VideoSummaryError(f"视频信息接口返回错误: {payload.get('message') or payload.get('code')}")
 
@@ -370,7 +373,7 @@ def get_bilibili_info(video_id: str, requested_page: int | None) -> ContentInfo:
     )
 
 
-def get_subtitle_url(info: ContentInfo) -> str:
+def get_subtitle_url(info: ContentInfo, *, raw_cookies: str | None = None) -> str:
     meta = info.metadata or {}
     bvid, aid, cid = meta.get("bvid"), meta.get("aid"), meta.get("cid")
     if not bvid or not aid or not cid:
@@ -381,7 +384,7 @@ def get_subtitle_url(info: ContentInfo) -> str:
     api = "https://api.bilibili.com/x/v2/dm/view?" + urllib.parse.urlencode(
         {"type": 1, "oid": cid, "pid": aid}
     )
-    payload = _fetch_json(api, referer=f"https://www.bilibili.com/video/{bvid}")
+    payload = _fetch_json(api, referer=f"https://www.bilibili.com/video/{bvid}", raw_cookies=raw_cookies)
     if payload.get("code") != 0:
         raise VideoSummaryError(f"字幕接口返回错误: {payload.get('message') or payload.get('code')}")
 
@@ -408,10 +411,10 @@ def get_subtitle_url(info: ContentInfo) -> str:
     return subtitle_url
 
 
-def load_bilibili_subtitles(info: ContentInfo) -> list[SubtitleLine]:
+def load_bilibili_subtitles(info: ContentInfo, *, raw_cookies: str | None = None) -> list[SubtitleLine]:
     bvid = (info.metadata or {}).get("bvid")
-    subtitle_url = get_subtitle_url(info)
-    payload = _fetch_json(subtitle_url, referer=f"https://www.bilibili.com/video/{bvid}")
+    subtitle_url = get_subtitle_url(info, raw_cookies=raw_cookies)
+    payload = _fetch_json(subtitle_url, referer=f"https://www.bilibili.com/video/{bvid}", raw_cookies=raw_cookies)
     lines = []
     for item in payload.get("body") or []:
         text = clean_text(str(item.get("content") or ""))
@@ -914,23 +917,19 @@ def _extract_bangumi(url: str) -> ContentItem:
     return item
 
 
-def _extract_video(url: str) -> ContentItem:
+def _extract_video(url: str, *, raw_cookies: str | None = None) -> ContentItem:
     video_id, requested_page = parse_bilibili_url(url)
     source_url = canonical_bilibili_url(video_id, requested_page)
-    info = get_bilibili_info(video_id, requested_page)
+    info = get_bilibili_info(video_id, requested_page, raw_cookies=raw_cookies)
     embed_url = video_embed_url(info)
     info.embed_url = embed_url
     try:
-        lines = load_bilibili_subtitles(info)
+        lines = load_bilibili_subtitles(info, raw_cookies=raw_cookies)
     except MissingSubtitleError:
-        return ContentItem(
-            platform="bilibili",
-            info=info,
-            source_url=source_url,
-            media_url=source_url,
-            embed_url=embed_url,
-            requires_asr=True,
-        )
+        lines = None
+    except VideoSummaryError:
+        logger.debug("Unable to load subtitles for Bilibili video %s", video_id)
+        lines = None
 
     return ContentItem(
         platform="bilibili",
@@ -939,7 +938,8 @@ def _extract_video(url: str) -> ContentItem:
         media_url=source_url,
         embed_url=embed_url,
         transcript=lines,
-        transcript_source="subtitle",
+        transcript_source="subtitle" if lines else None,
+        requires_asr=not lines,
     )
 
 
@@ -980,4 +980,4 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     if _is_bangumi_url(target_url):
         return _extract_bangumi(target_url)
 
-    return _extract_video(target_url)
+    return _extract_video(target_url, raw_cookies=raw_cookies)

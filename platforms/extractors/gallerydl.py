@@ -32,6 +32,7 @@ _EXCLUDED_DOMAINS = (
     "fxtwitter.com",
     "xiaohongshu.com",
     "xhslink.com",
+    "xhslink.cn",
     "weibo.com",
     "weibo.cn",
     "m.weibo.cn",

@@ -5,35 +5,19 @@ import logging
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
 
-def _read_http_error(exc: urllib.error.HTTPError) -> str:
-    try:
-        body = exc.read().decode("utf-8", errors="replace").strip()
-    except Exception:
-        body = ""
-    return f"HTTP {exc.code}: {body[:400]}" if body else f"HTTP {exc.code}"
+def normalize_notion_parent(parent_id: str) -> str:
+    return parent_id.strip().replace("-", "").lower()
 
 
-def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
-    api_key = api_key.strip()
-    parent_id = parent_id.strip().replace("-", "")
-    if not api_key or not parent_id:
-        raise ValueError("Notion credentials or parent ID missing")
-
+def render_notion_note(data: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     video = data.get("video") or {}
     summary = data.get("summary") or {}
-
-    title = video.get("title") or "Video Summary"
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Notion-Version": "2022-06-28",
-    }
-
+    title = (video.get("title") or "Video Summary")[:2000]
     children = []
 
     overview = summary.get("overview") or "No overview provided."
@@ -121,53 +105,63 @@ def sync_to_notion(data: dict[str, Any], api_key: str, parent_id: str) -> str:
 
     if len(children) > 99:
         logger.warning("Notion content truncated from %d to 99 blocks (API limit)", len(children))
-    children = children[:99]
+    return title, children[:99]
 
-    body_db = {
-        "parent": {"database_id": parent_id},
-        "properties": {
-            "Name": {
-                "title": [{"text": {"content": title[:2000]}}]
-            }
-        },
-        "children": children
+
+def sync_to_notion(
+    data: dict[str, Any], api_key: str, parent_id: str,
+    *, note: tuple[str, list[dict[str, Any]]] | None = None,
+) -> str:
+    api_key = api_key.strip()
+    parent_id = normalize_notion_parent(parent_id)
+    if not api_key or not parent_id:
+        raise ValueError("Notion credentials or parent ID missing")
+
+    title, children = render_notion_note(data) if note is None else note
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Notion-Version": "2022-06-28",
     }
 
-    req_db = urllib.request.Request(
-        "https://api.notion.com/v1/pages",
-        data=json.dumps(body_db).encode("utf-8"),
-        headers=headers,
-        method="POST"
-    )
+    def create_page(parent_type: str, title_property: str) -> str:
+        body = {
+            "parent": {parent_type: parent_id},
+            "properties": {title_property: {"title": [{"text": {"content": title}}]}},
+            "children": children,
+        }
+        req = urllib.request.Request(
+            "https://api.notion.com/v1/pages",
+            data=json.dumps(body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as res:
+            try:
+                response = json.load(res)
+                url = response.get("url") if isinstance(response, dict) else None
+                if isinstance(url, str):
+                    parsed = urlsplit(url)
+                    if parsed.scheme == "https" and parsed.hostname and parsed.username is None:
+                        return url
+            except ValueError:
+                pass
+        raise RuntimeError("Notion create response missing a valid page URL; a page may already exist")
 
     try:
-        with urllib.request.urlopen(req_db, timeout=15) as res:
-            res_data = json.loads(res.read().decode("utf-8"))
-            return res_data.get("url") or "Success"
-    except urllib.error.HTTPError as exc:
-        if exc.code not in (400, 404):
-            raise Exception(f"Notion sync failed: {_read_http_error(exc)}") from exc
-        logger.info("Notion DB parent sync failed (code=%s), trying Page parent fallback...", exc.code)
-        body_page = {
-            "parent": {"page_id": parent_id},
-            "properties": {
-                "title": {
-                    "title": [{"text": {"content": title[:2000]}}]
-                }
-            },
-            "children": children
-        }
-        req_page = urllib.request.Request(
-            "https://api.notion.com/v1/pages",
-            data=json.dumps(body_page).encode("utf-8"),
-            headers=headers,
-            method="POST"
-        )
         try:
-            with urllib.request.urlopen(req_page, timeout=15) as res:
-                res_data = json.loads(res.read().decode("utf-8"))
-                return res_data.get("url") or "Success"
-        except urllib.error.HTTPError as exc2:
-            raise Exception(f"Notion sync failed: {_read_http_error(exc2)}") from exc2
-        except urllib.error.URLError as exc2:
-            raise Exception(f"Notion sync failed: {exc2}") from exc2
+            return create_page("database_id", "Name")
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 404):
+                raise
+            exc.close()
+            logger.info("Notion database parent rejected (HTTP %s); trying page parent", exc.code)
+        return create_page("page_id", "title")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise RuntimeError(f"Notion sync failed: HTTP {exc.code}") from exc
+    except OSError as exc:
+        raise RuntimeError("Notion sync failed: request interrupted; a page may already exist") from exc
+    except ValueError as exc:
+        # HTTP libraries can include the raw malformed Authorization header in errors.
+        raise RuntimeError("Notion sync failed: invalid request") from exc

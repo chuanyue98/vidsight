@@ -61,15 +61,16 @@ class TestSyncToNotion:
         assert body["properties"]["Name"]["title"][0]["text"]["content"] == "My Video"
         assert req.headers["Authorization"] == "Bearer key123"
 
-    def test_successful_no_url_in_response_returns_success(self):
+    @pytest.mark.parametrize("url", [None, "", "Success", "https://"])
+    def test_missing_page_url_is_not_success(self, url):
         resp = MagicMock()
-        resp.read.return_value = json.dumps({"id": "page123"}).encode("utf-8")
+        resp.read.return_value = json.dumps({"id": "page123", "url": url}).encode("utf-8")
         resp.__enter__.return_value = resp
 
-        with patch("urllib.request.urlopen", return_value=resp):
-            result = sync_to_notion(SAMPLE_DATA, "key123", "parent456")
-
-        assert result == "Success"
+        with patch("urllib.request.urlopen", return_value=resp) as mock_urlopen:
+            with pytest.raises(RuntimeError, match="missing a valid page URL"):
+                sync_to_notion(SAMPLE_DATA, "key123", "parent456")
+        mock_urlopen.assert_called_once()  # No second POST after an ambiguous successful HTTP response.
 
     def test_empty_title_uses_default(self):
         data = {"video": {}, "summary": {}}

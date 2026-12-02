@@ -12,6 +12,7 @@ def test_match_url_forms():
     assert xiaohongshu.match("https://www.xiaohongshu.com/explore/abc123")
     assert xiaohongshu.match("https://www.xiaohongshu.com/discovery/item/abc123")
     assert xiaohongshu.match("https://xhslink.com/abcd")
+    assert xiaohongshu.match("https://xhslink.cn/o/sjxdFXK9X")
     assert not xiaohongshu.match("https://www.bilibili.com/")
 
 
@@ -334,6 +335,75 @@ def test_fetch_page_url_error_fallback(monkeypatch):
 
     html, final_url = xiaohongshu.fetch_page("https://www.xiaohongshu.com/explore/x")
     assert html == "page content"
+
+
+def test_fetch_page_falls_back_to_mobile_shell_on_login_wall(monkeypatch):
+    """A desktop request bounced to /login must be retried in the iOS share shell."""
+    note_url = (
+        "https://www.xiaohongshu.com/discovery/item/69d9a58b0000000023012b56"
+        "?xsec_token=TOKEN&xsec_source=app_share"
+    )
+    login_url = (
+        "https://www.xiaohongshu.com/login?redirectPath="
+        + xiaohongshu.urllib.parse.quote(note_url, safe="")
+    )
+    calls = []
+    valid_state = '<script>window.__INITIAL_STATE__={"noteData":{"normalNotePreloadData":{"noteId":"69d9a58b0000000023012b56","title":"笔记"}}};</script>'
+
+    def fake_fetch(url, user_agent):
+        calls.append((url, user_agent))
+        if len(calls) == 1:
+            return "<html>登录</html>", login_url
+        assert "app_platform=ios" in url
+        return valid_state, note_url
+
+    monkeypatch.setattr(xiaohongshu, "_fetch_html", fake_fetch)
+
+    html, final_url = xiaohongshu.fetch_page("https://xhslink.cn/o/sjxdFXK9X")
+
+    assert "__INITIAL_STATE__" in html
+    assert final_url == note_url
+    assert len(calls) == 2
+    assert calls[0][1] == xiaohongshu._DESKTOP_UA
+    assert calls[1][1] == xiaohongshu._MOBILE_UA
+
+
+def test_fetch_page_keeps_desktop_result_when_not_walled(monkeypatch):
+    calls = []
+
+    def fake_fetch(url, user_agent):
+        calls.append(url)
+        return '<script>window.__INITIAL_STATE__={"noteData":{"normalNotePreloadData":{"noteId":"abc123","title":"笔记"}}};</script>', url
+
+    monkeypatch.setattr(xiaohongshu, "_fetch_html", fake_fetch)
+
+    html, final_url = xiaohongshu.fetch_page("https://www.xiaohongshu.com/explore/abc123")
+
+    assert final_url == "https://www.xiaohongshu.com/explore/abc123"
+    assert calls == ["https://www.xiaohongshu.com/explore/abc123"]
+
+
+def test_extract_reads_nick_name_from_mobile_shell(monkeypatch):
+    note = {
+        "noteId": "69d9a58b0000000023012b56",
+        "title": "手机壳页笔记",
+        "desc": "正文",
+        "user": {"userId": "u1", "nickName": "虐豆狂人孟德尔"},
+        "imageList": [{"url": "http://sns-webpic-qc.xhscdn.com/a.jpg"}],
+    }
+    monkeypatch.setattr(
+        xiaohongshu,
+        "fetch_page",
+        lambda url: ("<html></html>", "https://www.xiaohongshu.com/discovery/item/x"),
+    )
+    monkeypatch.setattr(xiaohongshu, "extract_initial_state", lambda html: {"noteData": {}})
+    monkeypatch.setattr(xiaohongshu, "extract_note", lambda state: note)
+
+    item = xiaohongshu.extract("https://xhslink.cn/o/sjxdFXK9X")
+
+    assert item.info.author == "虐豆狂人孟德尔"
+    assert item.info.owner == "虐豆狂人孟德尔"
+    assert item.info.pic == "https://sns-webpic-qc.xhscdn.com/a.jpg"
 
 
 def test_extract_note_from_note_data(monkeypatch):

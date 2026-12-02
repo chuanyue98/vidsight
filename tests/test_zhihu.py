@@ -91,7 +91,7 @@ def test_extract_answer():
     assert item.info.metadata["answer_id"] == "222"
 
 
-def test_extract_answer_unknown_id_uses_first():
+def test_extract_answer_unknown_id_raises():
     state = {
         "entities": {
             "answers": {
@@ -103,9 +103,8 @@ def test_extract_answer_unknown_id_uses_first():
             }
         }
     }
-    # URL answer id (222) is absent from entities -> falls back to first key.
-    item = zhihu.extract_answer(state, "https://www.zhihu.com/question/1/answer/222")
-    assert item.info.external_id == "999"
+    with pytest.raises(VideoSummaryError, match="未找到指定的回答"):
+        zhihu.extract_answer(state, "https://www.zhihu.com/question/1/answer/222")
 
 
 def test_extract_article():
@@ -243,7 +242,7 @@ def test_extract_answer_no_entities_raises():
         zhihu.extract_answer({"entities": {"answers": {}}}, "https://x.com")
 
 
-def test_extract_article_missing_id_in_url_uses_first():
+def test_extract_article_unknown_id_raises():
     state = {
         "entities": {
             "articles": {
@@ -255,8 +254,8 @@ def test_extract_article_missing_id_in_url_uses_first():
             }
         }
     }
-    item = zhihu.extract_article(state, "https://zhuanlan.zhihu.com/p/999")
-    assert item.info.external_id == "42"
+    with pytest.raises(VideoSummaryError, match="未找到指定的文章"):
+        zhihu.extract_article(state, "https://zhuanlan.zhihu.com/p/999")
 
 
 def test_extract_article_no_entities_raises():

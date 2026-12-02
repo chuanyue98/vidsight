@@ -361,6 +361,20 @@ def test_extract_subtitle_redirect_ssrf_is_skipped(monkeypatch):
     assert item.transcript is None
 
 
+def test_extract_ignores_malformed_tracks_and_uses_valid_subtitle(monkeypatch):
+    url = "https://www.youtube.com/watch?v=captions"
+    metadata = {
+        "webpage_url": url,
+        "subtitles": {"zh": [None, {"ext": 42}, {"ext": "VTT", "data": "WEBVTT\n\n00:01.000 --> 00:02.000\nCaption"}]},
+    }
+    _patch_run(monkeypatch, stdout=json.dumps(metadata))
+
+    item = ytdlp.extract(url)
+
+    assert item.transcript[0].text == "Caption"
+    assert item.requires_asr is False
+
+
 def test_ytdlp_bandcamp_album_audio_and_safe_derived_urls(monkeypatch):
     metadata = {
         "id": "album1",

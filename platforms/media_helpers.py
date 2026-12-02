@@ -4,6 +4,7 @@ import html as html_module
 import http.client
 import json
 import logging
+import math
 import re
 import tempfile
 import urllib.error
@@ -44,35 +45,13 @@ _XML_ENCODING_RE = re.compile(
 )
 _CONTENT_TYPE_CHARSET_RE = re.compile(r"""charset\s*=\s*["']?\s*([A-Za-z0-9._-]+)""", re.I)
 _ISO_DURATION_RE = re.compile(
-    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>[\d.]+)S)?)?$",
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$",
     re.I,
 )
 
-_AUDIO_CONTENT_TYPES = frozenset({
-    "audio/mpeg",
-    "audio/mp3",
-    "audio/mp4",
-    "audio/m4a",
-    "audio/x-m4a",
-    "audio/aac",
-    "audio/ogg",
-    "audio/opus",
-    "audio/wav",
-    "audio/x-wav",
-    "audio/flac",
-    "audio/webm",
-    "application/ogg",
-})
-_VIDEO_CONTENT_TYPES = frozenset({
-    "video/mp4",
-    "video/webm",
-    "video/ogg",
-    "video/quicktime",
-    "video/x-flv",
-    "video/x-matroska",
-    "application/vnd.apple.mpegurl",
-    "application/x-mpegurl",
-})
+_MEDIA_OCTET_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
+_AUDIO_SUFFIXES = (".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac")
+VIDEO_SUFFIXES = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".flv", ".m3u8")
 
 _META_TAG_RE = re.compile(r"<meta\b([^>]*)>", re.I)
 _META_KEY_RE = re.compile(r"""(?:property|name)\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""", re.I)
@@ -212,9 +191,6 @@ def detect_html_charset(data: bytes, headers_or_charset: Any = None) -> str:
     return header_charset or meta_charset or "utf-8"
 
 
-_detect_html_charset = detect_html_charset
-
-
 def _maybe_decompress(data: bytes, headers: Any, url: str, max_bytes: int) -> bytes:
     get_hdr = getattr(headers, "get", None)
     encoding = ""
@@ -241,6 +217,20 @@ def _headers_to_lower_dict(headers: Any) -> dict[str, str]:
             if val:
                 out[key.lower()] = str(val)
     return out
+
+
+def direct_media_type(content_type: str, url: str) -> str | None:
+    if content_type.startswith("audio/") or content_type == "application/ogg":
+        return "audio"
+    if content_type.startswith("video/") or content_type in ("application/vnd.apple.mpegurl", "application/x-mpegurl"):
+        return "video"
+    if content_type in _MEDIA_OCTET_TYPES:
+        path = urllib.parse.urlparse(url).path.lower()
+        if path.endswith(_AUDIO_SUFFIXES):
+            return "audio"
+        if path.endswith(VIDEO_SUFFIXES):
+            return "video"
+    return None
 
 
 def fetch_response(
@@ -287,11 +277,7 @@ def fetch_response(
             raw_hdrs = getattr(response, "headers", None)
             resp_headers = _headers_to_lower_dict(raw_hdrs)
             content_type = resp_headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            if stream_media_shortcut and (
-                content_type.startswith(("audio/", "video/"))
-                or content_type in _AUDIO_CONTENT_TYPES
-                or content_type in _VIDEO_CONTENT_TYPES
-            ):
+            if stream_media_shortcut and direct_media_type(content_type, final_url):
                 return b"", final_url, content_type, resp_headers
             raw_bytes = read_limited_response_bytes(response, final_url, max_bytes=max_bytes)
             raw_bytes = _maybe_decompress(raw_bytes, raw_hdrs or resp_headers, final_url, max_bytes)
@@ -368,15 +354,18 @@ def fetch_json_api(
         raise VideoSummaryError(f"接口返回的不是有效 JSON: {final_url}") from exc
 
 
-def _resolve_meta_url(raw_url: str | None, page_url: str) -> str:
-    val = (raw_url or "").strip()
-    if not val:
+def _resolve_meta_url(raw_url: Any, page_url: str) -> str:
+    if not isinstance(raw_url, str) or not (val := raw_url.strip()):
         return ""
-    if val.startswith("//"):
-        val = "https:" + val
-    elif page_url and not val.startswith(("http://", "https://", "data:", "javascript:", "blob:")):
-        val = urllib.parse.urljoin(page_url, val)
-    return val if val.startswith(("http://", "https://")) else ""
+    try:
+        if val.startswith("//"):
+            val = "https:" + val
+        elif page_url:
+            val = urllib.parse.urljoin(page_url, val)
+        parsed = urllib.parse.urlsplit(val)
+        return val if parsed.scheme in ("http", "https") and parsed.hostname else ""
+    except ValueError:
+        return ""
 
 
 def _parse_json_ld_nodes(payload: Any, found: list[dict[str, Any]]) -> None:
@@ -430,25 +419,28 @@ def _json_ld_images(value: Any, page_url: str) -> list[str]:
 def parse_duration_seconds(raw: Any) -> int | None:
     if isinstance(raw, bool):
         return None
-    if isinstance(raw, (int, float)) and raw >= 0:
-        return int(raw)
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, float):
+        return int(raw) if math.isfinite(raw) and raw >= 0 else None
     if not isinstance(raw, str):
         return None
     text = raw.strip()
-    if text.isdigit():
-        return int(text)
-    m = _ISO_DURATION_RE.match(text)
-    if not m:
+    try:
+        if text.isdecimal():
+            return int(text)
+        m = _ISO_DURATION_RE.fullmatch(text)
+        if m is None:
+            return None
+        days = int(m.group("days") or 0)
+        hours = int(m.group("hours") or 0)
+        minutes = int(m.group("minutes") or 0)
+        # Only whole seconds are returned; no need to round via a float.
+        seconds = int((m.group("seconds") or "0").partition(".")[0])
+    except ValueError:
         return None
-    days = int(m.group("days") or 0)
-    hours = int(m.group("hours") or 0)
-    minutes = int(m.group("minutes") or 0)
-    seconds = float(m.group("seconds") or 0)
-    total = int(days * 86400 + hours * 3600 + minutes * 60 + seconds)
+    total = days * 86400 + hours * 3600 + minutes * 60 + seconds
     return total if total > 0 else None
-
-
-_parse_duration_seconds = parse_duration_seconds
 
 
 def extract_page_metadata(html_text: str, page_url: str = "") -> dict[str, Any]:

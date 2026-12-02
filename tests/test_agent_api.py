@@ -124,7 +124,7 @@ def test_job_manager_cleanup():
     assert "job_running" in jm._jobs
 
 @pytest.mark.anyio
-async def test_job_manager_submit_and_run(clean_env, tmp_path):
+async def test_job_manager_submit_and_run(clean_env):
     req = AnalyzeRequest(url="https://example.com/video")
 
     # Mock AnalysisService.analyze_url
@@ -136,14 +136,7 @@ async def test_job_manager_submit_and_run(clean_env, tmp_path):
     mock_service = MagicMock()
     mock_service.analyze_url = mock_analyze_url
 
-    # _run_job's completion path persists elapsed time via web.app.DB_PATH
-    # (a separate concern from JobManager's own job-persistence db), so that
-    # table needs to exist even though this test never touches the app.
-    test_db = tmp_path / "test_library.db"
-    with patch("web.agent.build_analysis_service", return_value=mock_service), \
-         patch("web.app.DB_PATH", test_db):
-        from web.app import init_db
-        init_db()
+    with patch("web.agent.build_analysis_service", return_value=mock_service):
         jm = JobManager()
         job_id = jm.submit_job(req)
         assert job_id is not None
@@ -583,7 +576,7 @@ async def test_job_manager_run_job_with_error_event():
 
 
 @pytest.mark.anyio
-async def test_job_manager_run_job_fallback_done():
+async def test_job_manager_run_job_without_record_reports_error():
     req = AnalyzeRequest(url="https://example.com/video")
     
     async def mock_analyze_url(config, bg_tasks):
@@ -602,7 +595,8 @@ async def test_job_manager_run_job_fallback_done():
             
         job = jm.get_job(job_id)
         assert job is not None
-        assert job["status"] == "done"
+        assert job["status"] == "error"
+        assert "未生成分析记录" in job["error"]
         assert job["completed_at"] is not None
 
 

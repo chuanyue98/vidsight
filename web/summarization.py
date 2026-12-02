@@ -4,6 +4,7 @@ import concurrent.futures
 import http.client
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -95,18 +96,14 @@ def _repair_truncated_json(fragment: str) -> str:
 
 
 def _backoff_sleep(attempt: int, retry_after: str | None) -> None:
-    """Sleep before the next retry. Honors a ``Retry-After`` header (seconds)
-    when present, otherwise uses exponential backoff capped at 30s."""
-    if retry_after:
-        try:
-            delay = float(retry_after)
-        except (TypeError, ValueError):
-            delay = None
-    else:
-        delay = None
-    if delay is None or delay < 0:
-        delay = min(2**attempt, 30)
-    time.sleep(delay)
+    """Use Retry-After seconds or exponential backoff, capped at 30 seconds."""
+    try:
+        delay = float(retry_after or "")
+    except ValueError:
+        delay = -1.0
+    if not math.isfinite(delay) or delay < 0:
+        delay = 2**attempt
+    time.sleep(min(delay, 30))
 
 
 def openai_chat_completion(
@@ -142,33 +139,26 @@ def openai_chat_completion(
                 res = json.loads(response.read().decode("utf-8"))
             break
         except urllib.error.HTTPError as exc:
-            # Retry transient server errors and rate limits; 4xx (except 429)
-            # are client errors and won't succeed on retry.
-            if exc.code == 429 or 500 <= exc.code < 600:
+            transient = exc.code == 429 or 500 <= exc.code < 600
+            with exc:
                 try:
-                    retry_body = exc.read().decode("utf-8", errors="replace").strip()[:200]
-                except Exception:
-                    retry_body = ""
-                host = urllib.parse.urlparse(url).netloc
+                    body = exc.read(200 if transient else 500).decode("utf-8", errors="replace").strip()
+                except (AttributeError, OSError, http.client.HTTPException):
+                    body = ""
+            host = urllib.parse.urlparse(url).netloc
+            if transient:
                 logger.warning(
                     "LLM request transient error (will retry): "
                     "model=%s, host=%s, HTTP %s, attempt=%d/%d, body=%r",
-                    model, host, exc.code, attempt + 1, max_retries, retry_body,
+                    model, host, exc.code, attempt + 1, max_retries + 1, body,
                 )
-                last_err = VideoSummaryError(
-                    f"模型接口请求失败（将重试）: HTTP {exc.code}"
-                )
+                last_err = VideoSummaryError(f"模型接口请求失败: HTTP {exc.code}")
                 if attempt < max_retries:
                     retry_after = (
                         exc.headers.get("Retry-After") if exc.headers else None
                     )
                     _backoff_sleep(attempt, retry_after)
                 continue
-            try:
-                body = exc.read().decode("utf-8", errors="replace").strip()[:500]
-            except Exception:
-                body = ""
-            host = urllib.parse.urlparse(url).netloc
             request_summary = f"model={model}, host={host}"
             logger.error(
                 "LLM request failed: %s, HTTP %s, body=%r",
@@ -210,7 +200,7 @@ def openai_chat_completion(
             if attempt < max_retries:
                 _backoff_sleep(attempt, None)
             continue
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             # A 200 with a non-JSON body is unlikely to succeed on retry, so
             # surface it as a typed error rather than a raw stack trace.
             host = urllib.parse.urlparse(url).netloc
@@ -297,10 +287,18 @@ def list_openai_models(api_base: str, api_key: str, timeout: float = 15.0) -> li
         raise VideoSummaryError(f"获取模型列表失败: {exc}") from exc
 
     try:
-        ids = [item["id"] for item in res["data"] if isinstance(item, dict) and item.get("id")]
+        items = res["data"]
+        if not isinstance(items, list):
+            raise TypeError("data must be a list")
     except (KeyError, TypeError) as exc:
         raise VideoSummaryError("模型列表接口返回了无法解析的响应") from exc
-    return sorted(ids)
+    return sorted({
+        model_id
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(model_id := item.get("id"), str)
+        and model_id.strip()
+    })
 
 
 def chunk_text(text: str, chunk_chars: int) -> list[str]:
@@ -657,7 +655,8 @@ def summarize_with_llm(
         result["input_modalities"] = _detect_input_modalities(transcript_text, media_inputs)
         return result
 
-    chunks = chunk_text(transcript_text, max(1, config.chunk_chars))
+    chunk_chars = max(1, min(config.chunk_chars, config.max_input_chars))
+    chunks = chunk_text(transcript_text, chunk_chars)
     truncated_input = len(chunks) > MAX_SUMMARY_CHUNKS
     if truncated_input:
         logger.warning(
@@ -937,20 +936,16 @@ def _proofread_chunk(system_prompt: str, chunk: list[dict], config: Any) -> list
         logger.warning("Proofreading chunk failed or returned mismatched list, falling back to original lines.")
         return list(chunk)
 
-    if len(corrected_chunk) != len(chunk):
-        timestamps_aligned = all(
-            isinstance(corr.get("start"), (int, float))
-            and not isinstance(corr.get("start"), bool)
-            and abs(float(corr["start"]) - float(orig.get("start") or 0.0)) <= 0.5
-            for orig, corr in zip(chunk, corrected_chunk)
-        )
-        if not timestamps_aligned or len(corrected_chunk) > len(chunk):
-            logger.warning(
-                "Proofreading chunk length mismatch (%d vs %d) with unaligned timestamps, falling back to original lines.",
-                len(corrected_chunk),
-                len(chunk),
-            )
-            return list(chunk)
+    timestamps_aligned = all(
+        isinstance(corr.get(field), (int, float))
+        and not isinstance(corr[field], bool)
+        and corr[field] == orig[field]
+        for orig, corr in zip(chunk, corrected_chunk)
+        for field in ("start", "end")
+    )
+    if not timestamps_aligned or len(corrected_chunk) > len(chunk):
+        logger.warning("Proofreading response does not align with original line times; preserving originals.")
+        return list(chunk)
 
     result: list[dict] = []
     matched_len = min(len(chunk), len(corrected_chunk))

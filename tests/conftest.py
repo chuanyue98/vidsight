@@ -12,15 +12,13 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _isolate_whisper_cache():
+    from core.asr import _WHISPER_MODELS
+
+    _WHISPER_MODELS.clear()
     try:
-        from core.asr import _WHISPER_MODELS
-
-        _WHISPER_MODELS.clear()
         yield
+    finally:
         _WHISPER_MODELS.clear()
-    except Exception:
-        yield
-
 
 
 @pytest.fixture(autouse=True)

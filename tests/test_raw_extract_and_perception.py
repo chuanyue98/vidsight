@@ -445,6 +445,17 @@ class TestApplyOcrToBlocksAndLines:
         assert ocr_blocks[0]["text"] == "New OCR"
         assert "Old OCR" not in "\n".join(b.get("text", "") for b in new_blocks if b.get("type") != "ocr_text")
 
+    def test_timed_subtitles_remain_unchanged_when_ocr_is_replaced(self):
+        from core.perception import apply_ocr_to_blocks_and_lines
+
+        lines = [SubtitleLine(0, 2, "First"), SubtitleLine(2, 4, "Second")]
+        blocks = [{"type": "ocr_text", "text": "Old OCR"}]
+
+        new_blocks, new_lines = apply_ocr_to_blocks_and_lines(blocks, lines, "New OCR")
+
+        assert new_lines == lines
+        assert new_blocks == [{"type": "ocr_text", "text": "New OCR"}]
+
     def test_empty_ocr_text_no_ocr_block(self):
         from core.perception import apply_ocr_to_blocks_and_lines
 
@@ -507,6 +518,28 @@ class TestPrepareVisionImageInputs:
         )
 
         assert result == []
+
+    def test_remote_download_uses_requested_byte_cap_and_deduplicates_io(self, monkeypatch):
+        from core import perception
+
+        good = "https://example.com/small.png"
+        oversized = "https://example.com/large.png"
+        calls = []
+
+        def fake_download(url, dest, *, headers, max_bytes):
+            calls.append((url, headers, max_bytes))
+            if url == oversized:
+                raise VideoSummaryError("over budget")
+            dest.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+        monkeypatch.setattr(perception, "stream_download", fake_download)
+        result = perception.prepare_vision_image_inputs(
+            [oversized, good, good], referer="https://example.com/", max_image_bytes=8,
+        )
+        assert calls == [(url, {"Referer": "https://example.com/"}, 8) for url in (oversized, good)]
+        assert len(result) == 2
+        assert result[0] == result[1]
+        assert perception.prepare_vision_image_inputs([good, good], max_images=-1) == []
 
     def test_max_images_honored(self, tmp_path: Path):
         from core.perception import prepare_vision_image_inputs
@@ -684,17 +717,19 @@ class TestExtractCli:
         out, _ = capsys.readouterr()
         assert "这是正文内容" in out
 
-    def test_format_srt_no_timestamped(self, capsys):
-        """SRT is generated even from non-timestamped SubtitleLines."""
+    def test_format_srt_with_timed_cue(self, capsys):
         from cli.extract_cmd import main
 
-        with patch("platforms.extract_raw", return_value=self._make_mock_item()):
+        item = self._make_mock_item()
+        item.transcript = [SubtitleLine(0, 2.5, "字幕正文"), SubtitleLine(0, 0, "无时间戳的正文")]
+        with patch("platforms.extract_raw", return_value=item):
             rc = main(["https://www.xiaohongshu.com/explore/abc123", "--format", "srt"])
 
         assert rc == 0
         out, _ = capsys.readouterr()
-        assert "00:00:00,000" in out
-        assert "这是正文内容" in out
+        assert "00:00:00,000 --> 00:00:02,500" in out
+        assert "字幕正文" in out
+        assert "无时间戳的正文" not in out
 
     def test_format_srt_no_transcript(self, capsys):
         """SRT with no transcript should return error."""
@@ -739,6 +774,28 @@ class TestExtractCli:
 
         assert rc == 0
         assert db_file.exists()
+
+    def test_save_uses_bilibili_page_id_and_preserves_existing_summary(self, tmp_path: Path, capsys):
+        from cli.extract_cmd import main
+        from web.library import load_analysis_record, update_analysis_summary
+
+        db_file = tmp_path / "test.db"
+        url = "https://www.bilibili.com/video/BV1xx411c7Xz?p=2"
+        entry_id = "bilibili:BV1xx411c7Xz:p2"
+        item = _make_item("bilibili", source_url=url, transcript=[SubtitleLine(0, 3, "字幕")])
+        item.info.external_id = "BV1xx411c7Xz"
+        item.info.metadata = {"page_no": 2}
+        args = [url, "--format", "json", "--save", "--db-path", str(db_file)]
+        with patch("platforms.extract_raw", return_value=item):
+            assert main(args) == 0
+            assert json.loads(capsys.readouterr().out)["id"] == entry_id
+            assert json.loads(load_analysis_record(entry_id, db_file)["summary"])["mode"] == "raw"
+
+            summary = {"overview": "已有摘要", "mode": "llm"}
+            update_analysis_summary(entry_id, summary, db_file)
+            assert main(args) == 0
+
+        assert json.loads(load_analysis_record(entry_id, db_file)["summary"]) == summary
 
     def test_output_to_file(self, tmp_path: Path, capsys):
         from cli.extract_cmd import main

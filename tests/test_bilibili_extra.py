@@ -361,7 +361,7 @@ def test_load_subtitles_success(monkeypatch):
     })
 
     # Need to mock get_subtitle_url to return our URL
-    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i: sub_url)
+    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i, **kw: sub_url)
 
     lines = bilibili.load_bilibili_subtitles(info)
     assert len(lines) == 2
@@ -388,7 +388,7 @@ def test_load_subtitles_filters_empty_content(monkeypatch):
         ],
     })
 
-    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i: sub_url)
+    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i, **kw: sub_url)
 
     lines = bilibili.load_bilibili_subtitles(info)
     assert len(lines) == 1
@@ -397,7 +397,7 @@ def test_load_subtitles_filters_empty_content(monkeypatch):
 
 def test_load_subtitles_empty_body_raises(monkeypatch):
     monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: json.dumps({"body": []}))
-    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i: "https://example.com/sub.json")
+    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i, **kw: "https://example.com/sub.json")
     info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(VideoSummaryError, match="字幕文件为空"):
         bilibili.load_bilibili_subtitles(info)
@@ -405,7 +405,7 @@ def test_load_subtitles_empty_body_raises(monkeypatch):
 
 def test_load_subtitles_no_body_key_raises(monkeypatch):
     monkeypatch.setattr(bilibili, "fetch_text", lambda url, **kw: json.dumps({}))
-    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i: "https://example.com/sub.json")
+    monkeypatch.setattr(bilibili, "get_subtitle_url", lambda i, **kw: "https://example.com/sub.json")
     info = ContentInfo(title="x", metadata={"bvid": "BV1xx", "aid": 1, "cid": 100})
     with pytest.raises(VideoSummaryError, match="字幕文件为空"):
         bilibili.load_bilibili_subtitles(info)

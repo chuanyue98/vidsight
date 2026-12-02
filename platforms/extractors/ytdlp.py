@@ -24,7 +24,7 @@ from core.net import (
 from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_subtitles
 
 from ..base import ContentInfo, ContentItem
-from ..media_helpers import upgrade_https
+from ..media_helpers import parse_duration_seconds, upgrade_https
 
 logger = logging.getLogger(__name__)
 
@@ -137,23 +137,17 @@ def _extract_subtitles_from_metadata(
             if not isinstance(track_items, list) or not track_items:
                 continue
 
-            sorted_items = sorted(
-                track_items,
-                key=lambda item: format_order.get((item.get("ext") or "").lower(), 99),
-            )
+            candidates: list[tuple[str, dict[str, Any]]] = []
+            for desc in track_items:
+                if isinstance(desc, dict) and isinstance(raw_ext := desc.get("ext"), str):
+                    ext = raw_ext.lower()
+                    if ext in format_order:
+                        candidates.append((ext, desc))
 
-            for desc in sorted_items:
-                if not isinstance(desc, dict):
-                    continue
-                ext = (desc.get("ext") or "").lower()
-                if ext not in format_order:
-                    continue
-
-                raw_content: str | dict[str, Any] | None = None
-                if "data" in desc:
-                    raw_content = desc["data"]
-                elif "url" in desc and desc["url"]:
-                    sub_url = desc["url"]
+            for ext, desc in sorted(candidates, key=lambda candidate: format_order[candidate[0]]):
+                raw_content: str | dict[str, Any] | None = desc.get("data")
+                sub_url = desc.get("url")
+                if not raw_content and isinstance(sub_url, str) and sub_url:
                     try:
                         check_url_safety(sub_url)
                         req = urllib.request.Request(sub_url, headers={"User-Agent": user_agent})
@@ -202,11 +196,7 @@ def _extract_subtitles_from_metadata(
 
 
 def _safe_duration(raw_dur: Any) -> int | None:
-    if isinstance(raw_dur, bool):
-        return None
-    if isinstance(raw_dur, (int, float)) and raw_dur >= 0:
-        return int(raw_dur)
-    return None
+    return parse_duration_seconds(raw_dur) if isinstance(raw_dur, (int, float)) else None
 
 
 def _is_audio_only(data: dict[str, Any]) -> bool:
@@ -391,12 +381,18 @@ def extract_playlist(url: str) -> list[dict[str, Any]]:
             data = json.loads(line)
         except json.JSONDecodeError:
             continue
-        raw_entry_url = str(data.get("url") or data.get("webpage_url") or "").strip()
-        if raw_entry_url:
+        if not isinstance(data, dict):
+            continue
+        for key in ("url", "webpage_url"):
+            raw_entry_url = str(data.get(key) or "").strip()
             try:
                 check_url_safety(raw_entry_url)
-            except VideoSummaryError:
-                raw_entry_url = ""
+            except (VideoSummaryError, ValueError):
+                continue
+            if urllib.parse.urlsplit(raw_entry_url).hostname:
+                break
+        else:
+            continue
         items.append({
             "title": data.get("title") or data.get("url") or "未命名",
             "url": raw_entry_url,

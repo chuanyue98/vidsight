@@ -23,11 +23,13 @@ from core.net import (
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import html_to_blocks as rich_html_to_blocks
 from ..media_helpers import (
+    VIDEO_SUFFIXES,
     blocks_to_full_sections,
     blocks_to_full_text,
     decompress_bytes,
     dedupe_images,
     detect_html_charset,
+    direct_media_type,
     extract_page_metadata,
     fetch_html_page,
     fetch_json_api,
@@ -48,33 +50,6 @@ _FEED_CONTENT_TYPES = frozenset({
     "text/rss+xml",
 })
 _XML_CONTENT_TYPES = frozenset({"application/xml", "text/xml"})
-_AUDIO_CONTENT_TYPES = frozenset({
-    "audio/mpeg",
-    "audio/mp3",
-    "audio/mp4",
-    "audio/m4a",
-    "audio/x-m4a",
-    "audio/aac",
-    "audio/ogg",
-    "audio/opus",
-    "audio/wav",
-    "audio/x-wav",
-    "audio/flac",
-    "audio/webm",
-    "application/ogg",
-})
-_VIDEO_CONTENT_TYPES = frozenset({
-    "video/mp4",
-    "video/webm",
-    "video/ogg",
-    "video/quicktime",
-    "video/x-flv",
-    "video/x-matroska",
-    "application/vnd.apple.mpegurl",
-    "application/x-mpegurl",
-})
-_AUDIO_SUFFIXES = (".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac")
-_VIDEO_SUFFIXES = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".flv", ".m3u8")
 
 _BLOCKED_SHELL_RE = re.compile(
     r"(?:enable javascript|turn javascript on|javascript is required|"
@@ -245,7 +220,7 @@ def _find_jsonld_media(meta: dict[str, Any], soup: BeautifulSoup, page_url: str)
         if og.get(key):
             abs_url = urllib.parse.urljoin(page_url, og[key])
             if abs_url.startswith(("http://", "https://")):
-                if abs_url.lower().split("?", 1)[0].endswith(_VIDEO_SUFFIXES):
+                if abs_url.lower().split("?", 1)[0].endswith(VIDEO_SUFFIXES):
                     return "video", abs_url
 
     for tag_name, media_type in (("audio", "audio"), ("video", "video")):
@@ -291,7 +266,6 @@ def match(url: str) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
-_MEDIA_OCTET_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
 _ALLOWED_TEXT_MIME_TYPES = frozenset({
     "",
     "application/xhtml+xml",
@@ -323,21 +297,10 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
         cookies=raw_cookies,
         stream_media_shortcut=True,
     )
-    path_lower = urllib.parse.urlparse(final_url).path.lower()
-
-    if (
-        content_type.startswith("audio/")
-        or content_type in _AUDIO_CONTENT_TYPES
-        or (content_type in _MEDIA_OCTET_TYPES and path_lower.endswith(_AUDIO_SUFFIXES))
-    ):
-        return _build_direct_media_item(final_url, content_type, "audio", "音频内容")
-
-    if (
-        content_type.startswith("video/")
-        or content_type in _VIDEO_CONTENT_TYPES
-        or (content_type in _MEDIA_OCTET_TYPES and path_lower.endswith(_VIDEO_SUFFIXES))
-    ):
-        return _build_direct_media_item(final_url, content_type, "video", "视频内容")
+    direct_type = direct_media_type(content_type, final_url)
+    if direct_type:
+        title = "音频内容" if direct_type == "audio" else "视频内容"
+        return _build_direct_media_item(final_url, content_type, direct_type, title)
 
     if not _is_supported_text_response(content_type, raw_bytes):
         raise VideoSummaryError(f"暂不支持该链接的文件类型: {content_type or 'binary'}")
@@ -352,13 +315,6 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     ):
         from . import podcasts_rss
 
-        # Call extract() only when monkeypatched by tests; real runs parse raw_bytes directly
-        # so non-.rss/.xml feed URLs succeed without failing _match_rss or double-fetching.
-        if (
-            getattr(podcasts_rss.extract, "__module__", "") != podcasts_rss.__name__
-            or getattr(podcasts_rss.extract, "__qualname__", "") != "extract"
-        ):
-            return podcasts_rss.extract(final_url)
         return podcasts_rss.extract_rss_from_bytes(raw_bytes, final_url)
 
     # Detect Substack custom domain articles/podcasts
@@ -401,7 +357,7 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
                 description=meta.get("description") or None,
                 pic=meta.get("image") or None,
                 embed_url=final_url,
-                metadata={"canonical_url": meta.get("canonical") or final_url},
+                metadata={"canonical_url": meta.get("canonical_url") or final_url},
             )
             return ContentItem(
                 platform="webpage",
@@ -427,7 +383,7 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
         description=meta.get("description") or None,
         pic=meta.get("image") or (images[0] if images else None),
         embed_url=final_url,
-        metadata={"canonical_url": meta.get("canonical") or final_url},
+        metadata={"canonical_url": meta.get("canonical_url") or final_url},
     )
     return build_document_item(
         "webpage",

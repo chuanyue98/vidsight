@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -57,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--transcript-file", help="Summarize an existing transcript text file")
     parser.add_argument("--bullets", type=int, default=6, help="Number of summary bullets")
     parser.add_argument("--output", "-o", help="Write summary to a markdown file")
-    parser.add_argument("--no-asr", action="store_true", help="Do not fallback to local Whisper when subtitles are missing")
+    parser.add_argument("--no-asr", action="store_true", help="Disable speech recognition when subtitles are missing")
     parser.add_argument("--asr-model", default="base", help="Whisper/ASR model, e.g. tiny/base/small/medium")
     parser.add_argument("--asr-language", default="Chinese", help="Whisper language name, default: Chinese")
     parser.add_argument("--asr-backend", default="", help="ASR backend: faster-whisper, funasr, or cloud")
@@ -76,6 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _retained_work_dir() -> Path:
+    root = Path("video-summarizer-work")
+    root.mkdir(exist_ok=True)
+    work_dir = Path(tempfile.mkdtemp(prefix="asr-", dir=root))
+    print(f"ASR 中间文件目录: {work_dir}", file=sys.stderr)
+    return work_dir
+
+
 def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
@@ -84,8 +93,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.url and not args.transcript_file:
         parser.error("需要提供视频链接、本地文件或 --transcript-file")
 
-    is_local = args.local_only or args.no_server or "--local-only" in args_list or "--no-server" in args_list
-    if not is_local and not args.db_path and is_server_available():
+    requires_local = any((
+        args.local_only, args.no_server, args.db_path, args.transcript_file,
+        args.keep_files, args.work_dir,
+    ))
+    if not requires_local and is_server_available():
         code = delegate_api_call("summarize", args_list)
         if code is not None:
             return code
@@ -134,6 +146,9 @@ def main(argv: list[str] | None = None) -> int:
                 asr_kwargs["api_key"] = args.asr_api_key
 
             if target_is_file:
+                if args.no_asr:
+                    print("错误: 本地媒体需要转写，且已指定 --no-asr。可用 --transcript-file 提供现有转写。", file=sys.stderr)
+                    return 1
                 hasher = hashlib.sha256()
                 with open(tp, "rb") as f:
                     while chunk := f.read(65536):
@@ -145,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
                 source = str(tp)
                 platform = "local"
                 work_dir_path = Path(args.work_dir) if args.work_dir else None
+                if work_dir_path is None and args.keep_files:
+                    work_dir_path = _retained_work_dir()
                 if work_dir_path is not None:
                     work_dir_path.mkdir(parents=True, exist_ok=True)
                 used_asr = True
@@ -172,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
                 info = content.info
                 source = content.source_url
                 platform = getattr(content, "platform", "web")
-                entry_id = build_entry_id(platform, info)
+                entry_id = build_entry_id(platform, info, source)
                 lines = content.transcript or []
                 if content.requires_asr:
                     if args.no_asr:
@@ -180,10 +197,10 @@ def main(argv: list[str] | None = None) -> int:
                         return 1
                     used_asr = True
                     print(f"正在分析 {content.platform} 内容: {info.title}", file=sys.stderr)
+                    work_dir = args.work_dir or (_retained_work_dir() if args.keep_files else None)
                     lines = core.asr.transcribe_video_url(
                         content.media_url or content.source_url,
-                        work_dir=args.work_dir,
-                        keep_files=args.keep_files,
+                        work_dir=work_dir,
                         model=args.asr_model,
                         language=args.asr_language,
                         **asr_kwargs,

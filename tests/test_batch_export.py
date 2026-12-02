@@ -108,11 +108,8 @@ async def test_batch_export_skips_missing_records(client):
 
 
 @pytest.mark.anyio
-async def test_batch_export_duplicate_titles_get_suffixed_names(client):
-    """Multi-part content (e.g. bilibili ?p=1/?p=2) keeps one title across
-    records; identical zip entry names silently overwrite, keeping only
-    the last record. Duplicates must be suffixed so every record lands in
-    the archive."""
+async def test_batch_export_keeps_both_same_title_records_without_media_placeholders(client):
+    """Keep both selected records as separate files; the ZIP does not export media."""
     d1 = _make_detail("同标题视频", "BVp1")
     d2 = _make_detail("同标题视频", "BVp2")
     d1["archive"] = {"files": [{"type": "video", "path": "/x/archives/BVp1/video.mp4"}]}
@@ -121,17 +118,27 @@ async def test_batch_export_duplicate_titles_get_suffixed_names(client):
         resp = await client.post("/api/analyses/export/batch", json={"ids": ["BVp1", "BVp2"], "format": "markdown"})
 
     assert resp.status_code == 200
-    zf = zipfile.ZipFile(io.BytesIO(resp.content))
-    names = sorted(zf.namelist())
-    # Both records present, one suffixed; each record's archive dir pairs
-    # with its own deduped base name (no cross-record mixing).
-    md_names = sorted(n for n in names if n.endswith(".md"))
-    assert len(md_names) == 2
-    assert "同标题视频.md" in md_names
-    other_md = next(n for n in md_names if n != "同标题视频.md")
-    other_base = other_md[: -len(".md")]
-    assert f"{other_base}_archive/video.mp4" in names
-    assert "同标题视频_archive/video.mp4" in names
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        assert zf.namelist() == ["同标题视频.md", "同标题视频_2.md"]
+
+
+@pytest.mark.anyio
+async def test_batch_export_does_not_include_or_touch_archived_media(client):
+    archive = web.app.ARCHIVE_DIR / "legacy-archive" / "video.mp4"
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(b"local media contents")
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "archived", title="Archived", archive_json=json.dumps({
+            "files": [{"type": "video", "path": "/static/archives/legacy-archive/video.mp4"}],
+        }))
+
+    resp = await client.post("/api/analyses/export/batch", json={"ids": ["archived"], "format": "text"})
+
+    assert resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        assert zf.namelist() == ["Archived.txt"]
+        assert "hello" in zf.read("Archived.txt").decode("utf-8")
+    assert archive.read_bytes() == b"local media contents"
 
 
 @pytest.mark.anyio

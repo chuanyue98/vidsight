@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import codecs
 import contextlib
 import http.client
 import inspect
 import ipaddress
+import math
 import os
 import queue
 import shutil
@@ -178,14 +178,20 @@ def is_private_or_local_host(hostname: str) -> bool:
 
 
 def check_url_safety(url: str) -> None:
-    # Reject non-HTTP schemes (e.g. file://) to avoid local file reads / SSRF.
-    if not url.startswith(("http://", "https://")):
+    # Validate syntax even when private networking is explicitly enabled.
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise VideoSummaryError(f"不支持的 URL 协议: {url}")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        parsed.port  # raises ValueError for malformed or out-of-range ports
+    except ValueError as exc:
+        raise VideoSummaryError(f"无效的 URL 地址: {url}") from exc
+    if not host or any(char.isspace() for char in host):
+        raise VideoSummaryError(f"无效的 URL 地址: {url}")
     if os.environ.get("VIDSIGHT_ALLOW_PRIVATE_NETWORK", "").lower() in ("1", "true", "yes"):
         return
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname
-    if host and is_private_or_local_host(host):
+    if is_private_or_local_host(host.rstrip(".")):
         raise VideoSummaryError(f"禁止访问本地或私有内网地址: {host}")
 
 
@@ -243,10 +249,10 @@ def safe_urlopen(
 def decode_text_bytes(data: bytes, charset: str | None = "utf-8") -> str:
     encoding = (charset or "utf-8").strip() or "utf-8"
     try:
-        codecs.lookup(encoding)
+        return data.decode(encoding, errors="replace")
     except LookupError:
-        encoding = "utf-8"
-    return data.decode(encoding, errors="replace")
+        # Registered transform codecs are not necessarily text encodings.
+        return data.decode("utf-8", errors="replace")
 
 
 def read_limited_response_bytes(
@@ -415,20 +421,21 @@ def parse_download_progress(line: str) -> tuple[float, float] | None:
     if not line.startswith(DOWNLOAD_PROGRESS_PREFIX):
         return None
     parts = line.split()
-    if len(parts) < 4:
+    if len(parts) < 4 or parts[0] != DOWNLOAD_PROGRESS_PREFIX:
         return None
 
-    def number(raw: str) -> float:
+    def number(raw: str) -> float | None:
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
-            return 0.0
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
 
     downloaded = number(parts[1])
     # total_bytes is exact but absent on streamed formats; fall back to the
     # estimate so the bar still moves.
     total = number(parts[2]) or number(parts[3])
-    if total <= 0:
+    if downloaded is None or not total:
         return None
     return downloaded, total
 
@@ -483,44 +490,35 @@ def run_command_with_progress(
     # so an exception escaping the loop (raising callback) would block on a
     # still-downloading child before reaching our handler. We kill explicitly
     # on every non-happy path instead.
-    stalled = False
+    stall_error = f"{error_prefix}，进程超过 {int(stall_timeout)} 秒无输出，已终止。"
     try:
         while True:
             try:
                 line = line_q.get(timeout=stall_timeout)
             except queue.Empty:
-                stalled = True
-                break
+                raise VideoSummaryError(stall_error) from None
             if line is None:
+                # The child can close its output before exiting. Apply the
+                # same bound to reaping it rather than waiting indefinitely.
+                try:
+                    process.wait(timeout=stall_timeout)
+                except subprocess.TimeoutExpired:
+                    raise VideoSummaryError(stall_error) from None
                 break
             parsed = parse_download_progress(line.strip())
             if parsed:
                 progress_callback(*parsed)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             process.kill()
-        except OSError:
-            pass
         process.wait()
-        feeder.join(timeout=1.0)
-        _close_pipe(process.stdout)
         raise
-    if stalled:
-        try:
-            process.kill()
-        except OSError:
-            pass
-        process.wait()
+    finally:
         feeder.join(timeout=1.0)
-        _close_pipe(process.stdout)
-        raise VideoSummaryError(
-            f"{error_prefix}，进程超过 {int(stall_timeout)} 秒无输出，已终止。"
-        )
-    # Normal completion: reap the child for its exit status (no `with`
-    # statement anymore, see above).
-    process.wait()
-    feeder.join(timeout=1.0)
-    _close_pipe(process.stdout)
+        # Closing a buffered pipe while another thread is in read() can
+        # itself block (e.g. a child process inherited the write end).
+        if not feeder.is_alive():
+            _close_pipe(process.stdout)
     if process.returncode != 0:
         raise VideoSummaryError(f"{error_prefix}，退出码 {process.returncode}。")
 

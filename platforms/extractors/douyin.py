@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import http.cookiejar
 import json
 import re
@@ -619,13 +620,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 # ---------------------------------------------------------------------------
 
 _USER_URL_RE = re.compile(r"/user/([A-Za-z0-9_-]+)")
-_PLAYWRIGHT_INSTALL_HINT = (
-    "uv sync --group playwright && uv run python -m playwright install chromium"
-)
+_PLAYWRIGHT_INSTALL_HINT = "uv run --group playwright python -m playwright install chromium"
 _MAX_USER_POSTS = 500
 _USER_POSTS_TTL = 1800  # seconds; repeat resolves of the same homepage hit the cache
 _USER_POSTS_MAX = 50
-_USER_POSTS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_USER_POSTS_CACHE: dict[tuple[str, int, bytes], tuple[float, list[dict[str, Any]]]] = {}
 _USER_POSTS_LOCK = threading.Lock()
 # Serialise headless browser sessions (homepage lists and single-video
 # details alike): each one is a full Chromium (hundreds of MB), so concurrent
@@ -727,8 +726,11 @@ def fetch_user_posts(
     a headless browser session. Requires the optional playwright dependency
     group plus a one-time ``playwright install chromium``; otherwise a clear
     install hint is raised."""
+    cookies = _browser_cookies(raw_cookies)
+    cookie_digest = hashlib.sha256(json.dumps(cookies).encode()).digest()
+    cache_key = (sec_user_id, max_count, cookie_digest)
     with _USER_POSTS_LOCK:
-        cached = _USER_POSTS_CACHE.get(sec_user_id)
+        cached = _USER_POSTS_CACHE.get(cache_key)
         if cached and time.time() - cached[0] < _USER_POSTS_TTL:
             return [dict(item) for item in cached[1]]
 
@@ -740,13 +742,12 @@ def fetch_user_posts(
     from playwright.sync_api import sync_playwright
 
     user_url = f"https://www.douyin.com/user/{sec_user_id}"
-    cookies = _browser_cookies(raw_cookies)
     try:
         with _BROWSER_SEMAPHORE:
             # Double-checked cache: an earlier resolve of this homepage may
             # have finished while we waited for the semaphore.
             with _USER_POSTS_LOCK:
-                cached = _USER_POSTS_CACHE.get(sec_user_id)
+                cached = _USER_POSTS_CACHE.get(cache_key)
             if cached and time.time() - cached[0] < _USER_POSTS_TTL:
                 return [dict(item) for item in cached[1]]
 
@@ -793,7 +794,7 @@ def fetch_user_posts(
         while len(_USER_POSTS_CACHE) >= _USER_POSTS_MAX:
             oldest = min(_USER_POSTS_CACHE, key=lambda k: _USER_POSTS_CACHE[k][0])
             del _USER_POSTS_CACHE[oldest]
-        _USER_POSTS_CACHE[sec_user_id] = (now, items)
+        _USER_POSTS_CACHE[cache_key] = (now, items)
     return [dict(item) for item in items]
 
 

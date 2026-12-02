@@ -7,6 +7,8 @@ from core.textproc import (
     format_time,
     is_douyin_url,
     normalize_url,
+    parse_json3_subtitles,
+    parse_vtt_subtitles,
     render_summary,
     sentence_scores,
     split_sentences,
@@ -30,6 +32,31 @@ class TestCleanText:
 
     def test_strips_surrounding_whitespace(self):
         assert clean_text("  hello  ") == "hello"
+
+
+def test_vtt_ignores_note_block_and_keeps_long_hours_and_literal_timing_text():
+    caption = (
+        "WEBVTT\n\nNOTE example\n00:00.000 --> 00:01.000\nNot a cue.\n\n"
+        "123:00:00.000 --> 123:00:01.000 position:10%\n"
+        "At 00:00.000 --> 00:01.000, the show begins.\n"
+    )
+    assert parse_vtt_subtitles(caption) == [
+        SubtitleLine(442800, 442801, "At 00:00.000 --> 00:01.000, the show begins."),
+    ]
+
+
+def test_json3_keeps_valid_segments_and_skips_invalid_timestamps():
+    data = {"events": [
+        {"tStartMs": "bad", "segs": [{"utf8": "Invalid"}]},
+        {"dDurationMs": "Infinity", "segs": [{"utf8": "Non-finite"}]},
+        {"tStartMs": 1000, "dDurationMs": 1500, "segs": [{"utf8": 0}, {"utf8": "Caption"}]},
+    ]}
+    assert parse_json3_subtitles(data) == [SubtitleLine(1, 2.5, "Caption")]
+
+
+def test_nonpositive_summary_limits_return_empty_lists():
+    assert extract_keywords("word word word", 0) == []
+    assert build_document_outline("One! Two! Three! Four!", max_sections=0) == []
 
 
 class TestNormalizeUrl:

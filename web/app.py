@@ -540,13 +540,17 @@ async def ask_question(id: str, request: AskRequest):
 
 @app.post("/api/analyses/{id}/sync")
 async def sync_record(id: str, request: SyncRequest):
-    from web.sync import sync_analysis
+    from web.sync import SyncConfigurationError, sync_analysis
+
     try:
-        results = await run_in_threadpool(sync_analysis, id, request, DB_PATH)
-        return results
+        return await run_in_threadpool(sync_analysis, id, request, DB_PATH)
+    except AnalysisNotFound as exc:
+        raise HTTPException(status_code=404, detail="未找到该分析记录") from exc
+    except SyncConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.warning("Sync endpoint error: %s", exc)
-        raise HTTPException(status_code=500, detail="笔记同步失败，请检查凭证配置后重试")
+        raise HTTPException(status_code=500, detail="笔记同步失败，请检查凭证配置后重试") from exc
 
 
 @app.post("/api/analyses/{id}/rewrite")
@@ -990,18 +994,6 @@ async def export_batch(body: BatchExportRequest):
                 safe_title = _sanitize_export_title(video.get("title"), fallback=f"record_{record_id}")
                 filename = _unique_zip_name(safe_title, ext)
                 zf.writestr(filename, content)
-
-                archive = data.get("archive") or {}
-                files = archive.get("files") or []
-                # Pair archive entries with this record's deduped base name so
-                # same-title records don't mix their archives into one dir.
-                base_name = filename[: -len(f".{ext}")]
-                for f in files:
-                    if f.get("type") == "video":
-                        zf.writestr(
-                            f"{base_name}_archive/{f['path'].split('/')[-1]}",
-                            "(archived)",
-                        )
         buffer.seek(0)
         return buffer
 
@@ -1213,6 +1205,9 @@ async def media_proxy(request: Request, platform: str, id: str):
     content_range = upstream.headers.get("content-range")
     if content_range:
         out_headers["Content-Range"] = content_range
+    content_encoding = upstream.headers.get("content-encoding")
+    if content_encoding:
+        out_headers["Content-Encoding"] = content_encoding
 
     closed = False
 
@@ -1227,7 +1222,8 @@ async def media_proxy(request: Request, platform: str, id: str):
 
     async def _stream():
         try:
-            async for chunk in upstream.aiter_bytes(chunk_size=65536):
+            # Keep the encoded bytes so upstream range/length headers still match.
+            async for chunk in upstream.aiter_raw(chunk_size=65536):
                 yield chunk
         except httpx.HTTPError as exc:
             logger.warning("Upstream stream error in media_proxy: %s", exc)

@@ -25,7 +25,7 @@ PLATFORM_DOMAINS = [
     ("bilibili", ["bilibili.com", "b23.tv"]),
     ("youtube", ["youtube.com", "youtu.be"]),
     ("douyin", ["douyin.com", "iesdouyin.com"]),
-    ("xiaohongshu", ["xiaohongshu.com", "xhslink.com"]),
+    ("xiaohongshu", ["xiaohongshu.com", "xhslink.com", "xhslink.cn"]),
     ("twitter", ["twitter.com", "x.com", "vxtwitter.com", "fixupx.com", "fxtwitter.com"]),
     ("zhihu", ["zhihu.com"]),
     ("weixin", ["weixin.qq.com"]),
@@ -231,8 +231,52 @@ def init_db(db_path: Path) -> None:
             " ON analyses (category)"
         )
 
+        _backfill_categories(conn)
         _init_fts(conn)
         _init_jobs(conn)
+        _init_sync_links(conn)
+
+
+def _init_sync_links(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS analysis_sync_links (
+            analysis_id TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            destination_hash TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            remote_url TEXT NOT NULL,
+            PRIMARY KEY (analysis_id, platform, destination_hash, content_hash)
+        )
+    """)
+    # Removing an analysis forgets its local links, not the remote notes.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS analysis_sync_links_ad AFTER DELETE ON analyses BEGIN
+            DELETE FROM analysis_sync_links WHERE analysis_id = old.id;
+        END
+    """)
+
+
+def load_analysis_sync_link(
+    analysis_id: str, platform: str, destination_hash: str, content_hash: str, db_path: Path,
+) -> str | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("""
+            SELECT remote_url FROM analysis_sync_links
+            WHERE analysis_id = ? AND platform = ? AND destination_hash = ? AND content_hash = ?
+        """, (analysis_id, platform, destination_hash, content_hash)).fetchone()
+    return row[0] if row else None
+
+
+def save_analysis_sync_link(
+    analysis_id: str, platform: str, destination_hash: str, content_hash: str, remote_url: str, db_path: Path,
+) -> None:
+    with _connect(db_path) as conn:
+        cursor = conn.execute("""
+            INSERT INTO analysis_sync_links (analysis_id, platform, destination_hash, content_hash, remote_url)
+            SELECT id, ?, ?, ?, ? FROM analyses WHERE id = ?
+        """, (platform, destination_hash, content_hash, remote_url, analysis_id))
+        if not cursor.rowcount:
+            raise AnalysisNotFound(analysis_id)
 
 
 def _init_jobs(conn: sqlite3.Connection) -> None:
@@ -590,14 +634,31 @@ def _compute_category(platform: str | None, content_type: str | None, source: st
     return f"{platform_label}内容"
 
 
-def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
+def _backfill_categories(conn: sqlite3.Connection) -> None:
+    rows = conn.execute("""
+        SELECT id, platform, source_url, source, content_type FROM analyses
+        WHERE category IS NULL OR category = ''
+    """).fetchall()
+    if rows:
+        conn.executemany(
+            "UPDATE analyses SET category = ? WHERE id = ? AND (category IS NULL OR category = '')",
+            (
+                (_compute_category(platform or infer_platform(url, source), content_type, source), record_id)
+                for record_id, platform, url, source, content_type in rows
+            ),
+        )
+
+
+def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: bool = False) -> bool:
+    """Save a record and report whether the insert or update was applied."""
     video = payload["video"]
     transcript = payload["transcript"]
     summary = payload["summary"]
     archive = payload.get("archive")
+    category_platform = video.get("platform") or infer_platform(video.get("source_url"), video.get("source"))
 
     with _connect(db_path) as conn:
-        conn.execute("""
+        cursor = conn.execute("""
             INSERT INTO analyses (
                 id, title, owner, owner_pic, description, pic, duration, source_url, embed_url, source,
                 platform, external_id, media_url, images_json, plain_text, timestamped_text, lines_json,
@@ -626,6 +687,8 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
                 content_type=excluded.content_type,
                 category=excluded.category,
                 created_at=CURRENT_TIMESTAMP
+            WHERE NOT ? OR CASE WHEN json_valid(analyses.summary)
+                THEN json_extract(analyses.summary, '$.mode') = 'raw' ELSE 0 END
         """, (
             video.get("id") or video.get("bvid"),
             video["title"],
@@ -648,24 +711,34 @@ def save_analysis(payload: dict[str, Any], db_path: Path) -> None:
             json.dumps(archive, ensure_ascii=False) if archive else None,
             json.dumps(transcript.get("blocks"), ensure_ascii=False) if transcript.get("blocks") else None,
             video.get("content_type"),
-            _compute_category(video.get("platform"), video.get("content_type"), video.get("source")),
+            _compute_category(category_platform, video.get("content_type"), video.get("source")),
+            replace_raw_only,
         ))
+        return cursor.rowcount > 0
 
 
 def update_archive(entry_id: str, archive_data: dict[str, Any], db_path: Path) -> None:
     with _connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT blocks_json, images_json, archive_json FROM analyses WHERE id = ?", (entry_id,)
+        ).fetchone()
+        if not row:
+            return
+
+        previous = _loads_json(row[2], None)
+        if isinstance(previous, dict):
+            # Incomplete archive runs still need the record's existing media and cover links.
+            archive_data = {**archive_data, **{
+                key: previous[key] for key in ("files", "images", "cover")
+                if previous.get(key) and not archive_data.get(key)
+            }}
         conn.execute(
             "UPDATE analyses SET archive_json = ? WHERE id = ?",
             (json.dumps(archive_data, ensure_ascii=False), entry_id),
         )
         image_map = archive_data.get("image_map") or {}
         if not image_map:
-            return
-
-        row = conn.execute(
-            "SELECT blocks_json, images_json FROM analyses WHERE id = ?", (entry_id,)
-        ).fetchone()
-        if not row:
             return
 
         # Rewrite blocks_json image srcs to local paths
@@ -815,6 +888,20 @@ def load_analysis_record(id: str, db_path: Path) -> dict[str, Any]:
         if not row:
             raise AnalysisNotFound(id)
         return dict(row)
+
+
+def load_analysis_archive(entry_id: str, db_path: Path) -> dict[str, Any]:
+    if not db_path.is_file():
+        return {}
+    with _connect(db_path) as conn:
+        try:
+            row = conn.execute("SELECT archive_json FROM analyses WHERE id = ?", (entry_id,)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if str(exc) in {"no such table: analyses", "no such column: archive_json"}:
+                return {}
+            raise
+    archive = _loads_json(row[0], None) if row else None
+    return archive if isinstance(archive, dict) else {}
 
 
 def load_analysis_summary(entry_id: str, db_path: Path) -> dict[str, Any]:
@@ -1242,7 +1329,7 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
                 "plain_text": row["plain_text"],
                 "timestamped_text": row["timestamped_text"],
                 "lines": lines_data,
-                "line_count": len(row["plain_text"].splitlines()) if row["plain_text"] else len(lines_data),
+                "line_count": len(lines_data) if lines_data else len((row["plain_text"] or "").splitlines()),
                 "blocks": blocks_data,
             },
             "summary": summary_data,
@@ -1316,11 +1403,9 @@ def update_analysis_sync_status(
 
 
 def delete_archive(entry_id: str, archive_dir: Path) -> None:
-    safe_id = safe_archive_id(str(entry_id))
-    if not safe_id:
-        return
-    path = archive_dir / safe_id
-    if path.exists() and path.is_dir():
+    # The legacy name is ambiguous even when the deleted row references it.
+    path = archive_dir / safe_archive_id(entry_id)
+    if path.is_dir():
         try:
             shutil.rmtree(path)
         except Exception:

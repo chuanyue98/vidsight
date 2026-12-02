@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.archive import archive_cover
+from core.archive import archive_cover, safe_archive_id
 from web import library
 from web.analysis import AnalysisDependencies, AnalysisService
 
@@ -59,8 +59,8 @@ def test_archive_cover_downloads_and_returns_static_path(tmp_path, monkeypatch):
         archive_base_dir=tmp_path,
     )
 
-    assert result == "/static/archives/abc123/cover.jpg"
-    assert (tmp_path / "abc123" / "cover.jpg").read_bytes() == b"cover-bytes"
+    assert result == f"/static/archives/{safe_archive_id('abc123')}/cover.jpg"
+    assert (tmp_path / safe_archive_id("abc123") / "cover.jpg").read_bytes() == b"cover-bytes"
     assert len(calls) == 1
     assert calls[0].headers.get("Referer") == "https://www.xiaohongshu.com/explore/abc123"
 
@@ -75,7 +75,7 @@ def test_archive_cover_rejects_non_http_scheme(tmp_path, monkeypatch):
 
     assert result is None
     assert not calls
-    assert not (tmp_path / "abc123").exists()
+    assert not (tmp_path / safe_archive_id("abc123")).exists()
 
 
 def test_archive_cover_returns_none_on_download_error(tmp_path, monkeypatch):
@@ -94,7 +94,7 @@ def test_archive_cover_returns_none_on_download_error(tmp_path, monkeypatch):
 def test_archive_cover_skips_download_when_file_exists(tmp_path, monkeypatch):
     import core.archive as core_archive
 
-    target_dir = tmp_path / "abc123"
+    target_dir = tmp_path / safe_archive_id("abc123")
     target_dir.mkdir(parents=True)
     (target_dir / "cover.jpg").write_bytes(b"already-there")
 
@@ -103,7 +103,7 @@ def test_archive_cover_skips_download_when_file_exists(tmp_path, monkeypatch):
 
     result = archive_cover("https://example.com/cover.jpg", "abc123", archive_base_dir=tmp_path)
 
-    assert result == "/static/archives/abc123/cover.jpg"
+    assert result == f"/static/archives/{safe_archive_id('abc123')}/cover.jpg"
     assert not calls
 
 
@@ -116,8 +116,8 @@ def test_archive_cover_rejects_non_allowlisted_extension(tmp_path, monkeypatch):
         "https://example.com/cover.jpg!weird_params", "abc123", archive_base_dir=tmp_path
     )
 
-    assert result == "/static/archives/abc123/cover.jpg"
-    assert (tmp_path / "abc123" / "cover.jpg").read_bytes() == b"cover-bytes"
+    assert result == f"/static/archives/{safe_archive_id('abc123')}/cover.jpg"
+    assert (tmp_path / safe_archive_id("abc123") / "cover.jpg").read_bytes() == b"cover-bytes"
 
 
 def test_archive_cover_rejects_non_image_extension(tmp_path, monkeypatch):
@@ -127,8 +127,8 @@ def test_archive_cover_rejects_non_image_extension(tmp_path, monkeypatch):
 
     result = archive_cover("https://example.com/img.php", "abc123", archive_base_dir=tmp_path)
 
-    assert result == "/static/archives/abc123/cover.jpg"
-    assert (tmp_path / "abc123" / "cover.jpg").read_bytes() == b"cover-bytes"
+    assert result == f"/static/archives/{safe_archive_id('abc123')}/cover.jpg"
+    assert (tmp_path / safe_archive_id("abc123") / "cover.jpg").read_bytes() == b"cover-bytes"
 
 
 def test_archive_cover_no_referer_header_when_none(tmp_path, monkeypatch):
@@ -144,7 +144,7 @@ def test_archive_cover_no_referer_header_when_none(tmp_path, monkeypatch):
 
     result = archive_cover("https://example.com/cover", "abc123", archive_base_dir=tmp_path)
 
-    assert result == "/static/archives/abc123/cover.jpg"
+    assert result == f"/static/archives/{safe_archive_id('abc123')}/cover.jpg"
     assert "Referer" not in calls[0].headers
 
 

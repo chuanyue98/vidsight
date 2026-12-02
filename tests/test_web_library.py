@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from core.archive import safe_archive_id
 from web import library
 
 
@@ -460,6 +461,23 @@ class TestUpdateArchive:
         library.update_archive("entry-1", {"updated": "data"}, db)
         row = library.load_analysis_record("entry-1", db)
         assert json.loads(row["archive_json"]) == {"updated": "data"}
+
+    def test_incomplete_archive_keeps_previous_links(self, db):
+        previous = {
+            "files": [{"type": "video", "path": "/static/archives/legacy/video.mp4"}],
+            "images": ["/static/archives/legacy/image_0.jpg"],
+            "cover": "/static/archives/legacy/cover.jpg",
+        }
+        _insert(db, id="entry-1", archive_json=json.dumps(previous))
+
+        library.update_archive("entry-1", {"files": [], "images": [], "platform": "bilibili"}, db)
+        assert library.load_analysis_archive("entry-1", db) == {**previous, "platform": "bilibili"}
+
+        replacement_files = [{"type": "video", "path": "/static/archives/new/video.webm"}]
+        library.update_archive("entry-1", {"files": replacement_files, "platform": "bilibili"}, db)
+        assert library.load_analysis_archive("entry-1", db) == {
+            **previous, "files": replacement_files, "platform": "bilibili",
+        }
 
     def test_with_image_map_updates_blocks(self, db):
         blocks = [
@@ -918,23 +936,27 @@ class TestDeleteAnalysis:
         with pytest.raises(library.AnalysisNotFound):
             library.load_analysis_record("entry-1", db)
 
-    def test_deletes_archive_dir_too(self, db, tmp_path):
-        """Batch delete clears each record's archive dir; single delete must
-        stay consistent or every one-off delete leaks the archived video/
-        images on disk indefinitely."""
-        _insert(db, id="entry-1", title="t", summary=json.dumps({}))
+    def test_deletes_only_record_archive_in_new_namespace(self, db, tmp_path):
         archive_dir = tmp_path / "archives"
-        (archive_dir / "entry-1").mkdir(parents=True)
-        (archive_dir / "entry-1" / "video.mp4").write_bytes(b"x")
-        other = archive_dir / "entry-other"
-        other.mkdir()
-        (other / "video.mp4").write_bytes(b"x")
+        legacy = archive_dir / "pAb"
+        legacy.mkdir(parents=True)
+        legacy_file = legacy / "video.mp4"
+        legacy_file.write_bytes(b"legacy")
+        metadata = json.dumps({"files": [{"type": "video", "path": "/static/archives/pAb/video.mp4"}]})
+        for entry_id in ("p:Ab", "pAb", "p:ab"):
+            _insert(db, id=entry_id, title="t", summary="{}", archive_json=metadata)
+            path = archive_dir / safe_archive_id(entry_id)
+            path.mkdir()
+            (path / "video.mp4").write_bytes(entry_id.encode())
 
-        library.delete_analysis("entry-1", db, archive_dir=archive_dir)
-
-        assert not (archive_dir / "entry-1").exists()
-        # Other records' archives untouched.
-        assert other.is_dir()
+        library.delete_analysis("p:Ab", db, archive_dir=archive_dir)
+        assert not (archive_dir / safe_archive_id("p:Ab")).exists()
+        assert library.delete_analyses(["pAb"], db, archive_dir)["deleted"] == 1
+        assert not (archive_dir / safe_archive_id("pAb")).exists()
+        assert legacy_file.read_bytes() == b"legacy"
+        other_file = archive_dir / safe_archive_id("p:ab") / "video.mp4"
+        assert other_file.read_bytes() == b"p:ab"
+        assert library.load_analysis_detail("p:ab", db, archive_dir)["archive"] == json.loads(metadata)
 
 
 # ---------------------------------------------------------------------------
@@ -986,7 +1008,7 @@ class TestLoadAnalysisDetail:
         assert detail["video"]["sync_status"] == "synced"
         assert detail["video"]["sync_platforms"] == "feishu"
         assert detail["transcript"]["plain_text"] == "Hello world\nLine 2"
-        assert detail["transcript"]["line_count"] == 2
+        assert detail["transcript"]["line_count"] == 1
         assert detail["transcript"]["blocks"] == [
             {"type": "image", "src": "https://img.jpg"},
             {"type": "text"},
@@ -1100,7 +1122,7 @@ class TestDeleteArchive:
     def test_removes_directory(self, tmp_path):
         archive_dir = tmp_path / "archives"
         archive_dir.mkdir()
-        entry = archive_dir / "entry-1"
+        entry = archive_dir / safe_archive_id("entry-1")
         entry.mkdir()
         (entry / "data.txt").write_text("data")
         library.delete_archive("entry-1", archive_dir)
@@ -1110,12 +1132,12 @@ class TestDeleteArchive:
         import shutil
         archive_dir = tmp_path / "archives"
         archive_dir.mkdir()
-        entry = archive_dir / "entry-1"
+        entry = archive_dir / safe_archive_id("entry-1")
         entry.mkdir()
         original_rmtree = shutil.rmtree
 
         def failing_rmtree(path, *args, **kwargs):
-            if "entry-1" in str(path):
+            if path == entry:
                 raise OSError("permission denied")
             return original_rmtree(path, *args, **kwargs)
 

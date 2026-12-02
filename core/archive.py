@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
-import re
 import shutil
 import urllib.parse
 from pathlib import Path
@@ -14,6 +14,7 @@ from core.models import VideoSummaryError
 from core.net import (
     MAX_IMAGE_DOWNLOAD_BYTES,
     build_ytdlp_download_command,
+    check_url_safety,
     download_audio,
     run_command,
     sanitize_image_suffix,
@@ -25,6 +26,10 @@ from core.textproc import normalize_url
 logger = logging.getLogger(__name__)
 
 _AUDIO_ARCHIVE_SUFFIXES = frozenset({".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".flac", ".webm"})
+_VIDEO_ARCHIVE_SUFFIXES = frozenset({
+    ".3g2", ".3gp", ".avi", ".divx", ".f4v", ".flv", ".m4v", ".mk3d", ".mkv",
+    ".mov", ".mp4", ".mpeg", ".mpg", ".ogv", ".ts", ".webm", ".wmv",
+})
 _DOCUMENT_ONLY_PLATFORMS = frozenset({
     "zhihu",
     "weixin",
@@ -64,12 +69,19 @@ _NON_VIDEO_ARCHIVE_PLATFORMS = _DOCUMENT_ONLY_PLATFORMS | {"netease", "acfun"}
 
 
 def safe_archive_id(external_id: str) -> str:
-    """Sanitize an external id for use as a directory name (prevents path traversal)."""
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(external_id))
-    return safe_id or "unknown"
+    """Return the archive directory name for the exact record ID."""
+    # A dot separates this namespace from all names the old sanitizer emitted.
+    # Lowercase hex keeps different IDs distinct on case-insensitive filesystems.
+    digest = hashlib.sha256(str(external_id).encode("utf-8")).hexdigest()
+    return f"v1.{digest}"
 
 
-_safe_id = safe_archive_id
+def find_archive_video(archive_dir: Path) -> Path | None:
+    """Find a completed yt-dlp video, excluding sidecars and split streams."""
+    return next((
+        path for path in sorted(archive_dir.glob("video.*"))
+        if path.stem == "video" and path.suffix.lower() in _VIDEO_ARCHIVE_SUFFIXES and path.is_file()
+    ), None)
 
 
 def _resolve_archive_base_dir(archive_base_dir: Path | None) -> Path:
@@ -97,7 +109,6 @@ def archive_content(
 ) -> dict[str, Any]:
     """Archive original content (video, audio, danmaku, images)."""
     url = normalize_url(url)
-    # 安全检查：对 external_id 进行脱敏处理，防止目录穿越
     safe_id = safe_archive_id(external_id)
     archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
 
@@ -105,10 +116,10 @@ def archive_content(
     archive_dir.mkdir(parents=True, exist_ok=True)
     results = {"files": [], "platform": platform}
 
-    # 1. 下载/归档音频或视频 (已下载的 existing_video 总是归档；支持所有视频/音频平台)
+    # 1. 下载媒体或复用已下载的文件
     platform_lower = (platform or "").strip().lower()
     ct = (content_type or "video").strip().lower()
-    has_existing_video = bool(existing_video and existing_video.exists())
+    has_existing_video = bool(existing_video and existing_video.is_file())
 
     if ct == "audio":
         existing_archived = sorted(
@@ -137,34 +148,42 @@ def archive_content(
                 {"type": "audio", "path": f"/static/archives/{safe_id}/{audio_out.name}"}
             )
     else:
-        is_non_video_douyin = platform_lower == "douyin" and (ct != "video" or bool(images))
-        should_archive_video = has_existing_video or (
+        # NetEase lyric tracks are labeled "video" for their embedded player,
+        # although their media URL is just the song page and not a video.
+        has_video_media = bool(media_url) and platform_lower != "netease"
+        video_suffix = existing_video.suffix.lower() if existing_video is not None else ""
+        can_copy_video = has_existing_video and video_suffix in _VIDEO_ARCHIVE_SUFFIXES
+        should_archive_video = can_copy_video or (
             ct == "video"
-            and not images
-            and not is_non_video_douyin
-            and platform_lower not in _NON_VIDEO_ARCHIVE_PLATFORMS
+            and (has_video_media or (not images and platform_lower not in _NON_VIDEO_ARCHIVE_PLATFORMS))
         )
         if should_archive_video:
-            video_out = archive_dir / "video.mp4"
-            if not video_out.exists():
-                if has_existing_video:
+            video_out = find_archive_video(archive_dir)
+            if video_out is None:
+                if can_copy_video:
                     assert existing_video is not None
+                    video_out = archive_dir / f"video{video_suffix}"
                     shutil.copy2(existing_video, video_out)
                     # If there are subtitles/danmaku in the existing dir, copy them too
                     existing_dir = existing_video.parent
                     for subs in existing_dir.glob("*.danmaku.xml"):
                         shutil.copy2(subs, archive_dir / subs.name)
                 else:
+                    write_danmaku = should_write_danmaku(url)
+                    # Bilibili needs its watch page to retrieve danmaku.
+                    video_url = url if write_danmaku else (media_url or url)
+                    check_url_safety(video_url)
                     command = build_ytdlp_download_command(
-                        url,
-                        output_template=str(video_out),
+                        video_url,
+                        output_template=str(archive_dir / "video.%(ext)s"),
                         format_selector="bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4] / bv*+ba/b",
-                        write_danmaku=should_write_danmaku(url),
+                        write_danmaku=write_danmaku,
                     )
                     run_command(command, "归档视频失败")
+                    video_out = find_archive_video(archive_dir)
 
-            if video_out.exists():
-                results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/video.mp4"})
+            if video_out is not None:
+                results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/{video_out.name}"})
                 # 检查弹幕 (包括首次归档和已归档重入)
                 danmaku_candidates = sorted(archive_dir.glob("*.danmaku.xml")) or sorted(archive_dir.glob("*.xml"))
                 if danmaku_candidates:

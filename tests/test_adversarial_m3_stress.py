@@ -1,14 +1,15 @@
 """Adversarial stress-testing suite for Milestone 3 Iteration 2 (Remediation).
 
 Empirical verification of:
-1. `vidsight transcribe` mutual recursion prevention and server online delegation.
+1. `vidsight transcribe` output formats and target paths.
 2. `transcribe_local_file` and `summarize` work_dir=None and uncreated work_dir handling.
-3. Hybrid client-server fallback on network errors across all 6 CLI commands.
+3. Hybrid client-server fallback distinguishes safe retries from incomplete responses.
 4. `payload` binding resilience when library.db persistence fails.
 """
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import sqlite3
@@ -88,69 +89,13 @@ def seed_test_record(test_db: Path) -> dict:
 
 
 # ==============================================================================
-# Suite 1: Transcribe Command & Mutual Recursion Stress Tests
+# Suite 1: Transcribe Command Outputs and Paths
 # ==============================================================================
 
 
-class TestTranscribeRecursionAndOnlineStress:
-    """Stress test `vidsight transcribe` with server online simulation."""
-
-    def test_transcribe_mutual_recursion_call_depth(self, tmp_path: Path, capsys):
-        """Simulate server online and verify recursion depth never exceeds 2 frames."""
-        dummy_media = tmp_path / "lecture.mp3"
-        dummy_media.write_bytes(b"mock audio bytes")
-
-        mock_lines = [
-            SubtitleLine(0.0, 3.0, "第一行转写文本"),
-            SubtitleLine(3.0, 6.0, "第二行转写文本"),
-        ]
-
-        delegate_call_count = 0
-        original_delegate = cli_client.delegate_api_call
-
-        def counting_delegate(*args, **kwargs):
-            nonlocal delegate_call_count
-            delegate_call_count += 1
-            if delegate_call_count > 2:
-                raise RecursionError("Excessive recursive calls detected in delegate_api_call!")
-            return original_delegate(*args, **kwargs)
-
-        with patch("cli.transcribe.is_server_available", return_value=True), \
-             patch("cli.client.is_server_available", return_value=True), \
-             patch("cli.transcribe.delegate_api_call", side_effect=counting_delegate), \
-             patch("core.asr.transcribe_local_file", return_value=mock_lines):
-
-            rc = transcribe_cmd.main([str(dummy_media)])
-            assert rc == 0
-            out, err = capsys.readouterr()
-            assert "第一行转写文本" in out
-            assert "第二行转写文本" in out
-            assert "maximum recursion depth" not in err
-            # delegate_api_call must be called exactly once
-            assert delegate_call_count == 1
-
-    def test_transcribe_local_only_bypasses_server_check(self, tmp_path: Path, capsys):
-        """--local-only and --no-server execute locally without calling delegate_api_call."""
-        dummy_media = tmp_path / "meeting.wav"
-        dummy_media.write_bytes(b"audio bytes")
-
-        mock_lines = [SubtitleLine(0.0, 1.0, "本地转写无服务介入")]
-
-        with patch("cli.client.delegate_api_call") as mock_delegate, \
-             patch("core.asr.transcribe_local_file", return_value=mock_lines):
-
-            # Test --local-only
-            rc1 = transcribe_cmd.main([str(dummy_media), "--local-only"])
-            assert rc1 == 0
-            mock_delegate.assert_not_called()
-
-            # Test --no-server
-            rc2 = transcribe_cmd.main([str(dummy_media), "--no-server"])
-            assert rc2 == 0
-            mock_delegate.assert_not_called()
-
-    def test_transcribe_all_output_formats_with_server_online(self, tmp_path: Path, capsys):
-        """Test all output formats (text, srt, vtt, json) under simulated server online."""
+class TestTranscribeOutputAndPaths:
+    def test_transcribe_all_output_formats(self, tmp_path: Path, capsys):
+        """Test all output formats (text, srt, vtt, json)."""
         dummy_media = tmp_path / "speech.mp4"
         dummy_media.write_bytes(b"media container bytes")
 
@@ -159,9 +104,7 @@ class TestTranscribeRecursionAndOnlineStress:
             SubtitleLine(4.5, 8.0, "Deep neural architectures."),
         ]
 
-        with patch("cli.transcribe.is_server_available", return_value=True), \
-             patch("cli.client.is_server_available", return_value=True), \
-             patch("core.asr.transcribe_local_file", return_value=mock_lines):
+        with patch("core.asr.transcribe_local_file", return_value=mock_lines):
 
             # 1. Text format
             rc_txt = transcribe_cmd.main([str(dummy_media), "--format", "text"])
@@ -198,9 +141,7 @@ class TestTranscribeRecursionAndOnlineStress:
         nested_out = tmp_path / "dir1" / "dir2" / "dir3" / "transcript.srt"
 
         mock_lines = [SubtitleLine(0.0, 2.0, "自动建目录测试")]
-        with patch("cli.transcribe.is_server_available", return_value=True), \
-             patch("cli.client.is_server_available", return_value=True), \
-             patch("core.asr.transcribe_local_file", return_value=mock_lines):
+        with patch("core.asr.transcribe_local_file", return_value=mock_lines):
 
             rc = transcribe_cmd.main([str(dummy_media), "--format", "srt", "-o", str(nested_out)])
             assert rc == 0
@@ -208,26 +149,16 @@ class TestTranscribeRecursionAndOnlineStress:
             content = nested_out.read_text(encoding="utf-8")
             assert "自动建目录测试" in content
 
-    def test_transcribe_missing_or_dir_target_exits_1_without_recursion(self, tmp_path: Path, capsys):
-        """Simulate server online with invalid target paths, verifying exit code 1 and no recursion."""
+    def test_transcribe_missing_or_dir_target_exits_1(self, tmp_path: Path, capsys):
         missing_file = tmp_path / "not_existing_audio.mp3"
         dir_target = tmp_path / "some_folder"
         dir_target.mkdir()
 
-        with patch("cli.transcribe.is_server_available", return_value=True), \
-             patch("cli.client.is_server_available", return_value=True):
+        assert transcribe_cmd.main([str(missing_file)]) == 1
+        assert "本地文件不存在" in capsys.readouterr().err
 
-            # Missing file
-            rc1 = transcribe_cmd.main([str(missing_file)])
-            assert rc1 == 1
-            _, err1 = capsys.readouterr()
-            assert "本地文件不存在" in err1
-
-            # Directory as target
-            rc2 = transcribe_cmd.main([str(dir_target)])
-            assert rc2 == 1
-            _, err2 = capsys.readouterr()
-            assert "目标路径是一个目录" in err2
+        assert transcribe_cmd.main([str(dir_target)]) == 1
+        assert "目标路径是一个目录" in capsys.readouterr().err
 
 
 # ==============================================================================
@@ -366,17 +297,16 @@ class TestHybridFallbackStress:
     """Stress test network drop/timeout/disconnection fallback across all commands."""
 
     @pytest.mark.parametrize(
-        "network_exc",
+        ("network_exc", "ask_result"),
         [
-            urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
-            http.client.RemoteDisconnected("Remote end closed connection without response"),
-            TimeoutError("The read operation timed out"),
-            ConnectionResetError("Connection reset by peer"),
-            OSError("Network is unreachable"),
+            (urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")), None),
+            (urllib.error.URLError(OSError(errno.ENETUNREACH, "Network unreachable")), None),
+            (http.client.RemoteDisconnected("Remote end closed connection without response"), 1),
+            (TimeoutError("The read operation timed out"), 1),
+            (ConnectionResetError("Connection reset by peer"), 1),
         ],
     )
-    def test_delegate_api_call_returns_none_on_network_errors(self, network_exc):
-        """delegate_api_call returns None (triggering local fallback) for all network errors."""
+    def test_network_errors_only_retry_ask_when_connection_failed_before_post(self, network_exc, ask_result):
         with patch("urllib.request.urlopen", side_effect=network_exc):
             rc_list = cli_client.delegate_api_call("list", [])
             assert rc_list is None
@@ -388,7 +318,7 @@ class TestHybridFallbackStress:
             assert rc_export is None
 
             rc_ask = cli_client.delegate_api_call("ask", ["rec1", "question?"])
-            assert rc_ask is None
+            assert rc_ask == ask_result
 
     @pytest.mark.parametrize(
         "httpx_exc",
@@ -439,17 +369,16 @@ class TestHybridFallbackStress:
             assert "Quantum Computing Fundamentals" in content
             assert "Superposition enables exponential state space" in content
 
-    def test_ask_fallback_to_local_when_connection_drops(self, test_db: Path, seed_test_record, capsys):
-        """vidsight ask falls back to local LLM response on server drop."""
-        with patch("cli.ask.is_server_available", return_value=True), \
-             patch("urllib.request.urlopen", side_effect=http.client.RemoteDisconnected("Drop")), \
-             patch("web.summarization.openai_chat_completion", return_value="量子叠加态允许同时计算多个状态。"):
-
+    def test_ask_does_not_repeat_llm_request_when_response_is_lost(self, test_db: Path, seed_test_record, capsys):
+        with (
+            patch("cli.ask.is_server_available", return_value=True),
+            patch("urllib.request.urlopen", side_effect=http.client.RemoteDisconnected("Drop")),
+            patch("web.summarization.openai_chat_completion") as local_llm,
+        ):
             rc = ask_cmd.main(["stress_rec_1", "什么是量子叠加态?", "--api-key", "test-key"])
-            assert rc == 0
-            out, err = capsys.readouterr()
-            assert "将降级为本地直接处理" in err
-            assert "量子叠加态允许同时计算多个状态" in out
+        assert rc == 1
+        local_llm.assert_not_called()
+        assert "服务端问答失败" in capsys.readouterr().err
 
     def test_summarize_fallback_to_local_on_server_drop(self, tmp_path: Path, capsys):
         """vidsight summarize falls back to local extraction when server drops connection."""

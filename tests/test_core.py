@@ -144,4 +144,4 @@ def test_archive_twitter_article_skips_video_download(tmp_path, monkeypatch):
         archive_base_dir=tmp_path,
     )
 
-    assert result["images"] == ["/static/archives/12345/image_0.jpg"]
+    assert result["images"] == [f"/static/archives/{core_archive.safe_archive_id('12345')}/image_0.jpg"]

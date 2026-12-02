@@ -74,7 +74,7 @@ def test_twitter_normalize_proxy_url():
     assert twitter.normalize_twitter_url("https://twitter.com/alice/status/999") == "https://twitter.com/alice/status/999"
 
 
-def test_twitter_extract_proxy_host_normalizes_for_ytdlp_and_fallback(monkeypatch):
+def test_twitter_extract_proxy_host_normalizes_for_public_metadata(monkeypatch):
     seen_urls: list[str] = []
 
     def fake_ytdlp(u):
@@ -103,7 +103,7 @@ def test_twitter_extract_proxy_host_normalizes_for_ytdlp_and_fallback(monkeypatc
     assert item.platform == "twitter"
     assert item.info.external_id == "12345"
     assert item.transcript[0].text == "Hello from proxy link"
-    assert seen_urls == ["https://x.com/alice/status/12345", "fx:https://x.com/alice/status/12345"]
+    assert seen_urls == ["fx:https://x.com/alice/status/12345"]
 
 
 def test_twitter_extract_blocks_ssrf_url():

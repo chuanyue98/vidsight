@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import core.asr
-from cli.client import delegate_api_call, is_explicit_local_path, is_server_available
+from cli.client import is_explicit_local_path
 from core.export import to_srt, to_vtt
 from core.models import VideoSummaryError
 from core.textproc import normalize_url, transcript_lines_to_text
@@ -28,8 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--asr-api-base", default="", help="Cloud ASR API base URL")
     parser.add_argument("--asr-api-key", default="", help="Cloud ASR API key")
     parser.add_argument("--work-dir", help="Directory for temporary audio files")
-    parser.add_argument("--local-only", action="store_true", help="Bypass running server and execute locally")
-    parser.add_argument("--no-server", action="store_true", help="Alias for --local-only")
+    parser.add_argument(
+        "--local-only", "--no-server", action="store_true",
+        help="Accepted for compatibility; transcription always runs locally",
+    )
     return parser
 
 
@@ -37,12 +39,6 @@ def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(args_list)
-
-    is_local = args.local_only or args.no_server or "--local-only" in args_list or "--no-server" in args_list
-    if not is_local and is_server_available():
-        code = delegate_api_call("transcribe", args_list)
-        if code is not None:
-            return code
 
     target = args.target
     target_path = Path(target)

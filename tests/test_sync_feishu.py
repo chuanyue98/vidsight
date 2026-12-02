@@ -59,6 +59,12 @@ class TestSyncToFeishu:
 
         assert result == "https://open.feishu.cn/docx/doc123"
         assert mock_urlopen.call_count == 3
+        auth, create, append = [call.args[0] for call in mock_urlopen.call_args_list]
+        assert auth.full_url == "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
+        assert create.full_url == "https://open.feishu.cn/open-apis/docx/v1/documents"
+        assert append.full_url == f"{create.full_url}/doc123/blocks/doc123/children"
+        assert [request.get_method() for request in (auth, create, append)] == ["POST"] * 3
+        assert append.get_header("Authorization") == "Bearer token123"
 
     def test_successful_sync_with_folder_token(self):
         token_resp = _mock_response({"tenant_access_token": "token123"})

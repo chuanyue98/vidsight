@@ -200,8 +200,9 @@ async def test_extract_endpoints_skip_ocr_asr_llm_and_handle_library(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("force", [False, True])
 async def test_extract_does_not_overwrite_existing_ai_summary(
-    client: httpx.AsyncClient, isolated_env
+    client: httpx.AsyncClient, isolated_env, force
 ):
     db_file, _ = isolated_env
     save_analysis(
@@ -235,14 +236,11 @@ async def test_extract_does_not_overwrite_existing_ai_summary(
         db_file,
     )
 
-    with patch("web.app.resolve_content") as mock_resolve:
+    url = "https://www.xiaohongshu.com/explore/ai001"
+    fresh_item = _make_note_item(external_id="ai001", source_url=url)
+    with patch("web.app.resolve_content", return_value=fresh_item) as mock_resolve:
         resp = await client.post(
-            "/api/extract",
-            json={
-                "url": "https://www.xiaohongshu.com/explore/ai001",
-                "save_to_library": True,
-                "force": False,
-            },
+            "/api/extract", json={"url": url, "save_to_library": True, "force": force}
         )
     assert resp.status_code == 200
     data = resp.json()
@@ -250,7 +248,11 @@ async def test_extract_does_not_overwrite_existing_ai_summary(
     assert data["saved_id"] == "xiaohongshu:ai001"
     assert data["record"]["summary"]["mode"] == "llm"
     assert data["record"]["summary"]["overview"] == "这是已经生成的 AI 核心综述。"
-    mock_resolve.assert_not_called()
+    assert load_analysis_detail(data["saved_id"], db_file)["summary"] == data["record"]["summary"]
+    if force:
+        mock_resolve.assert_called_once()
+    else:
+        mock_resolve.assert_not_called()
 
 
 @pytest.mark.anyio
@@ -663,8 +665,19 @@ async def test_analyze_url_extract_only_saves_raw_even_with_empty_lines(tmp_path
     assert events[-1]["payload"]["summary"]["mode"] == "raw"
     deps.summarize_with_llm.assert_not_called()
     deps.summarize_locally.assert_not_called()
-    saved = load_analysis_detail("bilibili:BVrawonly", db_file, archive_dir)
+    record_id = "bilibili:BVrawonly"
+    saved = load_analysis_detail(record_id, db_file, archive_dir)
     assert saved["summary"]["mode"] == "raw"
+    assert saved["summary"]["elapsed_seconds"] >= 0
+
+    from web.library import update_analysis_summary
+
+    summary = {"mode": "llm", "overview": "已有摘要"}
+    update_analysis_summary(record_id, summary, db_file)
+    events = [e async for e in service.analyze_url(cfg.model_copy(update={"force": True}))]
+    assert events[-2]["reused"] is True
+    assert events[-1]["payload"]["summary"] == summary
+    assert load_analysis_detail(record_id, db_file, archive_dir)["summary"] == summary
 
 
 # ---------------------------------------------------------------------------

@@ -84,12 +84,8 @@ def match_collection(url: str) -> bool:
 def extract_rss_from_bytes(raw_bytes: bytes, url: str) -> ContentItem:
     """Parse pre-fetched RSS/Atom XML bytes for non-feed URLs discovered via Content-Type."""
     check_url_safety(url)
-    parsed = feedparser.parse(raw_bytes)
-    entries = getattr(parsed, "entries", None) or []
-    if not entries:
-        raise VideoSummaryError("RSS/Atom 订阅源中没有找到可用条目。")
-    feed = getattr(parsed, "feed", {}) or {}
-    return _rss_entry_to_item(entries[0], feed, url)
+    parsed = _parse_feed_bytes(raw_bytes)
+    return _rss_entry_to_item(parsed.entries[0], parsed.feed, url)
 
 
 def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
@@ -137,14 +133,19 @@ def _fetch_parsed_feed(url: str) -> tuple[Any, str]:
         norm_url,
         headers={"Accept": "application/rss+xml,application/atom+xml,application/xml,text/xml,*/*"},
     )
+    return _parse_feed_bytes(raw_bytes), final_url
+
+
+def _parse_feed_bytes(raw_bytes: bytes) -> Any:
+    # Preserve opaque feed GUIDs (feedparser treats them as relative URLs
+    # when given a Content-Location); resolve actual links separately.
     parsed = feedparser.parse(raw_bytes)
-    entries = getattr(parsed, "entries", None) or []
-    if not entries:
+    if not parsed.entries:
         raise VideoSummaryError("RSS/Atom 订阅源中没有找到可用条目。")
-    return parsed, final_url
+    return parsed
 
 
-def _entry_audio_enclosure(entry: Any) -> str | None:
+def _entry_audio_enclosure(entry: Any, feed_url: str) -> str | None:
     candidates: list[tuple[str, str]] = []
     for enc in entry.get("enclosures") or []:
         if isinstance(enc, dict) and enc.get("href"):
@@ -156,10 +157,14 @@ def _entry_audio_enclosure(entry: Any) -> str | None:
             candidates.append((str(link.get("type") or "").lower(), str(link["href"]).strip()))
 
     for mime, href in candidates:
-        path_lower = urllib.parse.urlparse(href).path.lower()
+        if not href:
+            continue
+        resolved = urllib.parse.urljoin(feed_url, href)
+        if not resolved.startswith(("http://", "https://")):
+            continue
+        path_lower = urllib.parse.urlparse(resolved).path.lower()
         if mime.startswith("audio/") or mime == "application/ogg" or path_lower.endswith(_AUDIO_ENCLOSURE_EXTS):
-            if href.startswith(("http://", "https://")):
-                return href
+            return resolved
     return None
 
 
@@ -213,7 +218,7 @@ def _rss_entry_to_item(entry: Any, feed: Any, feed_url: str) -> ContentItem:
     body_html = _entry_body_html(entry)
     blocks = rich_html_to_blocks(body_html, base_url=entry_link) if body_html else []
     body_text = blocks_to_full_text(blocks)
-    audio_url = _entry_audio_enclosure(entry)
+    audio_url = _entry_audio_enclosure(entry, feed_url)
 
     if audio_url:
         check_url_safety(audio_url)
@@ -271,7 +276,7 @@ def _extract_rss_collection(url: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for idx, entry in enumerate(parsed.entries[:_MAX_COLLECTION_ITEMS], 1):
         entry_link = _safe_entry_link(entry.get("link"), final_url)
-        audio_url = _entry_audio_enclosure(entry)
+        audio_url = _entry_audio_enclosure(entry, final_url)
         if audio_url:
             try:
                 check_url_safety(audio_url)
@@ -389,18 +394,25 @@ def _extract_apple_podcast(url: str) -> ContentItem:
         check_url_safety(feed_url)
         parsed, final_feed_url = _fetch_parsed_feed(feed_url)
         feed = getattr(parsed, "feed", {}) or {}
-        chosen_entry = parsed.entries[0]
-        if target_ep and target_ep.get("trackName"):
-            target_title = clean_text(str(target_ep["trackName"])).lower()
-            for entry in parsed.entries:
-                if clean_text(str(entry.get("title") or "")).lower() == target_title:
+        entries = parsed.entries
+        chosen_entry = entries[0] if entries and not eid else None
+        if eid:
+            for entry in entries:
+                entry_id = str(entry.get("id") or "").strip()
+                link = urllib.parse.urlsplit(str(entry.get("link") or ""))
+                if entry_id in (eid, f"ep-{eid}") or eid in urllib.parse.parse_qs(link.query).get("i", []):
                     chosen_entry = entry
                     break
-        elif eid:
-            for entry in parsed.entries:
-                if eid in str(entry.get("id") or "") or eid in str(entry.get("link") or ""):
-                    chosen_entry = entry
-                    break
+            if chosen_entry is None and target_ep and target_ep.get("trackName"):
+                target_title = clean_text(str(target_ep["trackName"])).casefold()
+                matches = [
+                    entry for entry in entries
+                    if clean_text(str(entry.get("title") or "")).casefold() == target_title
+                ]
+                if len(matches) == 1:
+                    chosen_entry = matches[0]
+        if chosen_entry is None:
+            raise VideoSummaryError("Apple Podcasts 的 RSS 中未找到指定单集。")
         item = _rss_entry_to_item(chosen_entry, feed, final_feed_url)
         item.platform = "apple_podcasts"
         if not item.info.pic:

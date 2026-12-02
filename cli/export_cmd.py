@@ -38,8 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误: 不支持的导出格式 (format) {args.format!r}。可用格式: markdown, srt, vtt, text", file=sys.stderr)
         return 1
 
-    is_local = args.local_only or args.no_server or "--local-only" in args_list or "--no-server" in args_list
-    if not is_local and not args.db_path and is_server_available():
+    if not (args.local_only or args.no_server or args.db_path) and is_server_available():
         code = delegate_api_call("export", args_list)
         if code is not None:
             return code

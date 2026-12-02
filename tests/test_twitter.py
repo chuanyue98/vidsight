@@ -81,9 +81,17 @@ def test_extract_public_video_tweet_uses_best_mp4(monkeypatch):
     assert item.requires_asr is True
 
 
-def test_ytdlp_success_is_normalized_to_twitter(monkeypatch):
+def test_hls_only_video_uses_ytdlp_and_preserves_native_transcript(monkeypatch):
+    from core import SubtitleLine
     from platforms.base import ContentInfo, ContentItem
 
+    monkeypatch.setattr(twitter, "fetch_tweet_result", lambda _: {
+        "text": "video tweet",
+        "mediaDetails": [None, {"type": "video", "video_info": {"variants": [
+            {"content_type": "application/x-mpegURL", "url": "https://example.com/video.m3u8"},
+        ]}}],
+    })
+    lines = [SubtitleLine(0, 3, "native subtitles")]
     monkeypatch.setattr(
         twitter.ytdlp,
         "extract",
@@ -92,7 +100,9 @@ def test_ytdlp_success_is_normalized_to_twitter(monkeypatch):
             info=ContentInfo(title="video", external_id="old"),
             source_url=url,
             media_url=url,
-            requires_asr=True,
+            transcript=lines,
+            transcript_source="native",
+            requires_asr=False,
         ),
     )
 
@@ -100,6 +110,8 @@ def test_ytdlp_success_is_normalized_to_twitter(monkeypatch):
 
     assert item.platform == "twitter"
     assert item.info.external_id == "12345"
+    assert item.transcript == lines
+    assert item.requires_asr is False
 
 
 def test_article_url_from_ytdlp_error_uses_article_metadata(monkeypatch):
@@ -113,6 +125,7 @@ def test_article_url_from_ytdlp_error_uses_article_metadata(monkeypatch):
         ),
     )
     monkeypatch.setattr(twitter, "fetch_tweet_result", lambda status_id: {"user": {"screen_name": "author"}})
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: {})
     monkeypatch.setattr(
         twitter,
         "fetch_article_metadata",
@@ -141,6 +154,7 @@ def test_article_url_without_public_text_still_returns_document(monkeypatch):
         ),
     )
     monkeypatch.setattr(twitter, "fetch_tweet_result", lambda status_id: {"user": {"screen_name": "author"}})
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: {})
     monkeypatch.setattr(twitter, "fetch_article_metadata", lambda article_url: {})
 
     item = twitter.extract("https://x.com/author/status/2055862069636080011")
@@ -810,3 +824,53 @@ def test_twitter_redirect_ssrf_and_derived_avatar_filtered(monkeypatch):
     assert fx_item.source_url == "https://x.com/u/status/99"
     assert fx_item.info.owner_pic is None
     assert fx_item.images is None
+
+
+def test_default_extract_prefers_public_metadata_before_ytdlp(monkeypatch):
+    from platforms.base import ContentInfo, ContentItem
+
+    called = {"metadata": 0, "ytdlp": 0}
+
+    def fake_meta(url: str, status_id: str, article_url=None):
+        called["metadata"] += 1
+        return ContentItem(
+            platform="twitter",
+            info=ContentInfo(title="fast post", content_type="post", external_id=status_id),
+            source_url=url,
+            media_url=url,
+        )
+
+    def fake_ytdlp(url: str):
+        called["ytdlp"] += 1
+        raise VideoSummaryError("should not run")
+
+    monkeypatch.setattr(twitter, "extract_from_public_metadata", fake_meta)
+    monkeypatch.setattr(twitter.ytdlp, "extract", fake_ytdlp)
+
+    item = twitter.extract("https://x.com/portertech/status/2122887379874976134")
+    assert item.info.title == "fast post"
+    assert called == {"metadata": 1, "ytdlp": 0}
+
+
+def test_default_extract_falls_back_to_ytdlp_when_public_metadata_fails(monkeypatch):
+    from platforms.base import ContentInfo, ContentItem
+
+    def fail_meta(url: str, status_id: str, article_url=None):
+        raise VideoSummaryError("no public data")
+
+    def fake_ytdlp(url: str):
+        return ContentItem(
+            platform="Twitter",
+            info=ContentInfo(title="video tweet", external_id="old"),
+            source_url=url,
+            media_url=url,
+            requires_asr=True,
+        )
+
+    monkeypatch.setattr(twitter, "extract_from_public_metadata", fail_meta)
+    monkeypatch.setattr(twitter.ytdlp, "extract", fake_ytdlp)
+
+    item = twitter.extract("https://x.com/author/status/12345")
+    assert item.platform == "twitter"
+    assert item.info.content_type == "video"
+    assert item.info.external_id == "12345"

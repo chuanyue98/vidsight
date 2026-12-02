@@ -114,6 +114,19 @@ def test_long_query_combined_with_source_filter(db):
     assert result["total"] == 1
 
 
+@pytest.mark.parametrize("query", ["", "legacy record"])
+def test_legacy_category_stays_filterable_after_init(db, query):
+    _insert(
+        db, id="legacy", title="legacy record", source="asr",
+        source_url="https://www.bilibili.com/video/BV1",
+    )
+    library.init_db(db)
+
+    result = library.list_analyses(db, q=query, category="B站视频")
+    assert result["total"] == 1
+    assert [(item["id"], item["category"]) for item in result["items"]] == [("legacy", "B站视频")]
+
+
 def test_pagination_with_fts(db):
     for i in range(5):
         _insert(

@@ -78,7 +78,8 @@ def clean_text(value: str) -> str:
 
 
 _VTT_TIMECODE_RE = re.compile(
-    r"(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{3})"
+    r"^(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*"
+    r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})(?=\s|$)"
 )
 
 
@@ -105,7 +106,7 @@ def parse_vtt_subtitles(vtt_text: str) -> list[SubtitleLine]:
     if not vtt_text or not vtt_text.strip():
         return []
 
-    lines = vtt_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines = vtt_text.lstrip("﻿").splitlines()
     results: list[SubtitleLine] = []
 
     idx = 0
@@ -115,21 +116,20 @@ def parse_vtt_subtitles(vtt_text: str) -> list[SubtitleLine]:
         line = lines[idx].strip()
         idx += 1
 
-        if not line or line.startswith("WEBVTT") or line.startswith("NOTE") or line.startswith("STYLE") or line.startswith("REGION"):
+        if not line or line.split(maxsplit=1)[0] == "WEBVTT":
+            continue
+        if line.split(maxsplit=1)[0] == "NOTE" or line in ("STYLE", "REGION"):
+            # A metadata block extends to the next blank line, even if its
+            # contents happen to resemble cue timings.
+            while idx < total and lines[idx].strip():
+                idx += 1
             continue
 
-        match = _VTT_TIMECODE_RE.search(line)
+        match = _VTT_TIMECODE_RE.match(line)
         if not match:
-            # Check if this was an identifier line followed by a timecode line
-            if idx < total:
-                next_line = lines[idx].strip()
-                match = _VTT_TIMECODE_RE.search(next_line)
-                if match:
-                    idx += 1
-                else:
-                    continue
-            else:
-                continue
+            # Ignore a cue identifier (or an unrecognized line); the timing
+            # line is processed on the next iteration.
+            continue
 
         h1, m1, s1, ms1, h2, m2, s2, ms2 = match.groups()
         start = _timecode_to_seconds(h1, m1, s1, ms1)
@@ -142,7 +142,7 @@ def parse_vtt_subtitles(vtt_text: str) -> list[SubtitleLine]:
             if not peek:
                 idx += 1
                 break
-            if _VTT_TIMECODE_RE.search(peek):
+            if _VTT_TIMECODE_RE.match(peek):
                 # Next cue starts without empty line
                 break
             cleaned = clean_subtitle_text(peek)
@@ -180,18 +180,23 @@ def parse_json3_subtitles(data: dict[str, Any]) -> list[SubtitleLine]:
         segs = event.get("segs")
         if not segs or not isinstance(segs, list):
             continue
-        text_parts = []
-        for seg in segs:
-            if isinstance(seg, dict) and "utf8" in seg:
-                text_parts.append(seg["utf8"])
-        raw_text = clean_subtitle_text("".join(text_parts))
-        if not raw_text or raw_text == "\n":
+        raw_text = clean_subtitle_text("".join(
+            value for seg in segs
+            if isinstance(seg, dict) and isinstance(value := seg.get("utf8"), str)
+        ))
+        if not raw_text:
             continue
 
-        start_ms = float(event.get("tStartMs", 0) or 0)
-        dur_ms = float(event.get("dDurationMs", 0) or 0)
+        try:
+            start_ms = float(event.get("tStartMs") or 0)
+            duration_ms = float(event.get("dDurationMs") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        end_ms = start_ms + duration_ms
+        if not (math.isfinite(start_ms) and math.isfinite(end_ms)) or start_ms < 0 or duration_ms < 0:
+            continue
         start = start_ms / 1000.0
-        end = (start_ms + dur_ms) / 1000.0
+        end = end_ms / 1000.0
 
         if results and results[-1].text == raw_text:
             continue
@@ -350,6 +355,8 @@ def summarize(lines: list[SubtitleLine], bullet_count: int, video_duration: int 
 
 
 def extract_keywords(text: str, limit: int = 12) -> list[str]:
+    if limit <= 0:
+        return []
     bad_edges = set("的一是在有和与或及就都很也从到把被让对为以会能要个")
     candidates: Counter[str] = Counter()
     for block in _ZH_BLOCK_RE.findall(text):
@@ -423,6 +430,8 @@ def build_document_outline(
     chunking the full text into roughly equal parts when there are no headings.
     Each entry is ``{"title": ..., "summary": ...}``.
     """
+    if max_sections <= 0:
+        return []
     titled = [s for s in (sections or []) if (s.get("title") or "").strip()]
     if len(titled) >= 2:
         outline: list[dict[str, str]] = []

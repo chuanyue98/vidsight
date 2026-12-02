@@ -3,11 +3,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_BLANK_LINES_RE = re.compile(r"\n{2,}")
+_BLANK_LINES_RE = re.compile(r"\n(?:[^\S\n]*\n)+")
 
 
 def _clean_cue_text(raw: Any) -> str:
-    text = str(raw or "").replace("\r\n", "\n").strip()
+    text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     return _BLANK_LINES_RE.sub("\n", text)
 
 
@@ -23,7 +23,7 @@ def _format_time(seconds: float, sep: str = ",") -> str:
         minutes, rem = divmod(rem, 60_000)
         secs, millis = divmod(rem, 1000)
         return f"{hours:02}:{minutes:02}:{secs:02}{sep}{millis:03}"
-    except (ValueError, TypeError, ZeroDivisionError):
+    except (ValueError, TypeError, OverflowError):
         return f"00:00:00{sep}000"
 
 

@@ -1,3 +1,4 @@
+import gzip
 import json
 import sqlite3
 from unittest.mock import MagicMock, patch
@@ -178,12 +179,26 @@ async def test_resummarize_not_found(client):
 
 
 @pytest.mark.anyio
-async def test_resummarize_null_lines_json_returns_400(client):
+async def test_resummarize_legacy_plain_text_preserves_asr_metadata(client):
+    provenance = {"asr_model": "small", "asr_backend": "faster-whisper", "elapsed_seconds": 12.5}
     with sqlite3.connect(web.app.DB_PATH) as conn:
         _insert_analysis(conn, "BVnull-lines",
                          source_url="https://bilibili.com/video/BV123",
-                         lines_json=None)
-    resp = await client.post("/api/analyses/BVnull-lines/resummarize", json={})
+                         lines_json=None, plain_text="legacy transcript",
+                         summary=json.dumps({"overview": "Old summary", **provenance}))
+    with patch("web.app.summarize_locally", return_value={"overview": "Summary"}) as mock_local:
+        resp = await client.post("/api/analyses/BVnull-lines/resummarize", json={"use_llm": False})
+    assert resp.status_code == 200
+    assert mock_local.call_args.args[1][0].text == "legacy transcript"
+    saved = (await client.get("/api/analyses/BVnull-lines")).json()["summary"]
+    assert {key: saved[key] for key in provenance} == provenance
+
+
+@pytest.mark.anyio
+async def test_resummarize_without_lines_or_plain_text_returns_400(client):
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        _insert_analysis(conn, "BVempty-transcript", lines_json=None, plain_text="")
+    resp = await client.post("/api/analyses/BVempty-transcript/resummarize", json={})
     assert resp.status_code == 400
     assert "没有可重新总结" in resp.json()["detail"]
 
@@ -599,7 +614,7 @@ class _FakeUpstream:
         self.headers = headers
         self.status_code = status
 
-    async def aiter_bytes(self, chunk_size: int = 65536):
+    async def aiter_raw(self, chunk_size: int = 65536):
         for i in range(0, len(self._data), chunk_size):
             yield self._data[i : i + chunk_size]
 
@@ -676,7 +691,53 @@ async def test_media_proxy_streams_and_passes_headers(client):
     assert _LAST_REQUEST_HEADERS.get("Range") == "bytes=0-3"
 
 
+@pytest.mark.anyio
+async def test_media_proxy_preserves_encoded_body_and_length(client, monkeypatch):
+    body = b"video bytes " * 16
+    compressed = gzip.compress(body)
+
+    async def send(*args, **kwargs):
+        stream = httpx.ByteStream(compressed)
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Encoding": "gzip",
+                "Content-Length": str(len(compressed)),
+            },
+            stream=stream,
+        )
+
+    monkeypatch.setattr(_FakeAsyncClient, "send", send)
+    with patch("web.app.fresh_play_url", return_value="https://cdn.douyin.com/x.mp4"), patch(
+        "web.app.httpx.AsyncClient", _FakeAsyncClient
+    ):
+        response = await client.get("/api/media-proxy?platform=douyin&id=123")
+    assert response.status_code == 200
+    assert response.headers["content-encoding"] == "gzip"
+    assert int(response.headers["content-length"]) == len(compressed)
+    assert response.content == body
+
+
 # ---- external_id persistence (so the media proxy works for reopened records) ----
+
+@pytest.mark.anyio
+async def test_sync_bad_input_statuses(client):
+    missing = await client.post("/api/analyses/missing/sync", json={})
+    assert missing.status_code == 404
+
+    web.app.save_analysis({
+        "video": {
+            "id": "sync-existing", "title": "Title", "owner": "Owner", "description": "",
+            "source_url": "", "embed_url": "", "source": "local",
+        },
+        "transcript": {"plain_text": "", "timestamped_text": "", "lines": []},
+        "summary": {},
+    })
+    no_target = await client.post("/api/analyses/sync-existing/sync", json={})
+    assert no_target.status_code == 400
+    assert "没有配置任何同步的目标" in no_target.json()["detail"]
+
 
 @pytest.mark.anyio
 async def test_external_id_persisted_and_loaded(client):

@@ -9,6 +9,7 @@ layer consumed by the CLI and web API alike.
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import shutil
 import subprocess
@@ -17,8 +18,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from core.models import SubtitleLine
+from core.models import SubtitleLine, VideoSummaryError
 from core.net import (
+    MAX_IMAGE_DOWNLOAD_BYTES,
     USER_AGENT,  # noqa: F401 (re-exported for callers)
     check_url_safety,
     read_limited_response_bytes,  # noqa: F401
@@ -40,18 +42,20 @@ def _download_remote_images_indexed(
     urls: list[str],
     work_dir: Path,
     referer: str | None,
+    *,
+    max_bytes: int = MAX_IMAGE_DOWNLOAD_BYTES,
 ) -> dict[str, Path]:
-    """Download each URL individually, returning a url -> Path map for successful ones."""
+    """Download each distinct URL once, returning paths for successful downloads."""
     result: dict[str, Path] = {}
     headers: dict[str, str] | None = {"Referer": referer} if referer else None
-    for idx, url in enumerate(urls):
+    for idx, url in enumerate(dict.fromkeys(urls)):
         suffix = sanitize_image_suffix(url)
         dest = work_dir / f"img_{idx:03d}{suffix}"
         try:
-            stream_download(url, dest, headers=headers)
+            stream_download(url, dest, headers=headers, max_bytes=max_bytes)
             result[url] = dest
-        except Exception:
-            pass  # Skip failed downloads silently
+        except (VideoSummaryError, OSError):
+            continue
     return result
 
 
@@ -96,6 +100,42 @@ def serialize_raw_content(
     }
 
 
+def build_raw_payload(item: ContentItem, entry_id: str) -> dict[str, Any]:
+    """Build a library record from platform metadata and native content."""
+    raw = serialize_raw_content(item, entry_id)
+    info = raw["info"]
+    return {
+        "video": {
+            **info,
+            "id": entry_id,
+            "owner": item.info.owner if item.info.owner is not None else (item.info.author or ""),
+            "author": item.info.author or item.info.owner,
+            "platform": item.platform,
+            "source_url": item.source_url,
+            "embed_url": item.embed_url or "",
+            "media_url": item.media_url,
+            "images": raw["images"],
+            "source": item.transcript_source or "raw",
+        },
+        "transcript": {
+            **{key: value for key, value in raw["native_transcript"].items() if key != "source"},
+            "blocks": raw["blocks"],
+        },
+        "summary": {
+            "title": item.info.title,
+            "overview": "",
+            "key_points": [],
+            "chapter_outline": [],
+            "keywords": [],
+            "action_items": [],
+            "mode": "raw",
+            "llm_model": None,
+            "asr_model": None,
+            "asr_backend": None,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Archive path resolution (private helper)
 # ---------------------------------------------------------------------------
@@ -114,14 +154,36 @@ def _resolve_archive_file(url_or_path: str, archive_dir: Path | None) -> Path | 
     if not url_or_path.startswith(_ARCHIVE_PREFIX):
         return None
     rel = url_or_path[len(_ARCHIVE_PREFIX):]
-    base_dir = archive_dir.resolve()
-    target = (base_dir / rel).resolve()
-    if not target.is_relative_to(base_dir):
-        logger.warning("Path traversal attempt blocked: %s", url_or_path)
+    try:
+        base_dir = archive_dir.resolve()
+        target = (base_dir / rel).resolve()
+        if not target.is_relative_to(base_dir):
+            logger.warning("Path traversal attempt blocked: %s", url_or_path)
+            return None
+        return target if target.is_file() else None
+    except (OSError, RuntimeError, ValueError):
         return None
-    if not target.is_file():
-        return None
-    return target
+
+
+def _image_sources(
+    images: list[str], archive_dir: Path | None, max_images: int,
+) -> list[str | Path]:
+    """Keep input order; resolve archive paths once and omit invalid URLs."""
+    sources: list[str | Path] = []
+    for image in images[:max(0, max_images)]:
+        if not isinstance(image, str) or not (image := image.strip()):
+            continue
+        archive_path = _resolve_archive_file(image, archive_dir)
+        if archive_path is not None:
+            sources.append(archive_path)
+            continue
+        try:
+            check_url_safety(image)
+        except VideoSummaryError:
+            logger.warning("Skipping unsafe or unavailable image: %s", image)
+            continue
+        sources.append(image)
+    return sources
 
 
 # ---------------------------------------------------------------------------
@@ -141,55 +203,21 @@ def enrich_with_ocr(
     Local archive files are read directly; remote URLs are SSRF-checked before
     downloading. Returns '' on any error — never raises.
     """
-    if not images:
+    sources = _image_sources(images, archive_dir, max_images)
+    if not sources:
         return ""
 
-    # Preserve insertion order while tracking position for merging.
-    ordered: list[tuple[str, str]] = []  # (kind, url_or_path)
-
-    for img in images[:max_images]:
-        if not isinstance(img, str) or not img.strip():
-            continue
-        archive_path = _resolve_archive_file(img, archive_dir)
-        if archive_path is not None:
-            ordered.append(("local", img))
-        else:
-            try:
-                check_url_safety(img)
-            except Exception:
-                logger.warning("Skipping unsafe OCR image URL: %s", img)
-                continue
-            ordered.append(("remote", img))
-
-    if not ordered:
-        return ""
-
-    # Collect remote URLs for batch download
-    remote_url_list = [url for kind, url in ordered if kind == "remote"]
-
+    remote_urls = [source for source in sources if isinstance(source, str)]
     try:
+        if not remote_urls:
+            return ocr_images([source for source in sources if isinstance(source, Path)])
         with tempfile.TemporaryDirectory(prefix="vidsight-perception-ocr-") as tmp_str:
-            tmp_dir = Path(tmp_str)
-            # Map URL -> downloaded Path; download individually to track failures correctly
-            downloaded: dict[str, Path] = {}
-            if remote_url_list:
-                downloaded = _download_remote_images_indexed(remote_url_list, tmp_dir, referer)
-
-            # Build ordered path list
-            all_paths: list[Path] = []
-            for kind, url in ordered:
-                if kind == "local":
-                    local_p = _resolve_archive_file(url, archive_dir)
-                    if local_p is not None:
-                        all_paths.append(local_p)
-                else:
-                    p = downloaded.get(url)
-                    if p is not None:
-                        all_paths.append(p)
-
-            if not all_paths:
-                return ""
-            return ocr_images(all_paths)
+            downloaded = _download_remote_images_indexed(remote_urls, Path(tmp_str), referer)
+            paths = [
+                path for source in sources
+                if (path := source if isinstance(source, Path) else downloaded.get(source)) is not None
+            ]
+            return ocr_images(paths) if paths else ""
     except Exception as exc:
         logger.warning("enrich_with_ocr failed: %s", exc)
         return ""
@@ -211,37 +239,44 @@ def apply_ocr_to_blocks_and_lines(
     Removes existing ``type == "ocr_text"`` blocks before appending the new
     one so that repeated calls do not accumulate duplicate OCR segments.
     """
-    # --- blocks ---
     base_blocks = [b for b in (blocks or []) if b.get("type") != "ocr_text"]
-    if ocr_text.strip():
-        base_blocks = list(base_blocks)
-        base_blocks.append({"type": "ocr_text", "text": ocr_text.strip()})
+    ocr_text = ocr_text.strip()
+    if ocr_text:
+        base_blocks.append({"type": "ocr_text", "text": ocr_text})
 
-    # --- lines ---
-    # Rebuild base text from non-OCR blocks or existing non-pure-ocr lines
-    base_text_parts: list[str] = []
-    for block in [b for b in (blocks or []) if b.get("type") not in ("ocr_text", "image")]:
-        t = (block.get("text") or "").strip()
-        if t:
-            base_text_parts.append(t)
+    # OCR text has no timestamps. Keep it in its block when a timed transcript exists.
+    if any(line.start or line.end for line in (lines or [])):
+        return base_blocks, list(lines or [])
 
+    base_text_parts = [
+        text
+        for block in base_blocks
+        if block.get("type") not in ("ocr_text", "image")
+        and (text := (block.get("text") or "").strip())
+    ]
     if not base_text_parts:
-        # Fall back to existing lines that aren't pure OCR text
+        previous_ocr = [
+            text
+            for block in (blocks or [])
+            if block.get("type") == "ocr_text"
+            and (text := (block.get("text") or "").strip())
+        ]
         for line in (lines or []):
-            t = (line.text or "").strip()
-            if t:
-                base_text_parts.append(t)
+            text = line.text.strip()
+            for previous in previous_ocr:
+                if text == previous:
+                    text = ""
+                else:
+                    text = text.removesuffix(f"\n\n{previous}").strip()
+            if text:
+                base_text_parts.append(text)
 
-    # Remove any trailing OCR segment from existing lines (idempotency)
-    # We detect this by checking if the last part equals a previous OCR text.
-    # Simpler: reconstruct cleanly.
-    combined_parts = base_text_parts.copy()
-    if not combined_parts and fallback_title:
-        combined_parts.append(fallback_title)
-    if ocr_text.strip():
-        combined_parts.append(ocr_text.strip())
+    if not base_text_parts and fallback_title:
+        base_text_parts.append(fallback_title)
+    if ocr_text:
+        base_text_parts.append(ocr_text)
 
-    combined_text = "\n\n".join(p for p in combined_parts if p).strip()
+    combined_text = "\n\n".join(base_text_parts).strip()
     new_lines: list[SubtitleLine] = (
         [SubtitleLine(start=0, end=0, text=combined_text)] if combined_text else []
     )
@@ -291,51 +326,32 @@ def prepare_vision_image_inputs(
     Returns a list of ``{"type": "image_url", "image_url": {"url": "data:..."}}``.
     Skips images that are too large or unreadable.
     """
-    if not images:
+    if max_image_bytes <= 0:
+        return []
+    sources = _image_sources(images, archive_dir, max_images)
+    if not sources:
         return []
 
-    ordered: list[tuple[str, str]] = []
-    remote_urls: list[str] = []
-    for img in images[:max_images]:
-        if not isinstance(img, str) or not img.strip():
-            continue
-        archive_path = _resolve_archive_file(img, archive_dir)
-        if archive_path is not None:
-            ordered.append(("local", img))
-        else:
-            try:
-                check_url_safety(img)
-            except Exception:
-                logger.warning("Skipping unsafe image URL: %s", img)
-                continue
-            ordered.append(("remote", img))
-            remote_urls.append(img)
-
-    if not ordered:
-        return []
-
+    remote_urls = [source for source in sources if isinstance(source, str)]
     result: list[dict[str, Any]] = []
     try:
         with tempfile.TemporaryDirectory(prefix="vidsight-vision-") as tmp_str:
-            tmp_dir = Path(tmp_str)
             downloaded: dict[str, Path] = {}
             if remote_urls:
-                downloaded = _download_remote_images_indexed(remote_urls, tmp_dir, referer)
+                downloaded = _download_remote_images_indexed(
+                    remote_urls, Path(tmp_str), referer, max_bytes=min(max_image_bytes, MAX_IMAGE_DOWNLOAD_BYTES),
+                )
 
-            for kind, url in ordered:
-                if kind == "local":
-                    file_path = _resolve_archive_file(url, archive_dir)
-                else:
-                    file_path = downloaded.get(url)
-
-                if file_path is None or not file_path.is_file():
+            for source in sources:
+                file_path = source if isinstance(source, Path) else downloaded.get(source)
+                if file_path is None:
                     continue
-                size = file_path.stat().st_size
-                if size == 0 or size > max_image_bytes:
+                try:
+                    with file_path.open("rb") as handle:
+                        data = handle.read(max_image_bytes + 1)
+                except OSError:
                     continue
-
-                data = file_path.read_bytes()
-                if not data:
+                if not data or len(data) > max_image_bytes:
                     continue
                 mime = _guess_mime(data, file_path)
                 b64 = base64.b64encode(data).decode("ascii")
@@ -364,13 +380,14 @@ def sample_video_keyframes(
     Returns a list of ``{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}``.
     Falls back through ffmpeg → PyAV. Returns [] if neither is available or the file is absent.
     """
-    if not media_path.is_file():
+    if max_frames <= 0 or not media_path.is_file():
         return []
 
-    # Try ffmpeg path
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
-        return _keyframes_via_ffmpeg(media_path, max_frames=max_frames, ffmpeg=ffmpeg)
+        frames = _keyframes_via_ffmpeg(media_path, max_frames=max_frames, ffmpeg=ffmpeg)
+        if frames:
+            return frames
 
     # Try PyAV path
     try:
@@ -450,7 +467,7 @@ def _keyframes_via_av(media_path: Path, *, max_frames: int) -> list[dict[str, An
         total = video_stream.frames or 0
         if total <= 0:
             # Estimate from duration
-            dur = float(video_stream.duration or 0) * video_stream.time_base
+            dur = float((video_stream.duration or 0) * (video_stream.time_base or 0))
             fps_val = float(video_stream.average_rate or 24)
             total = int(dur * fps_val) or 1
 
@@ -460,21 +477,14 @@ def _keyframes_via_av(media_path: Path, *, max_frames: int) -> list[dict[str, An
         frame_idx = 0
         for frame in container.decode(video=0):
             if frame_idx in target_indices:
-                # Convert to JPEG bytes
                 img = frame.to_image()
-                with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp_f:
-                    tmp_path = Path(tmp_f.name)
-                try:
-                    img.save(tmp_path, format="JPEG", quality=85)
-                    data = tmp_path.read_bytes()
-                    if data:
-                        b64 = base64.b64encode(data).decode("ascii")
-                        result.append({
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
-                        })
-                finally:
-                    tmp_path.unlink(missing_ok=True)
+                with io.BytesIO() as buffer:
+                    img.save(buffer, format="JPEG", quality=85)
+                    b64 = base64.b64encode(buffer.getbuffer()).decode("ascii")
+                result.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                })
                 if len(result) >= max_frames:
                     break
             frame_idx += 1

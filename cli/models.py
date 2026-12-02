@@ -50,6 +50,8 @@ def _print_progress(current: int, total: int) -> None:
 
 
 def cmd_list(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="vidsight models list")
+    parser.parse_args(argv)
     rows = models_store.list_installed()
     print(f"{'模型':<28} {'后端':<15} {'状态':<10} 已装大小")
     total = 0

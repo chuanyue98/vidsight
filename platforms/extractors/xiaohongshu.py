@@ -16,6 +16,7 @@ from core.net import (
     decode_text_bytes,
     download_image,
     read_limited_response_bytes,
+    safe_urlopen,
     url_has_domain,
 )
 from core.ocr import ocr_images
@@ -31,9 +32,29 @@ logger = logging.getLogger(__name__)
 # large gallery shouldn't trigger unbounded sequential downloads + OCR calls.
 MAX_OCR_IMAGES = 20
 
+# Desktop UA returns the richest INITIAL_STATE (urlDefault + WB_DFT scenes), but
+# anonymous requests for App-shared links get bounced to /login. The iOS share
+# shell keeps serving the note to guests -- just with H5_* scenes.
+_DESKTOP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+_MOBILE_UA = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
+_MOBILE_SHARE_PARAMS = {
+    "app_platform": "ios",
+    "app_version": "9.55",
+    "xsec_source": "app_share",
+    "type": "normal",
+}
+
 
 def match(url: str) -> bool:
-    return url_has_domain(url, "xiaohongshu.com", "xhslink.com")
+    # xhslink.cn is the share host the App hands out on iOS ("复制链接" / 口令),
+    # xhslink.com the older one; both 302 to the real note URL.
+    return url_has_domain(url, "xiaohongshu.com", "xhslink.com", "xhslink.cn")
 
 
 # 精确匹配纯主页（/user/profile/{userId} 或带尾斜杠）。从主页复制的单条
@@ -50,8 +71,7 @@ _LOGIN_ERROR_HINT = (
 def _check_page_ok(final_url: str) -> None:
     """Raise a clear error when the request redirected to a login/error shell
     (expired xsec_token) instead of the real content page."""
-    path = urllib.parse.urlparse(final_url).path
-    if "website-login" in path or path.startswith("/login"):
+    if _is_login_shell(final_url):
         raise VideoSummaryError(_LOGIN_ERROR_HINT)
 
 
@@ -77,6 +97,9 @@ def extract(url: str) -> ContentItem:
     desc_raw = note.get("desc") or ""
     desc = clean_text(desc_raw)
     user = note.get("user") if isinstance(note.get("user"), dict) else {}
+    # Desktop INITIAL_STATE spells it ``nickname``; the App share shell uses
+    # ``nickName`` -- accept either.
+    nickname = user.get("nickname") or user.get("nickName")
     video_url = first_video_url(note.get("video"))
     images = image_urls(note.get("imageList"))
     note_id = str(note.get("noteId") or parse_note_id(url) or "xiaohongshu")
@@ -86,8 +109,8 @@ def extract(url: str) -> ContentItem:
         title=title,
         content_type="video" if video_url else "note",
         external_id=note_id,
-        author=user.get("nickname"),
-        owner=user.get("nickname"),
+        author=nickname,
+        owner=nickname,
         owner_pic=upgrade_scheme(user.get("avatar")),
         description=desc or None,
         duration=video_duration(note.get("video")),
@@ -378,23 +401,89 @@ def fetch_page(url: str) -> tuple[str, str]:
     # Use a desktop UA: the mobile-web shell withholds note content (empty
     # noteData) for some feed-sourced links, while the desktop page embeds the
     # full INITIAL_STATE note detail.
+    desktop = None
+    final_url = url
+    try:
+        desktop = _fetch_html(url, _DESKTOP_UA)
+        page_html, final_url = desktop
+        if _page_has_note(page_html, final_url):
+            return desktop
+    except urllib.error.URLError:
+        pass
+
+    # App-shared links can render in the mobile shell even when desktop hits a login page.
+    target = _note_url_from_login(final_url) or _note_url_from_login(url)
+    candidates = [_with_mobile_params(target), target, url] if target else [url]
+    for candidate in dict.fromkeys(candidates):
+        try:
+            mobile_html, mobile_final = _fetch_html(candidate, _MOBILE_UA)
+        except urllib.error.URLError:
+            continue
+        if _page_has_note(mobile_html, mobile_final):
+            return mobile_html, mobile_final
+
+    return desktop if desktop is not None else (fetch_text(url), url)
+
+
+def _fetch_html(url: str, user_agent: str) -> tuple[str, str]:
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "User-Agent": user_agent,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
-    cookies = cookie_header("xiaohongshu")
-    if cookies:
+    check_url_safety(url)
+    if not match(url):
+        raise VideoSummaryError("无效的小红书页面地址。")
+    cookie_domains = ("xiaohongshu.com",)
+    if url_has_domain(url, *cookie_domains) and (cookies := cookie_header("xiaohongshu")):
         headers["Cookie"] = cookies
     request = urllib.request.Request(url, headers=headers)
+    with safe_urlopen(request, timeout=20, cookie_domains=cookie_domains) as response:
+        final_url = response.geturl()
+        check_url_safety(final_url)
+        if not match(final_url):
+            raise VideoSummaryError("小红书页面跳转到了非小红书网站。")
+        data = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
+        return decode_text_bytes(data, response.headers.get_content_charset()), final_url
+
+
+def _is_login_shell(url: str) -> bool:
+    path = urllib.parse.urlparse(url).path
+    return "website-login" in path or path.startswith("/login")
+
+
+def _page_has_note(page_html: str, final_url: str) -> bool:
+    if _is_login_shell(final_url):
+        return False
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            final_url = response.geturl()
-            check_url_safety(final_url)
-            data = read_limited_response_bytes(response, final_url, max_bytes=MAX_TEXT_FETCH_BYTES)
-            return decode_text_bytes(data, response.headers.get_content_charset()), final_url
-    except urllib.error.URLError:
-        return fetch_text(url), url
+        state = extract_initial_state(page_html)
+        if not _USER_PROFILE_RE.search(urllib.parse.urlsplit(final_url).path):
+            extract_note(state)
+    except (VideoSummaryError, AttributeError, TypeError):
+        return False
+    return True
+
+
+def _note_url_from_login(final_url: str) -> str | None:
+    """Resolve a login page's note destination within Xiaohongshu."""
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(final_url).query)
+    for value in query.get("redirectPath", []):
+        try:
+            target = urllib.parse.urljoin(final_url, value)
+            path = urllib.parse.urlsplit(target).path
+        except ValueError:
+            continue
+        if url_has_domain(target, "xiaohongshu.com") and ("/item/" in path or "/explore/" in path):
+            return target
+    return None
+
+
+def _with_mobile_params(url: str) -> str:
+    """Stamp the App-share query params the iOS shell needs to render a note."""
+    parts = urllib.parse.urlsplit(url)
+    query = dict(urllib.parse.parse_qsl(parts.query))
+    query.update(_MOBILE_SHARE_PARAMS)
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
 
 
 def extract_initial_state(page_html: str) -> dict:
@@ -405,9 +494,9 @@ def extract_initial_state(page_html: str) -> dict:
         r"window\.__INITIAL_STATE__\s*=\s*",
         raw_processor=_normalize,
     )
-    if not data:
+    if not isinstance(data, dict) or not data:
         raise VideoSummaryError("未能解析小红书页面信息，未找到 INITIAL_STATE。")
-    return data  # type: ignore[return-value]
+    return data
 
 def extract_note(state: dict) -> dict:
     note_map = (((state.get("note") or {}).get("noteDetailMap")) or {})

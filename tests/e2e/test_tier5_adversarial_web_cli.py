@@ -534,6 +534,8 @@ class TestCliAdversarialHardening:
         assert res_search_empty.exit_code == 0
         assert "没有找到记录" in res_search_empty.stdout
 
-        # 3. search with negative offset / zero limit executes safely
-        res_boundary = run_cli(["search", "term", "--limit", "0", "--offset", "0", "--db-path", str(e2e_db)])
-        assert res_boundary.exit_code == 0
+        # 3. Reject the same out-of-range pagination inputs as the Web API.
+        for args, message in [(["--limit", "0"], "--limit"), (["--offset", "-1"], "--offset")]:
+            res_boundary = run_cli(["search", "term", *args, "--db-path", str(e2e_db)])
+            assert res_boundary.exit_code == 2
+            assert message in res_boundary.stderr

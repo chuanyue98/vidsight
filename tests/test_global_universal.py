@@ -710,22 +710,46 @@ def test_webpage_direct_audio_video_and_rss_content_types(monkeypatch):
     assert video_item.info.content_type == "video"
     assert video_item.requires_asr is True
 
-    # RSS Content-Type delegates to podcasts_rss.extract
-    rss_resp = _FakeHTTPResponse(b"<rss></rss>", "https://example.com/custom-feed", {"Content-Type": "application/rss+xml"})
-    monkeypatch.setattr(webpage.urllib.request, "urlopen", lambda req, timeout=20: rss_resp)
-    called: list[str] = []
-    monkeypatch.setattr(
-        podcasts_rss,
-        "extract",
-        lambda u: called.append(u) or global_publishing.ContentItem(
-            platform="rss",
-            info=global_publishing.ContentInfo(title="Delegated RSS", content_type="article"),
-            source_url=u,
-        ),
+    # Feed without a recognizable extension is parsed from the already-fetched body.
+    rss_resp = _FakeHTTPResponse(
+        b'<rss version="2.0"><channel><title>Podcast</title><item><title>Episode</title>'
+        b'<enclosure url="episode.mp3" type="audio/mpeg"/></item></channel></rss>',
+        "https://cdn.example.com/shows/custom-feed",
+        {"Content-Type": "application/rss+xml"},
     )
+    called: list[str] = []
+
+    def serve_feed(req, timeout=20):
+        called.append(req.full_url)
+        return rss_resp
+
+    monkeypatch.setattr(webpage.urllib.request, "urlopen", serve_feed)
     delegated = webpage.extract("https://example.com/custom-feed")
     assert called == ["https://example.com/custom-feed"]
     assert delegated.platform == "rss"
+    assert delegated.info.title == "Episode"
+    assert delegated.media_url == "https://cdn.example.com/shows/episode.mp3"
+
+
+def test_rss_relative_enclosures_from_redirected_feed(monkeypatch):
+    rss = b'''<rss version="2.0"><channel><title>Podcast</title>
+        <item><title>Episode</title><enclosure url="../audio/episode.mp3" type="audio/mpeg"/></item>
+        </channel></rss>'''
+    url = "https://example.com/feed.xml"
+    redirected = "https://cdn.example.com/podcasts/feed.xml"
+    monkeypatch.setattr(podcasts_rss, "fetch_response", lambda *args, **kwargs: (rss, redirected, "", {}))
+    assert podcasts_rss.extract(url).media_url == "https://cdn.example.com/audio/episode.mp3"
+    assert podcasts_rss.extract_collection(url)[0]["url"] == "https://cdn.example.com/audio/episode.mp3"
+
+
+def test_webpage_keeps_open_graph_canonical_url(monkeypatch):
+    url = "https://example.com/post?ref=tracking"
+    page = (
+        '<html><head><meta property="og:url" content="/post"><title>Example</title></head>'
+        f'<body><article><p>{"This is a paragraph with enough article text. " * 6}</p></article></body></html>'
+    )
+    monkeypatch.setattr(webpage, "fetch_response", lambda *args, **kwargs: (page.encode(), url, "text/html", {}))
+    assert webpage.extract(url).info.metadata["canonical_url"] == "https://example.com/post"
 
 
 def test_webpage_jsonld_video_object_and_article_blocks(monkeypatch):
@@ -916,25 +940,17 @@ def test_webpage_jsonld_audio_and_xml_feed_sniffing(monkeypatch):
     assert aud_item.media_url == "https://cdn.example.com/ep7.m4a"
     assert aud_item.requires_asr is True
 
-    # text/xml starting with <rss triggers podcasts_rss delegation
+    # A generic XML MIME type still supports recognizing a feed by its body.
+    rss = (b"<?xml version='1.0'?><rss version='2.0'><channel><title>XML Feed</title>"
+           b"<item><title>XML item</title><description>Article body.</description></item></channel></rss>")
     monkeypatch.setattr(
         webpage.urllib.request,
         "urlopen",
-        lambda req, timeout=20: _FakeHTTPResponse(b"<?xml version='1.0'?><rss><channel/></rss>", "https://example.com/xml", {"Content-Type": "text/xml"}),
-    )
-    delegated_urls: list[str] = []
-    monkeypatch.setattr(
-        podcasts_rss,
-        "extract",
-        lambda u: delegated_urls.append(u) or global_publishing.ContentItem(
-            platform="rss",
-            info=global_publishing.ContentInfo(title="XML Sniffed RSS", content_type="article"),
-            source_url=u,
-        ),
+        lambda req, timeout=20: _FakeHTTPResponse(rss, "https://example.com/xml", {"Content-Type": "text/xml"}),
     )
     sniffed = webpage.extract("https://example.com/xml")
-    assert delegated_urls == ["https://example.com/xml"]
     assert sniffed.platform == "rss"
+    assert sniffed.info.title == "XML item"
 
 
 def test_global_publishing_fallbacks_and_edge_cases(monkeypatch):

@@ -108,20 +108,23 @@ def load_manifest() -> dict[str, ModelSpec]:
         raise VideoSummaryError(f"模型清单缺失: {path}。请检查安装是否完整。")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise VideoSummaryError(f"模型清单无法解析: {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise VideoSummaryError(f"模型清单必须是 JSON 对象: {path}")
     specs: dict[str, ModelSpec] = {}
     for model_id, data in raw.items():
-        try:
-            specs[model_id] = ModelSpec(
-                model_id=model_id,
-                backend=str(data["backend"]),
-                source=str(data["source"]),
-                revision=str(data["revision"]),
-                size_bytes=int(data["size_bytes"]),
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise VideoSummaryError(f"模型清单条目无效: {model_id}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise VideoSummaryError(f"模型清单条目无效: {model_id}")
+        backend, source, revision, size = (data.get(k) for k in ("backend", "source", "revision", "size_bytes"))
+        if (
+            backend not in ("faster-whisper", "funasr")
+            or not isinstance(source, str) or not source.strip()
+            or not isinstance(revision, str) or not revision.strip()
+            or type(size) is not int or size <= 0
+        ):
+            raise VideoSummaryError(f"模型清单条目无效: {model_id}")
+        specs[model_id] = ModelSpec(model_id, backend, source, revision, size)
     return specs
 
 
@@ -242,7 +245,7 @@ def _ordered_manifest_ids(manifest: dict[str, ModelSpec]) -> list[str]:
 def list_installed() -> list[dict]:
     manifest = load_manifest()
     with _INSTALLS_LOCK:
-        installing = dict(_INSTALLS)
+        installing = {model_id: info.copy() for model_id, info in _INSTALLS.items()}
     rows = []
     for model_id in _ordered_manifest_ids(manifest):
         spec = manifest[model_id]
@@ -331,36 +334,40 @@ def _model_lock(model_id: str) -> threading.Lock:
 
 def ensure(model_id: str, progress_cb=None) -> Path:
     """Guarantee a local copy of the model and return its directory path."""
-    return _ensure_installed(model_id, progress_cb, track=False)
+    return _ensure_installed(get_spec(model_id), progress_cb)
 
 
 def install(model_id: str, progress_cb=None) -> Path:
     """Like ensure(), but also records installing/error state for list_installed()."""
-    get_spec(model_id)  # validate before reserving _INSTALLS slot
-    # Dedup: a repeat request while this model is already installing must not
-    # pretend success (the model isn't on disk yet) nor queue another thread
-    # behind the running (possibly hung) download's lock.
+    spec = get_spec(model_id)
+    # Use the entry's identity so that a finishing install cannot clear or
+    # update a replacement entry (e.g. following a remove and reinstall).
+    entry = {"state": STATUS_INSTALLING, "progress": 0.0, "error": None}
     with _INSTALLS_LOCK:
         info = _INSTALLS.get(model_id)
         if info is not None and info["state"] == STATUS_INSTALLING:
             raise VideoSummaryError(
                 f"模型 {model_id} 正在安装中，请稍后重试（可用 `vidsight models list` 查看进度）。"
             )
-        _INSTALLS[model_id] = {"state": STATUS_INSTALLING, "progress": 0.0, "error": None}
+        _INSTALLS[model_id] = entry
 
     def _cb(current: int, total: int) -> None:
-        ratio = (current / total) if total else 0.0
         with _INSTALLS_LOCK:
-            if model_id in _INSTALLS:
-                _INSTALLS[model_id]["progress"] = ratio
+            if _INSTALLS.get(model_id) is entry:
+                entry["progress"] = min(1.0, current / total) if total else 0.0
         if progress_cb is not None:
             progress_cb(current, total)
 
     try:
-        return _ensure_installed(model_id, _cb, track=True)
+        return _ensure_installed(spec, _cb)
+    except VideoSummaryError as exc:
+        with _INSTALLS_LOCK:
+            if _INSTALLS.get(model_id) is entry:
+                entry.update(state=STATUS_ERROR, progress=0.0, error=str(exc))
+        raise
     finally:
         with _INSTALLS_LOCK:
-            if _INSTALLS.get(model_id, {}).get("state") == STATUS_INSTALLING:
+            if _INSTALLS.get(model_id) is entry and entry["state"] == STATUS_INSTALLING:
                 _INSTALLS.pop(model_id, None)
 
 
@@ -370,48 +377,29 @@ def _clear_stale_error(model_id: str) -> None:
             _INSTALLS.pop(model_id, None)
 
 
-def _ensure_installed(model_id: str, progress_cb, track: bool) -> Path:
-    get_spec(model_id)  # validate the id before doing anything
-    with _model_lock(model_id), _model_file_lock(model_id):
-        dest = model_dir(model_id)
-        state = _check_dir(model_id)["status"]
-        if state == STATUS_INSTALLED:
+def _ensure_installed(spec: ModelSpec, progress_cb) -> Path:
+    model_id = spec.model_id
+    try:
+        with _model_lock(model_id), _model_file_lock(model_id):
+            dest = model_dir(model_id)
+            state = _check_dir(model_id, spec)["status"]
+            if state != STATUS_INSTALLED:
+                if state == STATUS_VERSION_MISMATCH:
+                    shutil.rmtree(dest)
+                _download_if_needed(spec, dest, progress_cb)
+                installed = _dir_size(dest)
+                if not _size_ok(installed, spec.size_bytes):
+                    raise VideoSummaryError(
+                        f"模型 {model_id} 下载后校验失败：实际 {installed} 字节，预期约 "
+                        f"{spec.size_bytes} 字节。请重试 `vidsight models install {model_id}`。"
+                    )
+                _write_marker(model_id, spec.revision)
             _clear_stale_error(model_id)
             return dest
-        if state == STATUS_VERSION_MISMATCH:
-            shutil.rmtree(dest, ignore_errors=True)
-        if track:
-            with _INSTALLS_LOCK:
-                _INSTALLS[model_id] = {"state": STATUS_INSTALLING, "progress": 0.0, "error": None}
-        try:
-            _download_if_needed(model_id, progress_cb)
-            installed = _dir_size(dest)
-            if not _size_ok(installed, get_spec(model_id).size_bytes):
-                raise VideoSummaryError(
-                    f"模型 {model_id} 下载后校验失败：实际 {installed} 字节，预期约 "
-                    f"{get_spec(model_id).size_bytes} 字节。请重试 `vidsight models install {model_id}`。"
-                )
-            _write_marker(model_id, get_spec(model_id).revision)
-            _clear_stale_error(model_id)
-            return dest
-        except VideoSummaryError as exc:
-            _mark_install_error(model_id, str(exc), track)
-            raise
-        except Exception as exc:
-            message = _download_error_message(model_id, exc)
-            _mark_install_error(model_id, message, track)
-            raise VideoSummaryError(message) from exc
-        finally:
-            if track:
-                with _INSTALLS_LOCK:
-                    if _INSTALLS.get(model_id, {}).get("state") == STATUS_INSTALLING:
-                        _INSTALLS.pop(model_id, None)
-
-
-def _mark_install_error(model_id: str, message: str, track: bool) -> None:
-    if track:
-        with _INSTALLS_LOCK:
-            _INSTALLS[model_id] = {"state": STATUS_ERROR, "progress": 0.0, "error": message}
+    except VideoSummaryError:
+        raise
+    except Exception as exc:
+        raise VideoSummaryError(_download_error_message(model_id, exc)) from exc
 
 
 def _download_error_message(model_id: str, exc: Exception) -> str:
@@ -421,9 +409,7 @@ def _download_error_message(model_id: str, exc: Exception) -> str:
     )
 
 
-def _download_if_needed(model_id: str, progress_cb) -> None:
-    spec = get_spec(model_id)
-    dest = model_dir(model_id)
+def _download_if_needed(spec: ModelSpec, dest: Path, progress_cb) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     if _is_empty_dir(dest) and _adopt_from_hf_cache(spec, dest):
         if _size_ok(_dir_size(dest), spec.size_bytes):
@@ -452,7 +438,7 @@ def _download(spec: ModelSpec, dest: Path, progress_cb) -> None:
                     pass
             # 1.5s: the UI polls /api/models every 2s, so a faster rescan
             # only multiplies disk IO during large downloads.
-            time.sleep(1.5)
+            stop.wait(1.5)
 
     thread = threading.Thread(target=_watcher, name=f"model-dl-{spec.model_id}", daemon=True)
     thread.start()

@@ -8,13 +8,26 @@ import web.summarization as summarization
 from core import VideoSummaryError, transcript_lines_to_prompt_text
 from core.models import SubtitleLine
 from platforms.base import ContentInfo
-from web.schemas import DEFAULT_API_BASE, AnalyzeRequest, AskRequest
+from web.schemas import DEFAULT_API_BASE, AnalyzeRequest, AskRequest, ProofreadRequest
 from web.summarization import (
     chunk_text,
     extract_json_object,
     is_document,
     normalize_api_base,
 )
+
+
+@pytest.mark.parametrize("reordered", [False, True])
+def test_proofread_preserves_original_line_alignment(monkeypatch, reordered):
+    originals = [
+        {"start": 0.0, "end": 0.2, "text": "first"},
+        {"start": 0.2, "end": 0.4, "text": "second"},
+    ]
+    corrected = [{**line, "text": line["text"].upper()} for line in originals]
+    returned = corrected[::-1] if reordered else corrected[:1]
+    monkeypatch.setattr(summarization, "openai_chat_completion", lambda **kwargs: json.dumps(returned))
+    result = summarization.proofread_subtitles("Title", originals, ProofreadRequest(api_key="test"))
+    assert result == (originals if reordered else [corrected[0], originals[1]])
 
 
 def test_normalize_api_base():
@@ -179,6 +192,17 @@ def test_long_transcript_uses_map_reduce(monkeypatch):
     assert "按时间顺序" in merge_prompt
 
 
+def test_summary_chunks_respect_smaller_input_limit(monkeypatch):
+    calls = _count_calls(monkeypatch)
+    config = AnalyzeRequest(
+        url="https://example.com/v", api_key="k", max_input_chars=100, chunk_chars=1000
+    )
+    marker = "夔"
+    summarization.summarize_with_llm(ContentInfo(title="Title"), marker * 250, config)
+    assert len(calls) == 4  # Three partial requests and one merge request.
+    assert sorted(messages[1]["content"].count(marker) for messages in calls[:-1]) == [50, 100, 100]
+
+
 def test_long_transcript_keeps_all_content_in_partials(monkeypatch):
     calls = _count_calls(monkeypatch)
     config = AnalyzeRequest(
@@ -224,14 +248,18 @@ def test_list_openai_models_returns_sorted_ids(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    body = json.dumps({"data": [{"id": "deepseek-reasoner"}, {"id": "deepseek-chat"}]}).encode("utf-8")
+    body = json.dumps({"data": [
+        {"id": "deepseek-reasoner"}, {"id": "deepseek-chat"}, {"id": "deepseek-chat"},
+        {"id": 123}, {"id": " "},
+    ]}).encode("utf-8")
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: FakeResponse(body))
 
     result = list_openai_models("https://api.deepseek.com/v1", "test-key")
     assert result == ["deepseek-chat", "deepseek-reasoner"]
 
 
-def test_list_openai_models_raises_on_malformed_response(monkeypatch):
+@pytest.mark.parametrize("response", [{"unexpected": "shape"}, {"data": {"id": "not a list"}}])
+def test_list_openai_models_raises_on_malformed_response(monkeypatch, response):
     from core import VideoSummaryError
     from web.summarization import list_openai_models
 
@@ -245,7 +273,7 @@ def test_list_openai_models_raises_on_malformed_response(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    body = json.dumps({"unexpected": "shape"}).encode("utf-8")
+    body = json.dumps(response).encode("utf-8")
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: FakeResponse(body))
 
     with pytest.raises(VideoSummaryError, match="无法解析"):
@@ -346,7 +374,7 @@ def test_chat_completion_honors_retry_after(monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
-    with pytest.raises(VideoSummaryError, match="将重试"):
+    with pytest.raises(VideoSummaryError, match="HTTP 429"):
         summarization.openai_chat_completion(**_openai_chat_completion_args())
     # max_retries=3 -> 4 attempts, sleeping 3 times with the Retry-After value.
     assert sleeps == [7, 7, 7]

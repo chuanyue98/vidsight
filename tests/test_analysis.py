@@ -103,8 +103,21 @@ class TestBuildEntryId:
         info = ContentInfo(title="T", external_id=None)
         assert build_entry_id("xiaohongshu", info) == "xiaohongshu:local"
 
+    def test_missing_external_id_uses_source_url_fingerprint(self):
+        import hashlib
+
+        info = ContentInfo(title="T", external_id=None)
+        url = "https://example.com/first"
+        expected = hashlib.sha256(url.encode()).hexdigest()[:16]
+        assert build_entry_id("webpage", info, url) == f"webpage:{expected}"
+        assert build_entry_id("webpage", info, url) != build_entry_id(
+            "webpage", info, "https://example.com/second"
+        )
+
     def test_bilibili_page_1_or_absent_page_no_gets_bare_bvid(self):
         info = ContentInfo(title="T", external_id="BV1xx", metadata={"page_no": 1})
+        assert build_entry_id("bilibili", info) == "bilibili:BV1xx"
+        info.metadata["page_no"] = "1"
         assert build_entry_id("bilibili", info) == "bilibili:BV1xx"
         info_no_meta = ContentInfo(title="T", external_id="BV1xx")
         assert build_entry_id("bilibili", info_no_meta) == "bilibili:BV1xx"
@@ -459,7 +472,14 @@ class TestAnalyzeLocalFile:
 
 
 class TestTranscribeRemoteContent:
-    async def test_uses_archived_video_when_exists(self, service, deps, config):
+    async def test_uses_archived_video_when_exists(self, service, config, tmp_path):
+        from core.archive import safe_archive_id
+
+        service.db_path = tmp_path / "library.db"
+        service.archive_dir = tmp_path / "archives"
+        video = service.archive_dir / safe_archive_id("e1") / "video.webm"
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b"test video")
         content = ContentItem(
             info=ContentInfo(title="T", owner="O", description="D", external_id="e1"),
             transcript=[],
@@ -472,12 +492,13 @@ class TestTranscribeRemoteContent:
         )
         with (
             patch.object(AnalyzeRequest, "effective_api_key", return_value="key"),
-            patch.object(Path, "exists", return_value=True),
-            patch.object(Path, "is_file", return_value=True),
-            patch("web.analysis.transcribe_local_file", return_value=[SubtitleLine(text="hello", start=0, end=100)]),
+            patch("web.analysis.download_audio", side_effect=AssertionError("unexpected download")),
+            patch("web.analysis.transcribe_local_file", return_value=[SubtitleLine(text="hello", start=0, end=100)]) as transcribe,
         ):
             lines, path = await service._transcribe_remote_content(content, "e1", config)
         assert len(lines) == 1
+        assert path is None
+        assert transcribe.call_args.args[0] == video
 
     async def test_downloads_when_not_archived(self, service, deps, config):
         content = ContentItem(
@@ -965,12 +986,25 @@ class TestAnalysisDeduplication:
             media_url="https://cdn.example.com/ep1.mp3",
             requires_asr=True,
         )
+        from web import library
+
         entry_id = "rss_ep1"
-        service.archive_dir = tmp_path
-        entry_dir = tmp_path / entry_id
+        service.db_path = tmp_path / "library.db"
+        service.archive_dir = tmp_path / "archives"
+        entry_dir = service.archive_dir / entry_id
         entry_dir.mkdir(parents=True, exist_ok=True)
         cached_audio = entry_dir / "audio.mp3"
         cached_audio.write_bytes(b"ID3test")
+        library.init_db(service.db_path)
+        with library._connect(service.db_path) as conn:
+            conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", (entry_id, "Podcast Ep"))
+        library.update_archive(entry_id, {
+            "files": [{"type": "audio", "path": f"/static/archives/{entry_id}/audio.mp3"}],
+        }, service.db_path)
+        with library._connect(service.db_path) as conn:
+            conn.execute("INSERT INTO analyses (id, title) VALUES (?, ?)", ("rss:_EP1", "Other episode"))
+        assert service._find_archived_media("rss:_EP1") is None
+        assert service._find_archived_media("rss:_ep1") is None
 
         # force_asr=True should reuse cached audio.mp3 cleanly without invoking video downloader
         config.force_asr = True

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sqlite3
+import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +16,7 @@ import cli.__main__ as cli_main
 import cli.ask as ask_cmd
 import cli.client as cli_client
 import cli.export_cmd as export_cmd
+import cli.extract_cmd as extract_cmd
 import cli.list_cmd as list_cmd
 import cli.search as search_cmd
 import cli.summarize as summarize_cmd
@@ -22,6 +25,108 @@ import core.asr
 from core.models import SubtitleLine
 from platforms.base import ContentInfo, ContentItem
 from web.library import init_db, save_analysis
+
+
+def test_extract_markdown_preserves_article_blocks_and_srt_requires_cues(capsys):
+    source = "https://example.com/article"
+    image = "https://example.com/picture.png"
+    item = ContentItem(
+        platform="web", source_url=source,
+        info=ContentInfo(title="Example", content_type="article"),
+        images=[image],
+        transcript=[SubtitleLine(0, 0, "Intro\nCitation\nConclusion")],
+        blocks=[
+            {"type": "heading", "level": 2, "text": "Intro"},
+            {"type": "image", "src": image},
+            {"type": "quote", "text": "Citation"},
+            {"type": "text", "text": "Conclusion"},
+        ],
+    )
+    with patch("platforms.extract_raw", return_value=item):
+        assert extract_cmd.main([source, "--format", "markdown"]) == 0
+        out = capsys.readouterr().out
+        assert f"## Intro\n\n![]({image})\n\n> Citation\n\nConclusion" in out
+        assert extract_cmd.main([source, "--format", "srt"]) == 1
+        assert "没有带时间戳" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("end", [0, 2.5])
+def test_extract_markdown_preserves_native_and_ocr_text(end, capsys):
+    url = "https://example.com/article"
+    item = ContentItem(
+        platform="web", source_url=url, info=ContentInfo(title="Example"),
+        images=["https://example.com/scan.png"],
+        transcript=[SubtitleLine(0, end, "Source paragraph")],
+    )
+    with (
+        patch("platforms.extract_raw", return_value=item),
+        patch("core.perception.enrich_with_ocr", return_value="Text from scan"),
+    ):
+        assert extract_cmd.main([url, "--format", "markdown", "--ocr"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("Source paragraph") == 1
+    assert out.count("Text from scan") == 1
+
+
+def test_ask_server_http_error_with_incomplete_body_never_retries(capsys):
+    response = MagicMock(closed=False)
+    response.read.side_effect = http.client.IncompleteRead(b"partial")
+    error = urllib.error.HTTPError("https://example.com", 500, "Failed", {}, response)
+    with patch("urllib.request.urlopen", side_effect=error):
+        assert cli_client.delegate_api_call("ask", ["id", "Question"]) == 1
+    response.read.assert_called_once_with(2048)
+    err = capsys.readouterr().err
+    assert "HTTP 500" in err
+    assert "降级" not in err
+
+
+def test_local_summarize_retains_asr_files_when_requested(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"test audio")
+
+    def transcribe(_file_path, work_dir, **kwargs):
+        assert work_dir.is_dir()
+        (work_dir / "meeting.txt").write_text("meeting notes", encoding="utf-8")
+        return [SubtitleLine(0, 1, "meeting notes")]
+
+    with (
+        patch("cli.summarize.is_server_available") as probe,
+        patch("core.asr.transcribe_local_file", side_effect=transcribe),
+    ):
+        assert summarize_cmd.main([str(audio), "--keep-files"]) == 0
+    probe.assert_not_called()
+    assert len(list((tmp_path / "video-summarizer-work").glob("*/meeting.txt"))) == 1
+
+
+def test_remote_summarize_keeps_each_asr_run_separately(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    url = "https://example.com/video"
+    item = ContentItem(
+        platform="web", source_url=url, info=ContentInfo(title="Example"), requires_asr=True,
+    )
+
+    def transcribe(_url, work_dir, **kwargs):
+        (work_dir / "audio.txt").write_text("retained notes", encoding="utf-8")
+        return [SubtitleLine(0, 1, "retained notes")]
+
+    with (
+        patch("platforms.resolve_content", return_value=item),
+        patch("core.asr.transcribe_video_url", side_effect=transcribe),
+    ):
+        assert summarize_cmd.main([url, "--keep-files"]) == 0
+        assert summarize_cmd.main([url, "--keep-files"]) == 0
+    assert len(list((tmp_path / "video-summarizer-work").glob("*/audio.txt"))) == 2
+
+
+def test_ask_requires_api_key_for_custom_provider(seed_analysis, capsys):
+    with patch("cli.ask.answer_question") as ask_model:
+        result = ask_cmd.main([
+            "test_video_1", "Question", "--local-only", "--api-base", "https://example.com/v1",
+        ])
+    assert result == 1
+    ask_model.assert_not_called()
+    assert "未配置 API Key" in capsys.readouterr().err
 
 
 @pytest.fixture
@@ -440,19 +545,19 @@ class TestCliSummarizeModern:
 
 
 class TestM3RemediationRegressions:
-    def test_transcribe_with_server_available_no_recursion(self, tmp_path: Path, capsys):
-        """vidsight transcribe under running server does not trigger infinite recursion."""
+    @pytest.mark.parametrize("options", [[], ["--local-only"], ["--no-server"]])
+    def test_transcribe_does_not_probe_server(self, options, tmp_path: Path, capsys):
         audio_file = tmp_path / "voice_memo.mp3"
         audio_file.write_bytes(b"mock voice data")
 
-        mock_lines = [SubtitleLine(0.0, 2.5, "转写防递归测试通过")]
-        with patch("cli.transcribe.is_server_available", return_value=True), \
-             patch("cli.client.is_server_available", return_value=True), \
-             patch("core.asr.transcribe_local_file", return_value=mock_lines):
-            rc = transcribe_cmd.main([str(audio_file)])
-            assert rc == 0
-            out, _ = capsys.readouterr()
-            assert "转写防递归测试通过" in out
+        mock_lines = [SubtitleLine(0.0, 2.5, "本地转写测试通过")]
+        with (
+            patch("urllib.request.urlopen") as probe,
+            patch("core.asr.transcribe_local_file", return_value=mock_lines),
+        ):
+            assert transcribe_cmd.main([str(audio_file), *options]) == 0
+        probe.assert_not_called()
+        assert "本地转写测试通过" in capsys.readouterr().out
 
     def test_transcribe_and_summarize_without_work_dir(self, tmp_path: Path, mock_db: Path, capsys):
         """Calling summarize and transcribe without --work-dir does not raise NoneType TypeError."""
@@ -527,7 +632,7 @@ class TestM3RemediationRegressions:
 
         # 4. Ask fallback
         with patch("cli.ask.is_server_available", return_value=True), \
-             patch("urllib.request.urlopen", side_effect=OSError("Server unreachable")), \
+             patch("urllib.request.urlopen", side_effect=ConnectionRefusedError("Server unreachable")), \
              patch("web.summarization.openai_chat_completion", return_value="本地降级回答成功"):
             rc_ask = ask_cmd.main(["test_video_1", "问题?", "--api-key", "sk-mock"])
             assert rc_ask == 0
@@ -621,6 +726,17 @@ class TestM3RemediationRegressions:
             out, _ = capsys.readouterr()
             parsed = json.loads(out)
             assert parsed["title"] == "JSON Summary"
+
+    def test_export_write_failure_does_not_fall_back_to_another_database(self, tmp_path, capsys):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"# Remote record\n"
+        with patch("urllib.request.urlopen", return_value=response):
+            result = cli_client.delegate_api_call("export", ["item1", "markdown", "-o", str(tmp_path)])
+        assert result == 1
+        err = capsys.readouterr().err
+        assert "写入文件失败" in err
+        assert "降级" not in err
 
     def test_output_parent_dir_auto_created(self, tmp_path: Path):
         """Exporting to a nested non-existent directory creates all parent folders."""

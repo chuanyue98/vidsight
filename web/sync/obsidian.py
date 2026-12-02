@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import ntpath
 import re
 import sys
 from datetime import datetime
-from pathlib import Path
+from itertools import count
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 
 def sanitize_filename(name: str) -> str:
-    name = re.sub(r'[\\/*?:"<>|]', "_", name).strip()
-    if len(name.encode("utf-8")) > 200:
-        while len(name.encode("utf-8")) > 200:
-            name = name[:-1]
-    return name.strip("_. ") or "summary"
+    name = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "_", name)
+    name = name.encode("utf-8")[:200].decode("utf-8", errors="ignore").strip("_. ") or "summary"
+    filename = f"{name}.md"
+    is_reserved = getattr(ntpath, "isreserved", None)
+    reserved = is_reserved(filename) if is_reserved else PureWindowsPath(filename).is_reserved()
+    return f"_{name}" if reserved else name
 
 
 def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
@@ -53,23 +56,18 @@ def sync_to_obsidian(data: dict[str, Any], vault_path: str) -> str:
     video = data.get("video") or {}
     title = video.get("title") or "Video Summary"
     filename = sanitize_filename(title)
-    if not filename:
-        filename = "summary"
 
     from core.export import to_markdown
     md_content = to_markdown(data)
+    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
 
-    file_path = path / f"{filename}.md"
-    if file_path.exists():
-        ts = datetime.now().strftime("%Y%m%d%H%M%S")
-        candidate = path / f"{filename}_{ts}.md"
-        counter = 1
-        while candidate.exists():
-            candidate = path / f"{filename}_{ts}_{counter}.md"
-            counter += 1
-        file_path = candidate
-
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write(md_content)
-
-    return str(file_path)
+    for index in count():
+        suffix = "" if index == 0 else f"_{timestamp}" if index == 1 else f"_{timestamp}_{index - 1}"
+        file_path = path / f"{filename}{suffix}.md"
+        try:
+            handle = file_path.open("x", encoding="utf-8")
+        except FileExistsError:
+            continue
+        with handle:
+            handle.write(md_content)
+        return str(file_path)

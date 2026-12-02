@@ -23,6 +23,12 @@ def test_to_vtt():
     assert "00:01:00.000 --> 00:01:05.500\nSubtitle in a minute" in vtt
 
 
+def test_subtitle_export_collapses_whitespace_only_lines_and_handles_cr():
+    cue = {"start": 1, "end": 2, "text": "First\r\n \t\rSecond"}
+    assert "First\nSecond\n" in to_srt([cue])
+    assert "First\nSecond\n" in to_vtt([cue])
+
+
 def test_to_vtt_empty():
     assert to_vtt([]).strip() == "WEBVTT"
 

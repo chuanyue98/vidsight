@@ -1,4 +1,5 @@
 import builtins
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -377,6 +378,27 @@ def test_parse_download_progress_falls_back_to_estimate():
     assert parse_download_progress(line) == (512.0, 4096.0)
 
 
+def test_progress_ignores_nonfinite_and_invalid_fields():
+    assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} nan 100 NA") is None
+    assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX} 10 inf 200") == (10.0, 200.0)
+    assert parse_download_progress(f"{DOWNLOAD_PROGRESS_PREFIX}extra 10 100 NA") is None
+
+
+def test_decode_text_falls_back_for_non_text_codec():
+    from core.net import decode_text_bytes
+
+    assert decode_text_bytes("字幕".encode(), "base64") == "字幕"
+
+
+@pytest.mark.parametrize("url", ["https:///news", "https://example.com:wrong/news", "https://[broken/news"])
+def test_check_url_safety_reports_malformed_urls_even_when_private_network_enabled(monkeypatch, url):
+    from core.net import check_url_safety
+
+    monkeypatch.setenv("VIDSIGHT_ALLOW_PRIVATE_NETWORK", "1")
+    with pytest.raises(VideoSummaryError, match="无效的 URL 地址"):
+        check_url_safety(url)
+
+
 def test_parse_download_progress_ignores_other_output():
     assert parse_download_progress("[download] Destination: video.mp4") is None
     assert parse_download_progress("") is None
@@ -458,6 +480,17 @@ def test_run_command_with_progress_kills_stalled_process():
         run_command_with_progress(
             stall_cmd, "下载视频失败", lambda a, b: None, stall_timeout=0.5
         )
+
+
+def test_run_command_with_progress_reaps_a_stalled_child_after_output_eof():
+    process = MagicMock()
+    process.stdout = iter([])
+    process.wait.side_effect = [subprocess.TimeoutExpired("yt-dlp", 1), 0]
+    with patch("core.net.subprocess.Popen", return_value=process):
+        with pytest.raises(VideoSummaryError, match="无输出"):
+            run_command_with_progress(["yt-dlp"], "下载视频失败", lambda *_: None, stall_timeout=1)
+    assert process.wait.call_count == 2
+    process.kill.assert_called_once()
 
 
 def test_run_command_with_progress_survives_slow_but_active_process():

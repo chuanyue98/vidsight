@@ -31,9 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(args_list)
+    if not 1 <= args.limit <= 500:
+        parser.error("--limit 必须介于 1 和 500 之间")
+    if args.offset < 0:
+        parser.error("--offset 不能为负数")
 
-    is_local = args.local_only or args.no_server or "--local-only" in args_list or "--no-server" in args_list
-    if not is_local and not args.db_path and is_server_available():
+    if not (args.local_only or args.no_server or args.db_path) and is_server_available():
         code = delegate_api_call("search", args_list)
         if code is not None:
             return code

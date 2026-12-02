@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+import pytest
+
 from cli.models import main
 from core.models import VideoSummaryError
 
@@ -27,6 +29,14 @@ class TestCliModels:
         out = capsys.readouterr().out
         assert "whisper-base" in out
         assert "已安装" in out
+
+    @pytest.mark.parametrize(("option", "exit_code"), [("--help", 0), ("--typo", 2)])
+    def test_list_handles_options_before_reading_store(self, option, exit_code):
+        with patch("core.models_store.list_installed") as list_installed:
+            with pytest.raises(SystemExit) as exc:
+                main(["list", option])
+        assert exc.value.code == exit_code
+        list_installed.assert_not_called()
 
     def test_install_all(self):
         manifest = {"whisper-base": object(), "whisper-tiny": object()}

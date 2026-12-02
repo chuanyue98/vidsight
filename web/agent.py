@@ -342,21 +342,6 @@ class JobManager:
         await self._persist_now(job_id)
         return job
 
-    async def _persist_elapsed(self, job_id: str, record_id: str, payload: Dict[str, Any]) -> None:
-        raw_summary = payload.get("summary") or {}
-        if raw_summary.get("elapsed_seconds") is not None:
-            return
-        if self._db_path is None:
-            return
-        from web.library import update_analysis_summary
-
-        elapsed_seconds = round(time.time() - self._jobs[job_id]["created_at"], 1)
-        summary = {**raw_summary, "elapsed_seconds": elapsed_seconds}
-        try:
-            await run_in_threadpool(update_analysis_summary, record_id, summary, self._db_path)
-        except sqlite3.OperationalError:
-            logger.debug("Skipped _persist_elapsed write (analyses table unavailable)", exc_info=True)
-
     async def _handle_job_event(self, job_id: str, event: dict) -> bool:
         """Apply one analysis event to job state.
 
@@ -387,6 +372,8 @@ class JobManager:
             # arriving after this point must not mark the job cancelled —
             # the work the user cares about already succeeded.
             self._jobs[job_id]["record_id"] = event["saved"]
+            if event.get("reused"):
+                self._jobs[job_id]["reused"] = True
         terminal = False
         if event.get("done") and "payload" in event:
             payload = event["payload"]
@@ -394,7 +381,6 @@ class JobManager:
             self._jobs[job_id]["status"] = "done"
             self._jobs[job_id]["record_id"] = record_id
             self._jobs[job_id]["completed_at"] = time.time()
-            await self._persist_elapsed(job_id, record_id, payload)
             terminal = True
         elif "error" in event:
             self._jobs[job_id]["status"] = "error"
@@ -424,13 +410,12 @@ class JobManager:
 
             from starlette.background import BackgroundTasks
             bg_tasks = BackgroundTasks()
-            service = build_analysis_service()
-            temp_file_path: Path | None = None
+            temp_file_path = local_file_path
             need_delayed_unlink = False
 
             try:
-                if local_file_path is not None:
-                    temp_file_path = local_file_path
+                service = build_analysis_service()
+                if temp_file_path is not None:
                     if digest is None:
                         digest = await run_in_threadpool(_hash_file, temp_file_path)
 
@@ -454,9 +439,14 @@ class JobManager:
 
                     await asyncio.wait_for(run_analysis(), timeout=1800.0)
 
-                if job_id in self._jobs and self._jobs[job_id]["status"] == "running":
-                    self._jobs[job_id]["status"] = "done"
-                    self._jobs[job_id]["completed_at"] = time.time()
+                job = self._jobs.get(job_id)
+                if job is not None and job["status"] == "running":
+                    if job.get("record_id"):
+                        job["status"] = "done"
+                    else:
+                        job["status"] = "error"
+                        job["error"] = "分析任务结束，但未生成分析记录"
+                    job["completed_at"] = time.time()
                     await self._persist_now(job_id)
 
             except asyncio.TimeoutError:

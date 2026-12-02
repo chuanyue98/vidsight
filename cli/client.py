@@ -6,8 +6,11 @@ CLI commands to HTTP/SSE API endpoints when available.
 
 from __future__ import annotations
 
+import errno
+import http.client
 import json
 import os
+import socket
 import sys
 import unicodedata
 import urllib.error
@@ -34,19 +37,17 @@ def get_server_url(server_url: str | None = None) -> str:
 
 
 def resolve_cli_api_key(explicit_key: str = "", api_base: str = "") -> str:
-    """Resolve CLI LLM key without leaking OPENAI_API_KEY to api.deepseek.com."""
+    """Use provider environment keys only for their official HTTPS endpoints."""
     key = (explicit_key or "").strip()
     if key:
         return key
-    base = (api_base or "").strip().lower()
-    if not base or "deepseek.com" in base:
+    base = ((api_base or "").strip() or "https://api.deepseek.com/v1").rstrip("/")
+    base = base.removesuffix("/chat/completions")
+    if base in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
         return os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("DeepSeek-API_KEY") or ""
-    return (
-        os.environ.get("OPENAI_API_KEY")
-        or os.environ.get("DEEPSEEK_API_KEY")
-        or os.environ.get("DeepSeek-API_KEY")
-        or ""
-    )
+    if base in ("https://api.openai.com", "https://api.openai.com/v1"):
+        return os.environ.get("OPENAI_API_KEY", "")
+    return ""
 
 
 def is_explicit_local_path(target: str) -> bool:
@@ -121,7 +122,7 @@ def _render_analyses_table(items: list[dict[str, Any]]) -> str:
             m, s = divmod(int(float(dur)), 60)
             h, m = divmod(m, 60)
             dur_str = f"{h:02}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             dur_str = "00:00"
         created_at = str(item.get("created_at") or "")[:19]
         id_col = item_id + " " * max(0, 20 - _display_width(item_id))
@@ -223,8 +224,12 @@ def delegate_api_call(
                     content = resp.read().decode("utf-8")
                     if parsed.output:
                         out_p = Path(parsed.output)
-                        out_p.parent.mkdir(parents=True, exist_ok=True)
-                        out_p.write_text(content, encoding="utf-8")
+                        try:
+                            out_p.parent.mkdir(parents=True, exist_ok=True)
+                            out_p.write_text(content, encoding="utf-8")
+                        except OSError as exc:
+                            print(f"错误: 写入文件失败: {exc}", file=sys.stderr)
+                            return 1
                     else:
                         print(content)
                 return 0
@@ -274,11 +279,30 @@ def delegate_api_call(
                     print(res_json.get("answer", ""))
                 return 0
             except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    with exc:
+                        if exc.code != 404:
+                            detail = exc.read(2048).decode("utf-8", errors="replace").strip()
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass  # Preserve the HTTP failure even when its body can't be read.
                 if exc.code == 404:
                     print(f"错误: 未找到分析记录 {parsed.id!r}", file=sys.stderr)
                 else:
-                    err_msg = exc.read().decode("utf-8", errors="replace")
-                    print(f"错误: 问答失败 (HTTP {exc.code}): {err_msg}", file=sys.stderr)
+                    suffix = f": {detail}" if detail else ""
+                    print(f"错误: 问答失败 (HTTP {exc.code}){suffix}", file=sys.stderr)
+                return 1
+            except Exception as exc:
+                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                could_not_connect = isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or (
+                    isinstance(reason, OSError)
+                    and reason.errno in (errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH)
+                )
+                if could_not_connect:
+                    print(f"服务端连接失败 ({exc})，将降级为本地直接处理...", file=sys.stderr)
+                    return None
+                # An incomplete response does not mean the server didn't run the LLM.
+                print(f"错误: 服务端问答失败: {exc}", file=sys.stderr)
                 return 1
 
         elif command == "summarize":
@@ -375,10 +399,6 @@ def delegate_api_call(
             except Exception as exc:
                 print(f"错误: 服务端总结失败: {exc}", file=sys.stderr)
                 return 1
-
-        elif command == "transcribe":
-            # Execute via caller's local flow without double-parsing or recursion.
-            return None
 
     except Exception as exc:
         print(f"服务端调用异常 ({exc})，将降级为本地直接处理...", file=sys.stderr)

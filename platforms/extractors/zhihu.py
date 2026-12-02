@@ -142,14 +142,18 @@ def extract_collection(url: str, raw_cookies: str | None = None) -> list[dict[st
         page_items = payload.get("data") or []
         if not page_items:
             break
-        new_count = 0
+        has_supported_entry = False
+        previous_count = len(items)
         for raw_item in page_items:
             entry = collection_entry_from_item(raw_item)
-            if entry and entry["url"] not in seen_urls:
-                seen_urls.add(entry["url"])
-                items.append(entry)
-                new_count += 1
-        if new_count == 0:
+            if entry:
+                has_supported_entry = True
+                if entry["url"] not in seen_urls:
+                    seen_urls.add(entry["url"])
+                    items.append(entry)
+                    if len(items) == COLLECTION_ITEMS_MAX:
+                        return items
+        if has_supported_entry and len(items) == previous_count:
             consecutive_dup_pages += 1
             if consecutive_dup_pages >= COLLECTION_MAX_DUP_PAGES:
                 break
@@ -317,7 +321,7 @@ def extract_answer(state: dict, url: str) -> ContentItem:
 
     answer_id = parse_answer_id(url) or next(iter(answers))
     if answer_id not in answers:
-        answer_id = next(iter(answers))
+        raise VideoSummaryError(f"知乎页面中未找到指定的回答：{answer_id}。")
     answer = answers[answer_id]
 
     question = answer.get("question") or {}
@@ -366,7 +370,7 @@ def extract_article(state: dict, url: str) -> ContentItem:
 
     article_id = parse_article_id(url) or next(iter(articles))
     if article_id not in articles:
-        article_id = next(iter(articles))
+        raise VideoSummaryError(f"知乎页面中未找到指定的文章：{article_id}。")
     article = articles[article_id]
 
     author_data = article.get("author") or {}

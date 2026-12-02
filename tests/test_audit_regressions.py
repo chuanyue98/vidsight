@@ -18,6 +18,7 @@ import platforms.extractors.twitter as twitter
 import platforms.extractors.ytdlp as ytdlp
 import web.app as web_app
 from core import VideoSummaryError, models_store
+from core.archive import safe_archive_id
 from core.models import SubtitleLine
 from core.textproc import normalize_url
 from platforms.base import ContentInfo, ContentItem
@@ -188,6 +189,9 @@ async def test_archive_csp_headers_and_playlist_cookie_scoping(tmp_path: Path, m
     sample_dir.mkdir(parents=True)
     xml_file = sample_dir / "danmaku.xml"
     xml_file.write_text("<i/>", encoding="utf-8")
+    video_dir = archive_dir / safe_archive_id("item1")
+    video_dir.mkdir()
+    (video_dir / "video.webm").write_bytes(b"webm")
 
     monkeypatch.setattr(web_app, "DB_PATH", db_file)
     monkeypatch.setattr(web_app, "ARCHIVE_DIR", archive_dir)
@@ -203,6 +207,11 @@ async def test_archive_csp_headers_and_playlist_cookie_scoping(tmp_path: Path, m
         assert arch_resp.headers.get("x-content-type-options") == "nosniff"
         csp = arch_resp.headers.get("content-security-policy", "")
         assert "default-src 'none'" in csp
+
+        video_response = await client.get(f"/static/archives/{video_dir.name}/video.webm")
+        assert video_response.status_code == 200
+        assert video_response.headers["content-type"] == "video/webm"
+        assert video_response.content == b"webm"
 
         escape_resp = await client.get("/static/archives/..%2F..%2Fpyproject.toml")
         assert escape_resp.status_code == 404

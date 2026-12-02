@@ -4,7 +4,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from core.archive import _resolve_archive_base_dir, _safe_id, archive_content, archive_cover
+from core.archive import _resolve_archive_base_dir, archive_content, archive_cover, safe_archive_id
 from core.net import MAX_IMAGE_DOWNLOAD_BYTES
 
 
@@ -27,10 +27,15 @@ class FakeResponse:
         return b"image_data"
 
 
-def test_safe_id_removes_dangerous_chars():
-    assert _safe_id("abc-123_XYZ") == "abc-123_XYZ"
-    assert _safe_id("../../etc/passwd") == "etcpasswd"
-    assert _safe_id("") == "unknown"
+def test_archive_ids_are_stable_and_distinct_on_windows():
+    ids = ["p:Ab", "pAb", "p:ab", "p:Ab:p2", "CON", "", "记录", "../../etc/passwd", "x" * 500]
+    names = [safe_archive_id(entry_id) for entry_id in ids]
+    assert names == [safe_archive_id(entry_id) for entry_id in ids]
+    assert len({name.casefold() for name in names}) == len(ids)
+    for name in names:
+        prefix, digest = name.split(".")
+        assert prefix == "v1"
+        assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
 
 
 def test_resolve_archive_base_dir_default():
@@ -59,10 +64,14 @@ def test_archive_bilibili_video_download_and_danmaku(tmp_path, monkeypatch):
 
     def fake_run_command(cmd, err):
         calls.append(cmd)
-        video_out = Path(cmd[cmd.index("-o") + 1])
+        template = cmd[cmd.index("-o") + 1]
+        assert Path(template).name == "video.%(ext)s"
+        video_out = Path(template.replace("%(ext)s", "webm"))
         video_out.write_bytes(b"fake_video")
         danmaku = video_out.parent / "video.zh-Hans.danmaku.xml"
         danmaku.write_text("danmaku")
+        (video_out.parent / "video.f137.mp4").write_bytes(b"split stream")
+        (video_out.parent / "video.mkv.part").write_bytes(b"partial download")
 
     monkeypatch.setattr("core.archive.run_command", fake_run_command)
     monkeypatch.setattr("core.archive.build_ytdlp_download_command", lambda url, output_template, format_selector, write_danmaku: [
@@ -77,12 +86,15 @@ def test_archive_bilibili_video_download_and_danmaku(tmp_path, monkeypatch):
         archive_base_dir=tmp_path,
     )
     assert len(calls) >= 1
-    assert result["files"][0]["type"] == "video"
-    assert result["files"][1]["type"] == "danmaku"
+    base = f"/static/archives/{safe_archive_id('BV1xx')}"
+    assert result["files"] == [
+        {"type": "video", "path": f"{base}/video.webm"},
+        {"type": "danmaku", "path": f"{base}/video.zh-Hans.danmaku.xml"},
+    ]
 
 
 def test_archive_video_already_exists(tmp_path):
-    archive_dir = tmp_path / "vid123"
+    archive_dir = tmp_path / safe_archive_id("vid123")
     archive_dir.mkdir(parents=True)
     (archive_dir / "video.mp4").write_bytes(b"existing")
     result = archive_content(
@@ -92,15 +104,14 @@ def test_archive_video_already_exists(tmp_path):
         archive_base_dir=tmp_path,
     )
     assert result["files"][0]["type"] == "video"
-    assert "/static/archives/vid123/video.mp4" in result["files"][0]["path"]
+    assert result["files"][0]["path"] == f"/static/archives/{archive_dir.name}/video.mp4"
 
 
 def test_archive_twitter_with_existing_video(tmp_path):
-    archive_dir = tmp_path / "tweet1"
-    archive_dir.mkdir(parents=True)
+    archive_dir = tmp_path / safe_archive_id("tweet1")
     existing_dir = tmp_path / "existing_src"
     existing_dir.mkdir(parents=True)
-    existing_video = existing_dir / "orig.mp4"
+    existing_video = existing_dir / "orig.webm"
     existing_video.write_bytes(b"orig_video")
     (existing_dir / "subs.danmaku.xml").write_text("danmaku")
 
@@ -111,8 +122,9 @@ def test_archive_twitter_with_existing_video(tmp_path):
         archive_base_dir=tmp_path,
         existing_video=existing_video,
     )
-    assert result["files"][0]["type"] == "video"
-    assert (archive_dir / "video.mp4").exists()
+    assert result["files"][0] == {"type": "video", "path": f"/static/archives/{archive_dir.name}/video.webm"}
+    assert (archive_dir / "video.webm").read_bytes() == existing_video.read_bytes()
+    assert (archive_dir / "subs.danmaku.xml").is_file()
 
 
 def test_archive_non_video_platform_skips_video(tmp_path):
@@ -123,6 +135,51 @@ def test_archive_non_video_platform_skips_video(tmp_path):
         archive_base_dir=tmp_path,
     )
     assert result["files"] == []
+
+
+def test_archive_video_with_images_uses_extracted_media_url(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(command, error_prefix):
+        calls.append(command[-1])
+        Path(command[command.index("-o") + 1].replace("%(ext)s", "mp4")).write_bytes(b"video")
+
+    monkeypatch.setattr("core.archive.run_command", fake_run)
+    monkeypatch.setattr("core.archive.stream_download", lambda url, dest, **kwargs: dest.write_bytes(b"image"))
+    result = archive_content(
+        "https://example.com/post", "webpage", "mixed", images=["https://example.com/still.jpg"],
+        archive_base_dir=tmp_path, content_type="video", media_url="https://cdn.example.com/clip.mp4",
+    )
+    assert calls == ["https://cdn.example.com/clip.mp4"]
+    base = f"/static/archives/{safe_archive_id('mixed')}"
+    assert result["files"] == [{"type": "video", "path": f"{base}/video.mp4"}]
+    assert result["images"] == [f"{base}/image_0.jpg"]
+
+
+def test_new_cover_and_images_do_not_reuse_colliding_legacy_files(tmp_path, monkeypatch):
+    legacy = tmp_path / "pAb"
+    legacy.mkdir()
+    (legacy / "cover.jpg").write_bytes(b"legacy cover")
+    (legacy / "image_0.jpg").write_bytes(b"legacy image")
+    monkeypatch.setattr("core.archive.stream_download", lambda url, dest, **kwargs: dest.write_bytes(url.encode()))
+
+    cover_urls = []
+    for entry_id in ("p:Ab", "pAb", "p:ab"):
+        cover = f"https://example.com/{entry_id}/cover.jpg"
+        image = f"https://example.com/{entry_id}/image.jpg"
+        cover_urls.append(archive_cover(cover, entry_id, archive_base_dir=tmp_path))
+        result = archive_content(
+            "https://example.com/post", "webpage", entry_id, [image], tmp_path, content_type="article",
+        )
+        directory = safe_archive_id(entry_id)
+        assert cover_urls[-1] == f"/static/archives/{directory}/cover.jpg"
+        assert result["image_map"] == {image: f"/static/archives/{directory}/image_0.jpg"}
+        assert (tmp_path / directory / "cover.jpg").read_bytes() == cover.encode()
+        assert (tmp_path / directory / "image_0.jpg").read_bytes() == image.encode()
+
+    assert len({url.casefold() for url in cover_urls}) == 3
+    assert (legacy / "cover.jpg").read_bytes() == b"legacy cover"
+    assert (legacy / "image_0.jpg").read_bytes() == b"legacy image"
 
 
 def test_archive_images_success(tmp_path, monkeypatch):
@@ -140,7 +197,7 @@ def test_archive_images_success(tmp_path, monkeypatch):
 
 
 def test_archive_images_already_exists(tmp_path):
-    archive_dir = tmp_path / "existing_img"
+    archive_dir = tmp_path / safe_archive_id("existing_img")
     archive_dir.mkdir(parents=True)
     (archive_dir / "image_0.jpg").write_bytes(b"present")
     result = archive_content(
@@ -150,7 +207,7 @@ def test_archive_images_already_exists(tmp_path):
         images=["https://example.com/img.jpg"],
         archive_base_dir=tmp_path,
     )
-    assert result["images"] == ["/static/archives/existing_img/image_0.jpg"]
+    assert result["images"] == [f"/static/archives/{archive_dir.name}/image_0.jpg"]
 
 
 def test_archive_image_unsafe_scheme_skipped(tmp_path, monkeypatch):
@@ -214,7 +271,7 @@ def test_archive_image_oversize_skipped(tmp_path, monkeypatch):
         archive_base_dir=tmp_path,
     )
     assert result["images"] == []
-    assert not (tmp_path / "oversize" / "image_0.jpg").exists()
+    assert not (tmp_path / safe_archive_id("oversize") / "image_0.jpg").exists()
 
 
 def test_archive_cover_oversize_returns_none(tmp_path, monkeypatch):
@@ -254,7 +311,7 @@ def test_archive_cover_success(tmp_path, monkeypatch):
 
 
 def test_archive_cover_already_exists(tmp_path):
-    archive_dir = tmp_path / "existing_cover"
+    archive_dir = tmp_path / safe_archive_id("existing_cover")
     archive_dir.mkdir(parents=True)
     (archive_dir / "cover.jpg").write_bytes(b"existing")
     result = archive_cover(
@@ -301,7 +358,7 @@ def test_archive_cover_unknown_ext_uses_jpg(tmp_path, monkeypatch):
 
 def test_archive_video_for_all_video_platforms(tmp_path, monkeypatch):
     def fake_run_command(cmd, err):
-        video_out = Path(cmd[cmd.index("-o") + 1])
+        video_out = Path(cmd[cmd.index("-o") + 1].replace("%(ext)s", "mp4"))
         video_out.write_bytes(b"ig_video")
 
     monkeypatch.setattr("core.archive.run_command", fake_run_command)
@@ -312,7 +369,9 @@ def test_archive_video_for_all_video_platforms(tmp_path, monkeypatch):
         archive_base_dir=tmp_path,
         content_type="video",
     )
-    assert result["files"] == [{"type": "video", "path": "/static/archives/ig_abc/video.mp4"}]
+    assert result["files"] == [
+        {"type": "video", "path": f"/static/archives/{safe_archive_id('ig_abc')}/video.mp4"}
+    ]
 
 
 def test_archive_audio_existing_and_downloaded(tmp_path, monkeypatch):
@@ -329,8 +388,9 @@ def test_archive_audio_existing_and_downloaded(tmp_path, monkeypatch):
         existing_video=src_audio,
         content_type="audio",
     )
-    assert res1["files"] == [{"type": "audio", "path": "/static/archives/ep1/audio.mp3"}]
-    assert (tmp_path / "ep1" / "audio.mp3").read_bytes() == b"mp3data"
+    ep1_dir = safe_archive_id("ep1")
+    assert res1["files"] == [{"type": "audio", "path": f"/static/archives/{ep1_dir}/audio.mp3"}]
+    assert (tmp_path / ep1_dir / "audio.mp3").read_bytes() == b"mp3data"
 
     # 2. Re-entry reuses existing archived audio file without calling download_audio
     res2 = archive_content(
@@ -340,7 +400,7 @@ def test_archive_audio_existing_and_downloaded(tmp_path, monkeypatch):
         archive_base_dir=tmp_path,
         content_type="audio",
     )
-    assert res2["files"] == [{"type": "audio", "path": "/static/archives/ep1/audio.mp3"}]
+    assert res2["files"] == res1["files"]
 
     # 3. Downloading audio via download_audio when not yet cached
     def fake_download_audio(url, work_dir):
@@ -357,8 +417,9 @@ def test_archive_audio_existing_and_downloaded(tmp_path, monkeypatch):
         content_type="audio",
         media_url="https://media.xyzcdn.net/ep2.m4a",
     )
-    assert res3["files"] == [{"type": "audio", "path": "/static/archives/ep2/audio.m4a"}]
-    assert (tmp_path / "ep2" / "audio.m4a").read_bytes() == b"m4adata"
+    ep2_dir = safe_archive_id("ep2")
+    assert res3["files"] == [{"type": "audio", "path": f"/static/archives/{ep2_dir}/audio.m4a"}]
+    assert (tmp_path / ep2_dir / "audio.m4a").read_bytes() == b"m4adata"
 
 
 def test_ytdlp_request_args_platform_referers():
@@ -460,6 +521,7 @@ def test_netease_lyric_song_skips_video_archive(tmp_path):
             content_type="video",
             images=None,
             archive_base_dir=tmp_path,
+            media_url="https://music.163.com/song?id=1",
         )
     mock_ytdlp_cmd.assert_not_called()
     assert res["files"] == []

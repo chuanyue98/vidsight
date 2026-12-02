@@ -745,6 +745,20 @@ def test_fetch_user_posts_caches_result(monkeypatch):
     assert r1[0]["external_id"] == "1"
 
 
+def test_fetch_user_posts_partitions_cache_by_cookies_and_limit(monkeypatch):
+    fake = _install_fake_playwright(monkeypatch, [{"aweme_id": "1", "desc": "a"}])
+    douyin.fetch_user_posts("CACHE_SCOPE", raw_cookies="a=1", max_count=1)
+    page = fake.chromium.browser.context.page
+    page.eval_calls.clear()
+
+    douyin.fetch_user_posts("CACHE_SCOPE", raw_cookies="a=1", max_count=1)
+    assert not page.eval_calls
+    douyin.fetch_user_posts("CACHE_SCOPE", raw_cookies="a=2", max_count=1)
+    douyin.fetch_user_posts("CACHE_SCOPE", raw_cookies="a=2", max_count=2)
+
+    assert [arg["max"] for _, arg in page.eval_calls] == [1, 2]
+
+
 def test_fetch_user_posts_never_runs_two_browsers_concurrently(monkeypatch):
     """Each homepage resolve launches a full headless Chromium (hundreds of
     MB). Two concurrent requests must not run two browser sessions at once

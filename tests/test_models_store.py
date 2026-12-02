@@ -44,6 +44,15 @@ class TestManifest:
             assert spec.model_id == model_id
 
 
+    @pytest.mark.parametrize("contents", [b'[]', b'\xff', b'{"model":{"backend":"funasr","source":null,"revision":"v1","size_bytes":true}}'])
+    def test_malformed_manifest_is_reported_as_a_model_error(self, tmp_path, monkeypatch, contents):
+        path = tmp_path / "manifest.json"
+        path.write_bytes(contents)
+        monkeypatch.setattr(models_store, "manifest_path", lambda: path)
+        with pytest.raises(VideoSummaryError, match="模型清单"):
+            models_store.load_manifest()
+
+
 class TestModelsDir:
     def test_defaults_to_project_models(self, monkeypatch):
         monkeypatch.delenv("VIDSIGHT_MODELS_DIR", raising=False)
@@ -349,6 +358,21 @@ class TestLocking:
         with models_store._model_lock("whisper-tiny"):
             with pytest.raises(VideoSummaryError, match="正在"):
                 models_store.remove("whisper-tiny")
+
+    def test_install_does_not_clear_or_update_a_replacement_entry(self, monkeypatch):
+        model_id = "whisper-tiny"
+        replacement = {"state": models_store.STATUS_INSTALLING, "progress": 0.7, "error": None}
+        with patch.dict(models_store._INSTALLS, {}, clear=True):
+            def complete_old_install(spec, callback):
+                with models_store._INSTALLS_LOCK:
+                    models_store._INSTALLS[model_id] = replacement
+                callback(1, 2)
+                return Path(spec.model_id)
+
+            monkeypatch.setattr(models_store, "_ensure_installed", complete_old_install)
+            models_store.install(model_id)
+            assert models_store._INSTALLS[model_id] is replacement
+            assert replacement["progress"] == 0.7
 
     def test_install_dedups_while_already_installing(self, tmp_path, monkeypatch):
         """A repeated install while one is already in flight must not pretend
