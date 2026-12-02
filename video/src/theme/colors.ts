@@ -1,4 +1,4 @@
-// Vidsight brand palette — extracted from web/static/vidsight-icon.svg and frontend/src/tokens.css
+// Vidsight brand palette based on public/vidsight-icon.svg and frontend/src/tokens.css.
 // Dark-first graphite canvas with champagne gold accent.
 
 export const colors = {
@@ -49,5 +49,3 @@ export const colors = {
   twitter: '#E4E7EC',
   youtube: '#DB7A6A',
 } as const;
-
-export type ColorKey = keyof typeof colors;

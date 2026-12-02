@@ -52,20 +52,21 @@ const Crossfade: React.FC<{
   children: React.ReactNode;
   durationInFrames: number;
   fadeIn: boolean;
-  fadeOut: boolean;
-}> = ({ children, durationInFrames, fadeIn, fadeOut }) => {
+}> = ({ children, durationInFrames, fadeIn }) => {
   const frame = useCurrentFrame();
-  const inOpacity = interpolate(frame, [0, CROSSFADE], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const inOpacity = fadeIn
+    ? interpolate(frame, [0, CROSSFADE], [0, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      })
+    : 1;
   const outOpacity = interpolate(
     frame,
     [durationInFrames - CROSSFADE, durationInFrames],
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
   );
-  const opacity = Math.min(fadeIn ? inOpacity : 1, fadeOut ? outOpacity : 1);
+  const opacity = Math.min(inOpacity, outOpacity);
   return <AbsoluteFill style={{ opacity }}>{children}</AbsoluteFill>;
 };
 
@@ -87,11 +88,7 @@ const VidsightVideo: React.FC = () => {
                 translate: "-609.5px -265.1px",
               }}
             >
-              <Crossfade
-                durationInFrames={duration}
-                fadeIn={!isFirst}
-                fadeOut={true}
-              >
+              <Crossfade durationInFrames={duration} fadeIn={!isFirst}>
                 <Comp />
               </Crossfade>
             </Sequence>
