@@ -4,9 +4,7 @@ services:
     image: vidsight
     container_name: vidsight
     ports:
-      # 默认只绑定宿主机本地回环：Docker 发布端口会绕过 UFW 等系统防火墙，
-      # "8527:8527" 在有公网 IP 的机器上等于直接公网裸奔（应用自身无鉴权）。
-      # 需要局域网/公网访问时，改为 "8527:8527" 并按 README「暴露边界」加防护。
+      # 本机单用户：保持回环绑定。应用没有全站登录或用户隔离。
       - "127.0.0.1:8527:8527"
     environment:
       # Paths live under the mounted /app/data volume so data survives restarts.

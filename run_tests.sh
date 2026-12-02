@@ -1,15 +1,5 @@
-#!/bin/bash
-# run_tests.sh - Test runner for Vidsight
+#!/usr/bin/env bash
+set -euo pipefail
 
-# Exit on error
-set -e
-
-echo "🚀 Running Vidsight Test Suite..."
-
-# Ensure environment is synced with dev group
-uv sync --group dev --quiet
-
-# Run pytest (configuration is in pyproject.toml)
-uv run pytest "$@"
-
-echo "✅ All tests passed!"
+cd "$(dirname "${BASH_SOURCE[0]}")"
+exec uv run --locked --group dev pytest "$@"

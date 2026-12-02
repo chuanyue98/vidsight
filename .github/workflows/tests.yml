@@ -18,14 +18,10 @@ jobs:
         enable-cache: true
         cache-dependency-glob: "uv.lock"
 
-    - name: Set up Python
-      run: uv python install 3.12
-
     - name: Install dependencies
-      run: uv sync --group dev
+      run: uv sync --locked --python 3.12 --group dev
 
-    # web/static/ isn't committed (see .gitignore) — build it so tests that
-    # hit `GET /` (which FileResponses web/static/index.html) don't 404.
+    # Build the generated entry and assets so the Python homepage test runs.
     - name: Set up Node
       uses: actions/setup-node@v4
       with:
@@ -36,10 +32,10 @@ jobs:
       run: npm ci && npm run build
 
     - name: Lint (ruff)
-      run: uv run ruff check . --select F,E9,I
+      run: uv run --no-sync ruff check .
 
     - name: Run tests with coverage
-      run: uv run pytest --cov --cov-report=term --cov-report=html
+      run: uv run --no-sync pytest --cov=cli --cov=core --cov=platforms --cov=web --cov-report=term --cov-report=html
 
     - name: Upload Python coverage report
       # Coverage is a nice-to-have; an artifact-storage quota hit (free tier

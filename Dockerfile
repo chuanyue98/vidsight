@@ -1,8 +1,7 @@
-# Stage 1: build the frontend. web/static/ isn't committed (see .gitignore),
-# so the runtime image has to build it itself.
-FROM node:22-slim AS frontend
+# Stage 1: compile the generated frontend entry and assets.
+FROM node:24-slim AS frontend
 WORKDIR /app
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
 RUN npm ci
 COPY vite.config.js index.html ./
 COPY public/ ./public/
@@ -45,8 +44,8 @@ COPY README.md serve vidsight ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
-# web/static/ isn't part of the copy above (untracked, gitignored) — pull in
-# the build produced by the frontend stage.
+# The generated entry and assets were excluded from the build context; copy
+# the fresh build from the frontend stage.
 COPY --from=frontend /app/web/static ./web/static
 
 # Persisted at runtime via volumes (see docker-compose.yml).

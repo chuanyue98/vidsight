@@ -75,7 +75,7 @@ funasr = [
 # funasr it's an opt-in group, but ./serve and ./vidsight always include it so
 # a plain `uv sync` doesn't silently prune it. The chromium browser binary is
 # a separate one-time install:
-#   uv run python -m playwright install chromium
+#   uv run --group playwright python -m playwright install chromium
 playwright = [
     "playwright>=1.62.0",
 ]
