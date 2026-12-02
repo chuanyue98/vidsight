@@ -68,7 +68,7 @@ Useful optional fields on the request body:
 
 ### 2. Poll for Completion
 
-Poll `GET /api/agent/jobs/{job_id}` until the status is `"done"` or `"error"`. Wait **5–10 seconds** between polling attempts. Transcription of long videos can take minutes; the server enforces a 30-minute cap per job.
+Poll `GET /api/agent/jobs/{job_id}` every **5–10 seconds** until the status is `"done"`, `"error"`, or `"cancelled"`. Fetch the record only on `"done"`; report the error or cancellation otherwise. Transcription of long videos can take minutes; the job has a 30-minute processing timeout.
 
 ```bash
 curl -s -H "Authorization: Bearer $VIDSIGHT_AGENT_TOKEN" \
@@ -111,7 +111,7 @@ Fetch the finalized summary or transcript using the returned `record_id`. It is 
 ### Summarization Modes
 
 - **Vidsight-driven (`use_llm: true`)**: The server generates the structured summary with its configured LLM. Hands-off; requires an LLM API key configured on the server (or passed as `api_key`).
-- **Agent-driven (`use_llm: false`)**: The server only transcribes (local Whisper ASR) and stores the record. The agent then fetches the raw text/markdown and performs its own analysis in context. Recommended for highly customized summaries, and works without any server-side LLM key.
+- **Agent-driven (`use_llm: false`)**: The server reuses native text/subtitles when available, otherwise runs the configured ASR backend if permitted. It saves the transcript and a local extractive summary, without calling a summarization LLM. Fetch the transcript as text and analyze it in context. Use `extract_only: true` to skip both ASR and summarization.
 
 ---
 
@@ -134,7 +134,7 @@ curl -s -X POST "$VIDSIGHT_BASE_URL/api/agent/extract" \
   }'
 ```
 
-Returns `{"extracted": { ... }, "saved_id": "xiaohongshu:abc123", "reused": false, "record": { ... }}` (`extracted` contains `platform`, `source_url`, `media_url`, `embed_url`, `info`, `images`, `blocks`, `native_transcript`, and `capabilities_needed`). When `save_to_library: true`, the record is stored with `summary.mode = "raw"` (subsequent `POST /api/agent/analyze` calls with `force: false` will still run full AI summarization instead of skipping on the raw placeholder, and `extract` with `force: false` will not overwrite an existing AI summary).
+Returns `{"extracted": { ... }, "saved_id": "xiaohongshu:abc123", "reused": false, "record": { ... }}` (`extracted` contains `platform`, `source_url`, `media_url`, `embed_url`, `info`, `images`, `blocks`, `native_transcript`, and `capabilities_needed`). When `save_to_library: true`, the record is stored with `summary.mode = "raw"` (subsequent `POST /api/agent/analyze` calls with `force: false` will still run full analysis instead of skipping on the raw placeholder; extraction preserves existing summaries even when `force` is `true`).
 
 ### 2. Run On-Demand OCR on a Stored Record
 
@@ -149,13 +149,10 @@ Runs OCR on the record's images and idempotently updates `blocks` and `transcrip
 ### 3. Summarize or Re-Summarize a Stored Record (Text or Multimodal)
 
 ```bash
-curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/xiaohongshu:abc123/resummarize" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-4o",
-    "model_modality": "vision",
-    "api_key": "$LLM_API_KEY"
-  }'
+python -c 'import json, os; print(json.dumps({"model": "gpt-4o", "model_modality": "vision", "api_key": os.environ["LLM_API_KEY"]}))' |
+  curl -s -X POST "$VIDSIGHT_BASE_URL/api/analyses/xiaohongshu:abc123/resummarize" \
+    -H "Content-Type: application/json" \
+    --data-binary @-
 ```
 
 Generates (or regenerates) the structured summary over the record's stored transcript and/or multimodal inputs (note images, archived video keyframes, or native video/audio depending on `model` / `model_modality`), and persists `summary` (including `input_modalities` when media inputs were used).
@@ -170,7 +167,7 @@ When asked what is already in the library, or to find previously analyzed conten
 curl -s "$VIDSIGHT_BASE_URL/api/analyses?q=机器学习&limit=10"
 ```
 
-Query parameters: `q` (full-text search, FTS5 relevance-ranked), `source` (platform filter), `category` (computed category filter), `date_range`, `sort_order` (`desc` default / `asc`), `limit` (default 24), `offset`. All optional; omit `q` to list recent records. Each item includes the record `id` usable with the endpoints above.
+Query parameters: `q` (full-text search, FTS5 relevance-ranked), `source` (platform filter), `category` (computed category filter), `date_range`, `sort_order` (`newest` / `oldest`, with relevance ordering available when omitted on searches), `limit` (default 24), `offset`. All optional; omit `q` to list recent records. Each item includes the record `id` usable with the endpoints above.
 
 ---
 

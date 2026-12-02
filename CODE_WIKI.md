@@ -2,7 +2,7 @@
 
 > 本文档为 [Vidsight](https://github.com/chuanyue98/vidsight) 项目的结构化代码百科，涵盖项目整体架构、主要模块职责、关键类与函数说明、依赖关系以及项目运行方式。
 >
-> 版本基准：仓库当前主分支（前端 V2.4.2），后端 Python ≥ 3.10。
+> 本文是前端 V2.4.2 时期的架构快照，不保证与当前源码一致。当前启动方式见 [README](README.md)，接口契约见 [Agent API](docs/agent-api.md)。
 
 ---
 

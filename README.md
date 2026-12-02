@@ -23,7 +23,7 @@ Vidsight 是一个本地运行的多平台内容获取、转写和总结工具�
 ./install_local_deps.sh        # 安装 uv（缺失时）、Python 与 npm 依赖；ffmpeg 需自行安装，脚本会检测并提示
 
 # 2. 启动后端（端口 8527）
-uv run uvicorn web.app:app --host 127.0.0.1 --port 8527
+uv run --group playwright uvicorn web.app:app --host 127.0.0.1 --port 8527
 
 # 3. 启动前端开发服务器（端口 5173，热更新）
 npm run dev
@@ -49,7 +49,7 @@ npm run dev
 
 ### 环境变量
 
-启动前检查 `.env`，至少需要 LLM API Key (`DEEPSEEK_API_KEY` 或等) 用于总结功能。完整变量见下方 [配置](#配置) 节。
+Web 服务启动时会读取项目根目录的 `.env`，已导出的环境变量优先。使用 LLM 总结时，可在设置页填写服务和 Key，也可为默认 DeepSeek 服务设置 `DEEPSEEK_API_KEY`。不配置 LLM Key 也能提取、转写并生成本地抽取式摘要。完整变量见下方 [配置](#配置) 节。
 
 ## 功能
 
@@ -65,6 +65,8 @@ npm run dev
 - **本地归档与知识库**：把视频、音频、图片、弹幕等原始资源保存到本机，提供 SQLite FTS5 全文搜索、批量删除与记录回看。
 
 ## 快速开始
+
+本地开发推荐 Python 3.12、Node.js 24（与 CI 一致），并准备 `ffmpeg`。在 Windows 上可使用 WSL 运行下列 Bash 脚本。
 
 安装本地依赖：
 
@@ -107,7 +109,7 @@ Vite 默认运行在 `http://127.0.0.1:5173`，并把 `/api` 和 `/static` 代�
 npm run build
 ```
 
-构建产物输出到 `web/static/`（未提交进 git），由 `./serve` 托管；`./serve` 每次启动都会自动重新构建一次（很快，~200ms），保证跑的是最新前端代码，不需要手动执行 `npm run build`。
+构建产物输出到 `web/static/`，其中生成的 `index.html` 和 `assets/` 不提交到 Git。`./serve` 在有 npm 时自动重新构建；没有 npm 时只能使用已有的构建产物。
 
 ## CLI
 
@@ -117,6 +119,7 @@ npm run build
 ./vidsight summarize --output summary.md 'https://www.bilibili.com/video/BV...'
 ./vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
 ./vidsight summarize meeting.mp3 --local-only
+./vidsight extract 'https://www.xiaohongshu.com/explore/abc123' --format markdown
 ./vidsight transcribe lecture.mp4 --format srt -o lecture.srt
 ./vidsight list --json
 ./vidsight search '关键词'
@@ -129,8 +132,7 @@ npm run build
 抖音的 web 接口需要 `a_bogus` 签名，用户主页本身也是 JS 反爬壳，无法用普通 HTTP 抓取。Vidsight 用可选的无头浏览器（Playwright）方案解决：让 Chromium 运行抖音自己的 JS 建立可信会话，再从页面内部翻页拉取完整视频列表（2026-08 实测可用，无需逆向签名算法）。
 
 ```bash
-uv sync --group playwright
-uv run python -m playwright install chromium   # 一次性下载浏览器内核（~150MB）
+uv run --group playwright python -m playwright install chromium   # 一次性下载浏览器内核（~150MB）
 ```
 
 之后在首页直接粘贴抖音用户主页链接（会自动识别为列表，无需手动切换模式），即可看到该用户的全部视频并勾选批量解析；“提取视频文案”页面也支持同样的列表-勾选-批量提取流程。未安装时使用该功能会给出明确的安装提示，不影响其它功能。
@@ -162,7 +164,7 @@ npx skills add https://github.com/chuanyue98/vidsight/tree/main/skills/vidsight
 
 skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询 → 取结果）与运行中的 `./serve` 实例通信。相关环境变量：
 
-- `VIDSIGHT_BASE_URL`：Vidsight 实例地址，默认 `http://127.0.0.1:8527`（agent 侧设置）。
+- `VIDSIGHT_BASE_URL`：Vidsight 实例地址，默认 `http://127.0.0.1:8527`（agent 侧设置）。独立 CLI 也读取这个变量，但优先使用 `VIDSIGHT_SERVER_URL`。
 - `VIDSIGHT_AGENT_TOKEN`：可选的 Bearer 鉴权 token。服务端设置后，agent 侧需配置相同值；不设置则跳过鉴权，适合纯本机使用。
 
 安装后直接对 AI 助手说："用 vidsight 总结这个视频 https://www.bilibili.com/video/BV..."。
@@ -179,10 +181,10 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `VIDSIGHT_ASR_DEVICE` | `auto` | Faster Whisper 运行设备 |
 | `VIDSIGHT_ASR_COMPUTE_TYPE` | `auto` | Faster Whisper compute type |
 | `DEEPSEEK_API_KEY` | 无 | 默认 DeepSeek API Base 的服务端兜底 LLM Key（仅在未自定义 `api_base` 时使用） |
-| `OPENAI_API_KEY` | 无 | CLI `ask` / `summarize` 对自定义 OpenAI 兼容 `api_base` 的 Key 回退 |
+| `OPENAI_API_KEY` | 无 | CLI `ask` / `summarize` 使用 OpenAI 官方 HTTPS API 时的 Key。自定义服务地址请显式提供 `--api-key` |
 | `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
 | `VIDSIGHT_AGENT_TOKEN` | 无 | 可选的 Agent API (`/api/agent/*`) Bearer 鉴权 token |
-| `VIDSIGHT_BASE_URL` / `VIDSIGHT_SERVER_URL` | `http://127.0.0.1:8527` | CLI 与 Agent Skill 连接运行中服务端的地址（`VIDSIGHT_SERVER_URL` 优先） |
+| `VIDSIGHT_BASE_URL` / `VIDSIGHT_SERVER_URL` | `http://127.0.0.1:8527` | Agent Skill 读取 `VIDSIGHT_BASE_URL`；CLI 两者都读，优先使用 `VIDSIGHT_SERVER_URL` |
 | `VIDSIGHT_MODELS_DIR` | `models/` | 本地 ASR 模型库目录（可覆盖） |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
@@ -243,7 +245,17 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 - 内容库使用 SQLite，默认文件是 `library.db`。
 - 本地归档默认保存到 `data/archives/`。
 - 后端把归档目录挂载为 `/static/archives/...`。
-- 如果设置了 `VIDSIGHT_ARCHIVE_DIR`，服务启动时会使用新的归档目录。
+- 如果设置了 `VIDSIGHT_ARCHIVE_DIR`，服务启动时会使用配置的归档目录。
+- 旧记录继续使用已保存的归档链接。新归档按完整记录 ID 分目录，视频保留原容器扩展名。单条删除和批量删除会清理对应的新式目录。旧式目录可能被多条记录共用，这两种删除操作会保留它们。「清空内容库」仍会删除整个内容库及归档目录下的所有子目录。
+- 要一次下载多条记录，在内容库点「批量管理」，勾选记录，选 Markdown、纯文本、SRT 或 VTT，再点「导出 ZIP」。压缩包中每条记录一个所选格式的文件（Markdown 是摘要，纯文本是原文或转写）。**不打包原始视频、音频或图片，也不会更改本地归档。**
+
+## 笔记同步
+
+可选功能。需要时在「设置 → 归档与同步」配置 Notion 或飞书，然后在记录工作台点「同步笔记」，把摘要发送到指定的笔记服务。也可以开启「解析完成后自动同步笔记」。如果不配置目标，解析和内容库仍可正常使用。
+
+同一条记录向同一目标同步相同的导出内容时，Vidsight 会复用已保存的链接。导出内容或目标变化时会创建新文档，保留旧文档和在远端做的编辑。多个目标部分失败后，重试会复用此前成功目标的链接。
+
+旧版本没有保存同步链接，升级后首次同步可能再创建一份。远端已创建文档但请求中断，或飞书创建后写入正文失败时，该目标仍可能留下未登记的文档。Notion 和飞书目前分别最多同步 99 块和 50 块，超出的部分保留在本地记录中。
 
 ## Docker 部署
 
@@ -253,9 +265,9 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 docker compose up --build -d
 ```
 
-镜像分两阶段构建：先用 Node 镜像编译前端（`web/static/` 不提交进 git，构建时现场生成），再拷进基于 `python:3.12-slim`、内置 `ffmpeg`、通过 `uv sync --frozen` 安装锁定依赖的运行时镜像。
+镜像分两阶段构建：先用 Node 24 镜像编译前端，再把生成的文件拷进基于 `python:3.12-slim`、内置 `ffmpeg`、通过 `uv sync --frozen` 安装锁定依赖的运行时镜像。
 
-端口默认只绑定宿主机本地回环（`127.0.0.1:8527`），在服务器本机访问 `http://127.0.0.1:8527`。这是刻意的安全默认：Docker 发布端口会绕过 UFW 等系统防火墙，直接映射 `8527:8527` 在有公网 IP 的机器上等于公网裸奔。需要从其他设备访问时，把 `docker-compose.yml` 的 ports 改为 `"8527:8527"`，并按下文「暴露边界」加防护（VPN / 反向代理 + 认证）。
+端口默认只绑定宿主机本地回环（`127.0.0.1:8527`），请在运行容器的电脑上访问 `http://127.0.0.1:8527`。Docker 发布端口可能绕过 UFW 等系统防火墙；保持回环绑定，不要直接开放 8527。
 
 ### 后续更新
 
@@ -275,11 +287,7 @@ docker image prune -f   # 可选：清理旧镜像层
 
 ### 暴露边界
 
-Vidsight 是单用户工作台，**自身没有登录和用户隔离**：能访问到端口的人可以读写整个内容库、发起分析（消耗 CPU 与配置的 Key）。不要把 8527 端口直接暴露公网，建议：
-
-- 首选 Tailscale/WireGuard 等 VPN，公网零暴露；
-- 或仅在局域网内使用（防火墙不放行）；
-- 必须走公网域名时，前置一层认证（如 Cloudflare Access、反向代理 + Basic Auth）并启用 HTTPS。
+Vidsight 目前面向本机单用户，**不提供全站登录或用户隔离**。能访问到端口的人可以读写内容库、发起分析，并消耗计算资源及所配置 API Key 的额度。保持默认的回环绑定；`VIDSIGHT_AGENT_TOKEN` 不替代全站认证。
 
 服务端会对所有写操作（POST/PUT/PATCH/DELETE）校验请求的 `Origin`/`Referer` 是否与自己看到的 `Host` 一致，不一致直接拒绝——用来挡跨站表单/CSRF 触发的写操作。如果前置了反向代理，务必确保代理把原始 `Host`（或至少一致的值）转发给后端（如 nginx 的 `proxy_set_header Host $host`），否则正常的同源请求也会被误判为跨域而拒绝。
 
@@ -307,8 +315,8 @@ npm run build
 
 CI 会运行：
 
-- `uv run ruff check . --select F,E9,I`
-- `uv run pytest --cov --cov-report=term --cov-report=html`
+- `uv run --no-sync ruff check .`
+- `uv run --no-sync pytest --cov=cli --cov=core --cov=platforms --cov=web --cov-report=term --cov-report=html`
 - `npm ci`
 - `npm run lint`
 - `npm run typecheck`
@@ -317,7 +325,7 @@ CI 会运行：
 
 ## 开发提示
 
-- `web/static/` 不提交进 git；`./serve` 每次启动都会自动重新构建前端，Docker 构建时也会自动编译，改完 `frontend/src/` 不需要手动 build 或提交产物。
+- `web/static/index.html` 和 `web/static/assets/` 是构建产物，不提交到 Git；`./serve`（有 npm 时）和 Docker 构建会自动编译。
 - 修改平台解析逻辑时，优先在 `platforms/` 增加适配器测试或 fixture。
 - 修改分析流程时，优先保持 `AnalysisService` 的 URL 分析和本地上传路径行为一致。
 - 本项目默认面向本地运行；如果要部署到局域网或公网，需要重新评估 API Key、Cookie 和归档文件的暴露边界。

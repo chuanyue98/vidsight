@@ -42,7 +42,7 @@ npm run format     # Prettier
 
 1. Run `uv run pytest && npm run test` — all must pass
 2. Run `uv run ruff check . && npm run lint && npm run typecheck` — 0 errors expected
-3. `web/static/` (the frontend build) is gitignored, not committed — `./serve` and the Dockerfile build it themselves, so there's nothing to build-and-commit here anymore
+3. `web/static/index.html` and `web/static/assets/` are generated and gitignored. `./serve` and Docker build them; don't commit build output.
 
 ## Commit Conventions
 

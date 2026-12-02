@@ -83,17 +83,20 @@ The request payload maps to `AnalyzeRequest` in Pydantic. Key fields include:
 | `key_point_count`| integer | `0` | Expected number of key points to extract (`0` lets the model decide, typically 5–10). |
 | `show_emoji` | boolean | `false` | Instructs the LLM whether to include emojis in key points. |
 | `sync_on_complete`| boolean| `false` | Automatically trigger note synchronization (Notion/Obsidian/Feishu) on completion. |
-| `force` | boolean | `false` | When `false` and the library already has a record whose `source_url` is exactly this URL, reuse that record instead of analyzing again (see [Duplicate Submissions](#duplicate-submissions)). Set `true` to always run a fresh analysis. |
+| `extract_only` | boolean | `false` | Save raw metadata, native text/subtitles, and media links without ASR, OCR, or LLM summarization. The saved record has `summary.mode: "raw"`. |
+| `model_modality` | string | `"auto"` | Choose `auto`, `text`, `vision`, or `video` for the summarization model. |
+| `enable_ocr` | boolean | `true` | Allow automatic OCR on extracted images during full analysis. |
+| `force` | boolean | `false` | Bypass reuse and run the requested analysis or extraction again. See [Duplicate Submissions](#duplicate-submissions). |
 
 Other accepted parameters (all optional, same meaning as the server-side `AnalyzeRequest` schema):
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `force_asr` | boolean | `false` | Ignore any subtitles the source provides and transcribe locally with ASR. |
+| `force_asr` | boolean | `false` | Skip source subtitles and use the configured ASR backend. |
 | `max_input_chars` | integer | `20000` | Maximum transcript characters sent to the LLM (range 100–200000). Longer input uses chunked map-reduce summarization; at most 60 chunks are processed. |
 | `chunk_chars` | integer | `7000` | Chunk size used when the transcript is summarized in pieces (range 10–50000). |
 | `request_timeout` | float | `60` | Timeout in seconds for each LLM HTTP request (range 1–600). |
-| `keep_files` | boolean | `false` | Accepted for compatibility; currently only the standalone CLI transcription workflow retains intermediate files. The Web/Agent analysis workflow does not implement this flag. |
+| `keep_files` | boolean | `false` | Accepted for compatibility; only standalone `vidsight summarize --keep-files` retains intermediate files. The Web/Agent analysis workflow does not implement this flag. |
 | `zhihu_cookies` | string | `""` | Cookie string for fetching Zhihu content that requires a login. |
 | `notion_api_key`, `notion_parent_id`, `obsidian_vault_path`, `feishu_app_id`, `feishu_app_secret`, `feishu_folder_token` | string | `""` | Credentials/targets used by `sync_on_complete`. Same semantics as `/analyze/local`. |
 
@@ -128,11 +131,11 @@ Other accepted parameters (all optional, same meaning as the server-side `Analyz
   ```
 
 #### Duplicate Submissions
-Before queuing work, the server looks for an existing record whose stored `source_url` is exactly equal to the submitted `url` (after trimming whitespace; only `http://` / `https://` URLs are considered). The lookup is offline: it does not resolve the URL to a platform ID over the network, so it only catches exact repeats. A URL with different tracking parameters, a short link, or a different bilibili `?p=` page is treated as new content and analyzed normally.
+Before queuing URL work, the server looks up the stored `source_url` after trimming whitespace. For URLs without a query or fragment it also checks trailing-slash variants. Short links and changes to query parameters can miss this initial lookup. Once a queued job resolves the platform ID, it may still find a record to reuse.
 
-- If a match is found and `force` is not `true`, no transcription or LLM call happens. A job is created already in `status: "done"` with the existing `record_id`, and `reused: true` is returned. Polling it works the same as any finished job.
-- Otherwise (no match, or `force: true`), a normal analysis job is queued and `reused: false` is returned.
-- Local-file uploads are deduplicated by their SHA-256 content hash unless `force: true` is supplied.
+- Full analysis skips raw records and failed summaries during reuse. With `extract_only: true`, a valid saved raw or summarized record can satisfy the request.
+- If the initial lookup finds a reusable record, the server creates a `done` job with the existing `record_id` and returns `reused: true`. A queued job returns `reused: false` at submission.
+- Either `force: true` or `force_asr: true` bypasses URL reuse. Local-file uploads are deduplicated by their SHA-256 content hash unless `force: true` is supplied.
 
 To re-run an analysis of a URL that is already in the library, send `"force": true`. The web UI also reuses existing results by default; its explicit "重新解析" action always forces a fresh run through a separate endpoint (`POST /api/analyses/{id}/reanalyze`).
 
@@ -306,6 +309,24 @@ Answers a question using only the record's transcript. Requires an LLM key, eith
 
 ---
 
+## Raw Extraction and On-Demand Processing
+
+### Extract a URL
+
+`POST /api/agent/extract` returns the extracted result in the same request. The JSON body requires `url`. `include_ocr`, `save_to_library`, `allow_archive`, and `force` all default to `false`. Use `include_ocr: true` to request OCR during extraction. Media archiving requires `save_to_library: true`. This endpoint uses the Agent Token rules above and does not run ASR or an LLM.
+
+The response includes `extracted`, `saved_id`, and `reused`. With `save_to_library: true` it also includes `record`. A freshly saved extraction has `summary.mode: "raw"`. With saving enabled and `force: false`, the server can reuse a valid raw or summarized record. `force: true` reruns extraction and can refresh a raw record, but never replaces an existing summary. When a summary is protected this way, `extracted` contains the fresh extraction while `record` contains the saved result and `reused` is `true`.
+
+### Run OCR on a saved record
+
+`POST /api/analyses/{record_id}/ocr` accepts an optional JSON body with `max_images` (default `10`, range `1`–`30`). It updates the stored blocks and transcript when text is recognized and returns `status`, `ocr_text`, `blocks`, and `transcript`. Existing timed subtitles retain their timestamps. A successful response may contain empty `ocr_text` when no text was recognized.
+
+### Summarize a saved record
+
+`POST /api/analyses/{record_id}/resummarize` accepts JSON settings such as `use_llm`, `api_base`, `api_key`, `model`, `model_modality`, and `custom_prompt`. It uses the saved transcript and compatible image or archived media inputs. It returns `{"status": "ok", "summary": {...}}` and persists the new summary while retaining stored ASR metadata. A record with no usable text or media returns `400`.
+
+---
+
 ## Two Summarization Modes
 
 The Agent API supports two distinct workflows depending on which system does the heavy lifting for synthesis:
@@ -314,7 +335,7 @@ The Agent API supports two distinct workflows depending on which system does the
 Use this mode when the consuming agent wants to synthesize and format the transcript itself, using its own prompts, style, and context.
 - **Workflow**:
   1. Submit with `"use_llm": false`.
-  2. Vidsight fetches the video info, downloads audio, and executes local ASR transcription.
+  2. Vidsight reads native text/subtitles when available, or uses the configured ASR backend if needed and permitted. It stores the transcript with a local extractive summary and does not call a summarization LLM.
   3. Once job is `done`, the agent pulls `/api/analyses/{record_id}/export/text`.
   4. The agent processes the raw transcript using its own internal model.
 - **Benefits**: Saves LLM tokens on the Vidsight side; gives the consuming agent full control over the summary format, style, and tone.
