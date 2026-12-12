@@ -1,35 +1,8 @@
 from __future__ import annotations
 
 import sys
-import textwrap
 
-HELP = """\
-usage: vidsight <command> [options]
-
-Commands:
-  summarize    Summarize a supported video link or transcript
-  transcribe   Extract transcript or generate ASR subtitles for video/audio without LLM
-  extract      Extract raw platform content (no ASR, no LLM)
-  search       Search analyses via FTS5 trigram full-text search in library.db
-  list         List stored video and audio analyses from library.db
-  export       Export a stored analysis to Markdown, SRT, WebVTT, or Text format
-  ask          Ask contextual questions about a stored video/audio analysis
-  download     Download a supported video link
-  models       Manage the local ASR model store (list/install/remove/verify)
-
-Examples:
-  vidsight summarize 'https://www.bilibili.com/video/BV...'
-  vidsight summarize local_meeting.mp3
-  vidsight extract 'https://www.xiaohongshu.com/explore/abc123' --format json
-  vidsight transcribe lecture.mp4 --format srt -o lecture.srt
-  vidsight list
-  vidsight search "machine learning"
-  vidsight export <id> markdown -o note.md
-  vidsight ask <id> "What are the main findings?"
-  vidsight download 'https://www.bilibili.com/video/BV...' -o downloads
-  vidsight models list
-  vidsight models install --all
-"""
+from cli.guide import show_help
 
 
 def summarize_main(argv: list[str] | None = None) -> int:
@@ -78,12 +51,23 @@ def extract_main(argv: list[str] | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None and hasattr(sys.stdout, 'reconfigure') and not sys.stdout.isatty():
+        # Agent processes on Windows decode redirected CLI output as UTF-8.
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     args = list(sys.argv[1:] if argv is None else argv)
-    if not args or args[0] in {"-h", "--help", "help", "--"}:
-        print(textwrap.dedent(HELP), end="")
-        return 0
+    if not args or args[0] == '--':
+        return show_help([])
+    if args[0] in {'-h', '--help', 'help'}:
+        return show_help(args[1:])
+    if args[:2] == ['models', 'help'] or args == ['models']:
+        return show_help(['models', *args[2:]])
+    if '--' not in args and '--json' in args and ('--help' in args or '-h' in args):
+        return show_help(args)
 
     command = args.pop(0)
+    if command == 'agent':
+        from cli.agent import main as agent_main
+        return agent_main(args)
     dispatch = {
         "summarize": summarize_main,
         "transcribe": transcribe_main,
@@ -98,7 +82,14 @@ def main(argv: list[str] | None = None) -> int:
     handler = dispatch.get(command)
     if handler is not None:
         try:
+            if not any(arg in {'-h', '--help'} for arg in args):
+                from core.runtime import RuntimeConfig, load_project_env
+                load_project_env(cli=True)
+                RuntimeConfig.current()
             return handler(args)
+        except (RuntimeError, OSError) as exc:
+            print(f'运行失败：{exc}', file=sys.stderr)
+            return 1
         except KeyboardInterrupt:
             print("已中断。", file=sys.stderr)
             return 130

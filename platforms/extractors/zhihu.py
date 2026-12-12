@@ -21,6 +21,7 @@ from core.net import (
     read_limited_response_bytes,
     url_has_domain,
 )
+from core.platform_errors import PlatformError
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
@@ -282,8 +283,10 @@ def fetch_page(url: str, raw_cookies: str | None = None) -> tuple[str, str]:
         charset = exc.headers.get_content_charset() if exc.headers else None
         body = decode_text_bytes(body_bytes, charset)
         if exc.code == 403 and "zh-zse-ck" in body:
-            raise VideoSummaryError("抓取知乎页面失败: HTTP 403。当前网络触发了知乎 JS 反爬挑战，需要浏览器登录态或换网络后再试。") from exc
-        raise VideoSummaryError(f"抓取知乎页面失败: HTTP {exc.code}。知乎可能需要登录态或触发了反爬验证。") from exc
+            raise PlatformError(
+                "verification_required", "抓取知乎页面失败: HTTP 403。当前请求触发了知乎安全验证。"
+            ) from exc
+        raise VideoSummaryError(f"抓取知乎页面失败: HTTP {exc.code}。") from exc
     except urllib.error.URLError as exc:
         raise VideoSummaryError(f"抓取知乎页面失败: {exc.reason}") from exc
     except VideoSummaryError:

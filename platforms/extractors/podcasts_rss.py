@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import urllib.error
 import urllib.parse
 from typing import Any
 
@@ -10,6 +11,7 @@ import feedparser
 
 from core import VideoSummaryError, clean_text
 from core.net import check_url_safety, url_has_domain
+from core.platform_errors import PlatformError, classify_platform_error
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import html_to_blocks as rich_html_to_blocks
@@ -22,9 +24,10 @@ from ..media_helpers import (
 )
 from .webpage import build_document_item
 
-_APPLE_PODCAST_ID_RE = re.compile(r"/id(\d+)")
+_APPLE_PODCAST_ID_RE = re.compile(r"/id([0-9]+)/?$")
 _AUDIO_ENCLOSURE_EXTS = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac")
 _MAX_COLLECTION_ITEMS = 50
+_MAX_APPLE_LOOKUP_ITEMS = 200
 
 
 def _normalize_feed_url(url: str) -> str:
@@ -76,8 +79,7 @@ def match(url: str) -> bool:
 def match_collection(url: str) -> bool:
     if _match_apple_podcasts(url):
         parsed = urllib.parse.urlparse(url)
-        qs = urllib.parse.parse_qs(parsed.query)
-        return not (qs.get("i") and qs["i"][0].strip())
+        return "i" not in urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
     return _match_rss(url)
 
 
@@ -305,53 +307,129 @@ def _parse_apple_podcast_ids(url: str) -> tuple[str, str | None]:
     if not m:
         raise VideoSummaryError("未能从 Apple Podcasts 链接中解析节目 ID。")
     pid = m.group(1)
-    qs = urllib.parse.parse_qs(parsed.query)
-    eid = (qs.get("i") or [None])[0]
-    if isinstance(eid, str):
-        eid = eid.strip() or None
-    return pid, eid
+    ids = urllib.parse.parse_qs(parsed.query, keep_blank_values=True).get("i")
+    if ids is None:
+        return pid, None
+    if len(ids) != 1 or not re.fullmatch(r"[0-9]+", ids[0]):
+        raise VideoSummaryError("Apple Podcasts 单集 ID 无效，请检查链接中的 i 参数。")
+    return pid, ids[0]
+
+
+def _itunes_results(item_id: str, *, limit: int | None = None) -> list[dict[str, Any]]:
+    api_url = f"https://itunes.apple.com/lookup?id={item_id}&entity=podcastEpisode"
+    if limit:
+        api_url += f"&limit={limit}"
+    payload = fetch_json_api(api_url)
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        raise VideoSummaryError("Apple Podcasts 查询未返回有效的结果列表。")
+    return [item for item in results if isinstance(item, dict)]
+
+
+def _is_itunes_episode(item: dict[str, Any]) -> bool:
+    return item.get("wrapperType") == "podcastEpisode" or item.get("kind") == "podcast-episode"
 
 
 def _lookup_itunes_podcast(pid: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    api_url = f"https://itunes.apple.com/lookup?id={urllib.parse.quote(pid)}&entity=podcastEpisode&limit=50"
-    payload = fetch_json_api(api_url)
-    results = payload.get("results") if isinstance(payload, dict) else None
-    if not isinstance(results, list) or not results:
-        raise VideoSummaryError(f"未在 Apple Podcasts 找到节目 id{pid}。")
-
     show: dict[str, Any] = {}
     episodes: list[dict[str, Any]] = []
-    for item in results:
-        if not isinstance(item, dict):
-            continue
-        wtype = item.get("wrapperType")
-        kind = item.get("kind")
-        if wtype == "collection" or kind == "podcast":
-            show = item
-        elif wtype == "podcastEpisode" or kind == "podcast-episode":
-            episodes.append(item)
+    for item in _itunes_results(pid, limit=_MAX_COLLECTION_ITEMS):
+        if _is_itunes_episode(item):
+            if re.fullmatch(r"[0-9]+", str(item.get("trackId"))):
+                episodes.append(item)
+        elif item.get("wrapperType") == "collection" or item.get("kind") == "podcast":
+            if all(str(item.get(key, pid)) == pid for key in ("collectionId", "trackId")):
+                show = item
+    # A show-scoped response can omit collectionId on the nested episodes.
+    episodes = [
+        ep for ep in episodes if str(ep.get("collectionId", pid if show else None)) == pid
+    ]
     return show, episodes
+
+
+def _exact_apple_episode(
+    results: list[dict[str, Any]], pid: str, eid: str
+) -> dict[str, Any] | None:
+    # A standalone lookup is not scoped to the show. Require both IDs explicitly.
+    for ep in results:
+        if not _is_itunes_episode(ep) or str(ep.get("trackId")) != eid:
+            continue
+        if str(ep.get("collectionId")) != pid:
+            raise VideoSummaryError("Apple Podcasts 单集与节目 ID 不匹配或缺少节目 ID，无法确认归属。")
+        return ep
+    return None
+
+
+def _apple_audio_url(ep: dict[str, Any]) -> str:
+    price = ep.get("trackPrice")
+    restricted = ("isSubscriptionOnly", "isSubscriberOnly", "requiresSubscription")
+    if (isinstance(price, (int, float)) and price > 0) or any(ep.get(k) is True for k in restricted):
+        raise VideoSummaryError("Apple Podcasts 标明该单集有价格或付费订阅限制，未取得公开完整音频。")
+    if ep.get("isPreview") is True:
+        raise PlatformError("preview_only", "Apple Podcasts 将该条目标为预览，未取得公开完整音频。")
+    if ep.get("episodeContentType", "audio") != "audio":
+        return ""
+    # previewUrl alone is not evidence of a full episode.
+    url = ep.get("episodeUrl")
+    return url.strip() if isinstance(url, str) else ""
+
+
+def _matches_apple_entry(entry: Any, pid: str, eid: str, episode_guid: str) -> bool:
+    guid = str(entry.get("id") or entry.get("guid") or "").strip()
+    if episode_guid and guid and guid != episode_guid:
+        return False
+    matched = guid == episode_guid if episode_guid else guid in (eid, f"ep-{eid}")
+    # GUIDs may themselves be Apple permalinks. Ignore unrelated sites' ?i= parameters.
+    for link in (guid, str(entry.get("link") or "")):
+        try:
+            if not _match_apple_podcasts(link):
+                continue
+            link_pid, link_eid = _parse_apple_podcast_ids(link)
+        except (ValueError, VideoSummaryError):
+            return False
+        if link_pid != pid or (link_eid and link_eid != eid):
+            return False
+        matched = matched or link_eid == eid
+    return matched
 
 
 def _extract_apple_podcast(url: str) -> ContentItem:
     pid, eid = _parse_apple_podcast_ids(url)
     show, episodes = _lookup_itunes_podcast(pid)
 
-    show_name = clean_text(str(show.get("collectionName") or show.get("trackName") or "")) or f"Apple Podcasts #{pid}"
-    artist = clean_text(str(show.get("artistName") or "")) or show_name
-    show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"), safe_only=True)
-    feed_url = str(show.get("feedUrl") or "").strip()
-
-    target_ep: dict[str, Any] | None = None
+    lookup_limit = _MAX_COLLECTION_ITEMS
+    lookup_error: Exception | None = None
     if eid:
-        target_ep = next((ep for ep in episodes if str(ep.get("trackId")) == str(eid)), None)
-    elif episodes:
-        target_ep = episodes[0]
+        target_ep = next((ep for ep in episodes if str(ep["trackId"]) == eid), {})
+        if not _apple_audio_url(target_ep):
+            try:
+                direct = _exact_apple_episode(_itunes_results(eid), pid, eid)
+                if direct:
+                    target_ep = {**target_ep, **direct}
+                elif not target_ep and len(episodes) + bool(show) >= lookup_limit:
+                    # Apple may return zero standalone results even for public episodes.
+                    lookup_limit = _MAX_APPLE_LOOKUP_ITEMS
+                    expanded = _itunes_results(pid, limit=lookup_limit)
+                    target_ep = _exact_apple_episode(expanded, pid, eid) or {}
+            except (VideoSummaryError, TimeoutError, ConnectionError, urllib.error.URLError) as exc:
+                if classify_platform_error(exc).code not in ("timeout", "network_error"):
+                    raise
+                # Keep any known GUID and preview URL while checking the show's RSS.
+                lookup_error = exc
+    elif show or episodes:
+        target_ep = episodes[0] if episodes else {}
+    else:
+        raise VideoSummaryError(f"未在 Apple Podcasts 找到节目 id{pid}。")
 
-    if target_ep and target_ep.get("episodeUrl"):
-        audio_url = str(target_ep["episodeUrl"]).strip()
+    name = show.get("collectionName") or show.get("trackName") or target_ep.get("collectionName")
+    show_name = clean_text(str(name or "")) or f"Apple Podcasts #{pid}"
+    artist = clean_text(str(show.get("artistName") or target_ep.get("artistName") or "")) or show_name
+    show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"), safe_only=True)
+    feed_url = str(show.get("feedUrl") or target_ep.get("feedUrl") or "").strip()
+
+    if audio_url := _apple_audio_url(target_ep):
         check_url_safety(audio_url)
-        ep_id = str(target_ep.get("trackId") or eid or pid)
+        ep_id = str(target_ep["trackId"])
         ep_title = clean_text(str(target_ep.get("trackName") or "")) or show_name
         notes_raw = str(target_ep.get("description") or target_ep.get("shortDescription") or "")
         blocks = rich_html_to_blocks(notes_raw) if "<" in notes_raw else (
@@ -365,7 +443,7 @@ def _extract_apple_podcast(url: str) -> ContentItem:
             else None
         )
         pic = upgrade_https(target_ep.get("artworkUrl600") or target_ep.get("artworkUrl160"), safe_only=True) or show_artwork
-        source_url = f"https://podcasts.apple.com/podcast/id{pid}?i={ep_id}" if ep_id != pid else url
+        source_url = f"https://podcasts.apple.com/podcast/id{pid}?i={ep_id}"
 
         info = ContentInfo(
             title=ep_title,
@@ -389,42 +467,52 @@ def _extract_apple_podcast(url: str) -> ContentItem:
             requires_asr=True,
         )
 
-    # Fallback to podcast RSS feedUrl if episode wasn't in iTunes top 50 or lacks episodeUrl
     if feed_url:
         check_url_safety(feed_url)
         parsed, final_feed_url = _fetch_parsed_feed(feed_url)
-        feed = getattr(parsed, "feed", {}) or {}
-        entries = parsed.entries
-        chosen_entry = entries[0] if entries and not eid else None
         if eid:
-            for entry in entries:
-                entry_id = str(entry.get("id") or "").strip()
-                link = urllib.parse.urlsplit(str(entry.get("link") or ""))
-                if entry_id in (eid, f"ep-{eid}") or eid in urllib.parse.parse_qs(link.query).get("i", []):
-                    chosen_entry = entry
-                    break
-            if chosen_entry is None and target_ep and target_ep.get("trackName"):
-                target_title = clean_text(str(target_ep["trackName"])).casefold()
-                matches = [
-                    entry for entry in entries
-                    if clean_text(str(entry.get("title") or "")).casefold() == target_title
-                ]
-                if len(matches) == 1:
-                    chosen_entry = matches[0]
-        if chosen_entry is None:
-            raise VideoSummaryError("Apple Podcasts 的 RSS 中未找到指定单集。")
-        item = _rss_entry_to_item(chosen_entry, feed, final_feed_url)
-        item.platform = "apple_podcasts"
-        if not item.info.pic:
-            item.info.pic = show_artwork
-        return item
+            guid = str(target_ep.get("episodeGuid") or "").strip()
+            matches = [entry for entry in parsed.entries if _matches_apple_entry(entry, pid, eid, guid)]
+            if len(matches) > 1:
+                raise VideoSummaryError("Apple Podcasts 的 RSS 中有多个匹配条目，无法确认指定单集。")
+            chosen_entry = matches[0] if matches else None
+        else:
+            chosen_entry = parsed.entries[0]
+        if chosen_entry is not None:
+            enclosure = _entry_audio_enclosure(chosen_entry, final_feed_url)
+            if not enclosure:
+                raise VideoSummaryError("Apple Podcasts 的 RSS 条目未提供公开音频，不能只提取单集说明。")
+            if enclosure == target_ep.get("previewUrl"):
+                raise PlatformError("preview_only", "RSS 音频地址与单集预览相同，无法确认是完整音频。")
+            item = _rss_entry_to_item(chosen_entry, parsed.feed, final_feed_url)
+            item.platform = "apple_podcasts"
+            item.info.pic = item.info.pic or show_artwork
+            if eid:
+                item.info.external_id = eid
+                item.info.metadata.update(podcast_id=pid, episode_id=eid)
+                item.source_url = f"https://podcasts.apple.com/podcast/id{pid}?i={eid}"
+                item.embed_url = item.info.embed_url = item.source_url
+            return item
 
-    raise VideoSummaryError("未能从 Apple Podcasts 获取单集音频地址。")
+    if target_ep.get("previewUrl"):
+        raise PlatformError("preview_only", "Apple Podcasts 仅提供了单集预览，未取得公开完整音频。")
+    if lookup_error is not None:
+        raise lookup_error
+    if eid and not target_ep:
+        raise VideoSummaryError(
+            f"Apple Podcasts 的近期列表（最多 {lookup_limit} 条）、单集查询和可用的公开 RSS "
+            f"中未找到指定单集 {eid}。链接可能已失效，或该集已不再公开。"
+        )
+    raise VideoSummaryError("未能从 Apple Podcasts 或公开 RSS 取得该单集的完整音频地址。")
 
 
 def _extract_apple_podcast_collection(url: str) -> list[dict[str, Any]]:
-    pid, _ = _parse_apple_podcast_ids(url)
+    pid, eid = _parse_apple_podcast_ids(url)
+    if eid:
+        raise VideoSummaryError("Apple Podcasts 单集链接不能作为节目合集提取。")
     show, episodes = _lookup_itunes_podcast(pid)
+    if not show and not episodes:
+        raise VideoSummaryError(f"未在 Apple Podcasts 找到节目 id{pid}。")
     show_artwork = upgrade_https(show.get("artworkUrl600") or show.get("artworkUrl100"), safe_only=True)
     feed_url = str(show.get("feedUrl") or "").strip()
 

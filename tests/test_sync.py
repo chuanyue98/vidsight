@@ -309,7 +309,7 @@ def _mock_response(body):
     return response
 
 
-def test_partial_success_retry_only_creates_failed_target(db_path):
+def test_partial_success_retry_resumes_failed_target(db_path):
     req = SyncRequest(
         notion_api_key="notion-secret-123", notion_parent_id="abcd-ef01",
         feishu_app_id="cli_test", feishu_app_secret="feishu-secret-456", feishu_folder_token="private-folder-token",
@@ -317,7 +317,6 @@ def test_partial_success_retry_only_creates_failed_target(db_path):
     notion_url = "https://www.notion.so/page1"
     token = {"code": 0, "tenant_access_token": "issued-tenant-token"}
     first_doc = {"code": 0, "data": {"document": {"document_id": "first-doc"}}}
-    retry_doc = {"code": 0, "data": {"document": {"document_id": "retry-doc"}}}
     failed_append = {"code": 20001, "msg": "feishu-secret-456 issued-tenant-token"}
 
     with patch("urllib.request.urlopen") as open_url:
@@ -344,10 +343,11 @@ def test_partial_success_retry_only_creates_failed_target(db_path):
             "feishu_app_id": " cli_test ", "feishu_folder_token": " private-folder-token ",
         })
         open_url.reset_mock()
-        open_url.side_effect = list(map(_mock_response, [token, retry_doc, {"code": 0}]))
-        expected = {"notion": notion_url, "feishu": "https://open.feishu.cn/docx/retry-doc"}
+        open_url.side_effect = list(map(_mock_response, [token, {"code": 0}]))
+        expected = {"notion": notion_url, "feishu": "https://open.feishu.cn/docx/first-doc"}
         assert sync_analysis("aid1", retry, db_path) == expected
-        assert open_url.call_count == 3
+        assert open_url.call_count == 2
+        assert open_url.call_args.args[0].full_url.endswith("/first-doc/blocks/first-doc/children")
 
         open_url.reset_mock()
         open_url.side_effect = AssertionError("cache hit must not make a network request")
@@ -366,10 +366,10 @@ def test_versions_track_only_content_actually_sent(platform, title_limit, db_pat
     req = SyncRequest(notion_api_key="key", notion_parent_id="parent") if platform == "notion" else SyncRequest(
         feishu_app_id="app", feishu_app_secret="secret",
     )
-    links = [f"https://example.com/{platform}/page{i}" for i in (1, 2)]
+    links = [f"https://example.com/{platform}/page{i}" for i in range(4)]
     title_prefix = "T" * title_limit
     overview = "Overview"
-    key_points = [f"Point {i}" for i in range(70)]
+    key_points = [f"Point {i}" for i in range(170)]
 
     def set_content(title, summary):
         with closing(sqlite3.connect(db_path)) as conn, conn:
@@ -378,15 +378,15 @@ def test_versions_track_only_content_actually_sent(platform, title_limit, db_pat
     set_content(title_prefix, {"overview": overview, "key_points": key_points})
     with patch(f"web.sync.sync_to_{platform}", side_effect=links) as create:
         assert sync_analysis("aid1", req, db_path) == {platform: links[0]}
-        set_content(title_prefix + " beyond exported title", {
-            "overview": overview, "key_points": key_points + ["beyond exported blocks"], "other": "ignored",
-        })
-        assert sync_analysis("aid1", req, db_path) == {platform: links[0]}
-        set_content(title_prefix, {"overview": "New overview", "key_points": key_points})
+        set_content(title_prefix + " extra title", {"overview": overview, "key_points": key_points})
         assert sync_analysis("aid1", req, db_path) == {platform: links[1]}
-        set_content(title_prefix, {"key_points": key_points, "overview": overview})
+        set_content(title_prefix, {"overview": overview, "key_points": key_points + ["last batch"]})
+        assert sync_analysis("aid1", req, db_path) == {platform: links[2]}
+        set_content(title_prefix, {"overview": "New overview", "key_points": key_points})
+        assert sync_analysis("aid1", req, db_path) == {platform: links[3]}
+        set_content(title_prefix, {"key_points": key_points, "overview": overview, "other": "ignored"})
         assert sync_analysis("aid1", req, db_path) == {platform: links[0]}
-        assert create.call_count == 2
+        assert create.call_count == 4
 
 
 @pytest.mark.parametrize("field, new_value", [
@@ -459,7 +459,7 @@ def test_concurrent_sync_reuses_first_success(db_path):
             assert second_requested.wait(5)
             # No write transaction may be held by the first sync while its remote call is in flight.
             with closing(sqlite3.connect(db_path, timeout=0.2)) as conn, conn:
-                conn.execute("UPDATE analyses SET plain_text='edited' WHERE id='aid1'")
+                conn.execute("UPDATE analyses SET plain_text='edited' WHERE id='aid2'")
         finally:
             release_remote.set()
         assert first.result(5) == second.result(5) == {"notion": url}

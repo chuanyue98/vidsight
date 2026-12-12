@@ -5,6 +5,9 @@ import { getActiveProvider } from "../lib/api.js";
 import { notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
 import { useAppStore } from "../stores/app.js";
 import VidsightEmpty from "./VidsightEmpty.vue";
+import PlatformSupport from "./PlatformSupport.vue";
+
+const showPlatforms = ref(false);
 
 const store = useAppStore();
 const props = defineProps({
@@ -46,7 +49,8 @@ const SOURCE_CHIPS = [
   { label: "B站", url: "https://www.bilibili.com/" },
   { label: "YouTube", url: "https://www.youtube.com/" },
   { label: "抖音", url: "https://www.douyin.com/" },
-  { label: "小红书", url: "https://www.xiaohongshu.com/" },
+  { label: "小宇宙", url: "https://www.xiaoyuzhoufm.com/" },
+  { label: "少数派", url: "https://sspai.com/" },
 ];
 
 const recentItems = computed(() => props.items.slice(0, 3));
@@ -173,9 +177,9 @@ function onFileChange() {
       </button>
     </div>
     <span class="vs-eyebrow">新建解析</span>
-    <h1>把任意内容，<br>变成可检索的知识。</h1>
+    <h1>把读过、听过的内容，<br>变成可检索的知识。</h1>
     <p class="lead">
-      粘贴任意平台链接（视频 / 播客 / 文章 / 社媒动态，支持 B站、YouTube、抖音、小红书、微博、小宇宙、GitHub 等），或上传本地文件。vidsight 会转写、分段，并生成可追问的结构化总结。
+      粘贴免登录可读的文章、帖子、视频或播客链接，也可以上传本地文件。优先提取正文和原生字幕，音视频缺少字幕时可转写。
     </p>
 
     <div
@@ -248,7 +252,20 @@ function onFileChange() {
       >
         {{ chip.label }}
       </button>
+      <button
+        type="button"
+        class="vs-btn sm ghost"
+        :aria-expanded="showPlatforms"
+        @click="showPlatforms = !showPlatforms"
+      >
+        {{ showPlatforms ? "收起平台支持" : "查看平台支持" }}
+      </button>
     </div>
+    <PlatformSupport
+      v-if="showPlatforms"
+      active
+      style="margin-top: 14px;"
+    />
 
     <div
       id="home-drop-zone"

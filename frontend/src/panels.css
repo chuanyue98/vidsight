@@ -214,6 +214,8 @@
     top: calc(100% + 8px);
     right: 0;
     min-width: 168px;
+    max-height: calc(100dvh - 145px);
+    overflow-y: auto;
     padding: 5px;
     border-radius: 8px;
     background: var(--ink-2);
@@ -749,10 +751,7 @@
 }
 
 /* ── Mobile bottom navigation ─────────────────────────────────────── */
-/* On narrow viewports the sidebar is hidden (see the 720px rule below),
-   so we surface a fixed bottom nav with the four primary destinations.
-   The desktop sidebar is replaced, not duplicated — these buttons route
-   to the same showScreen() handlers the sidebar uses. */
+/* Mobile navigation replaces the sidebar at phone width. */
 .vs-mobile-nav {
   display: none;
 }
@@ -773,7 +772,7 @@
     right: 0;
     z-index: 70;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     background: var(--ink-2);
     border-top: 1px solid var(--line);
     padding: 6px 4px calc(env(safe-area-inset-bottom, 0px) + 6px);

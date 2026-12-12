@@ -34,6 +34,13 @@ npm run dev
 
 > 生产模式：直接运行 `./serve`（自动构建前端 + 启动后端，单端口 8527）。
 
+### 日常使用和测试共用同一份代码
+
+- 平时用 `http://127.0.0.1:8527`。从项目根目录启动，继续使用原有的 `library.db` 和 `data/archives/`，或已配置的路径。重新构建前端不会重置内容库。重要改动前可在「设置 → 备份与恢复」下载备份，另存到项目目录以外。
+- `uv run --no-sync python -m pytest` 使用临时存储；前端 `npm test` 使用内存中的浏览器存储。不要用日常服务测试新增、删除或恢复记录。
+- 手动测网页时，使用已构建的前端（需要时先 `npm run build`），然后运行 `uv run --no-sync python -m web.sandbox`。用无痕窗口打开终端显示的随机本机地址，确认顶部有「临时测试库」再操作。每次新建空库、归档和模型目录，不加载项目 `.env`。`Ctrl+C` 正常停止后移除临时目录。不要在测试窗口配置个人密钥、同步目标或外部写入路径；临时目录不隔离网络、浏览器站点设置和手工下载到其他位置的文件。
+- **单独运行 `npm run dev` 并不会切换数据库**：5173 默认代理至日常服务。调试前端写操作时，请先将 `VIDSIGHT_API_TARGET` 指向本次临时服务的地址，再启动 Vite，并使用独立的浏览器会话。
+
 ### 需要关注的关键文件
 
 | 文件 | 用途 |
@@ -60,9 +67,10 @@ Web 服务启动时会读取项目根目录的 `.env`，已导出的环境变量
 - **列表/合集批量导入**：首页粘贴集合链接自动识别，支持抖音用户主页、知乎收藏夹、小红书主页、小宇宙播客主页、Apple 播客节目主页以及 RSS / Atom 订阅源列表勾选批量导入。
 - **多模态阅读与播放器**：支持本地音视频上传与 `faster-whisper`/`funasr`/云端 ASR 转写；支持 `<audio>` 播客音频播放 card、原生视频/安全嵌入播放器；图文与文章按原文顺序保留标题、段落、代码块、引用块、图片与短文自动 OCR。
 - **总结与导出**：支持结构化总结、关键词、章节/目录、原文细读，以及字幕（SRT/VTT）、纯文本和 Markdown 导出。
-- **基于上下文的智能问答**：依据当前记录的转写或正文内容回答提问。
-- **播放器同步**：原文细读支持逐句点击跳转音视频播放器并随进度高亮当前句；LLM 亮点和章节引用真实时间戳（`[mm:ss]`）可点击跳转。
-- **本地归档与知识库**：把视频、音频、图片、弹幕等原始资源保存到本机，提供 SQLite FTS5 全文搜索、批量删除与记录回看。
+- **智能问答**：工作台支持对单条记录提问。内容库的「跨记录问答」先在本机检索原文，可勾选来源生成带编号引用的回答。
+- **任务中心**：查看排队和运行进度、暂停或继续排队、取消任务、重试符合条件的失败任务。断网后可重新连接。
+- **播放器同步**：点击原文句子或章节时间戳可跳转播放，播放时高亮当前句。浏览器在本地记住最近 100 条记录的原文阅读位置和原生音视频播放进度，第三方嵌入播放器不支持断点续播。
+- **本地归档与知识库**：归档音视频、图片和弹幕，支持全文搜索、中文双字检索、命中高亮、收藏、置顶、标签、文件夹、批量整理和备份恢复。
 
 ## 快速开始
 
@@ -113,6 +121,40 @@ npm run build
 
 ## CLI
 
+### 从帮助菜单选择命令
+
+在开发目录运行 `uv run --no-sync vidsight --help`，或在已激活的虚拟环境中直接用 `vidsight`。总菜单按任务列出命令，最前面是临时读取和保存摘要两种用法。
+
+```bash
+vidsight help agent             # 等同于 vidsight agent --help
+vidsight help models install    # 查看子命令，不会安装模型
+vidsight help --json            # 读取命令目录和示例
+vidsight help agent --json      # 读取参数定义、互斥关系、回答字段说明和退出码
+```
+
+程序可以读取 `examples[].argv`，用实际链接或文件路径替换 `INPUT`，按参数数组调用。若从其他目录运行，把首项 `vidsight` 替换为可执行文件的绝对路径。`help` 只展示说明，无需先启动服务、配置密钥或安装 Skill。
+
+### 让 Agent 总结一条视频
+
+在已安装依赖的开发目录中，使用 `uv run --no-sync vidsight agent`。也可以直接调用项目的 `.venv/Scripts/vidsight.exe`（Windows）或 `.venv/bin/vidsight`（macOS 和 Linux）。不需要先启动 Web 服务。把用户输入作为单独的进程参数传给 CLI，避免拼接成 shell 命令。对于包含引号和特殊字符的分享文本，推荐用 `-` 从标准输入读取 UTF-8 文本。
+
+```bash
+# 由 Agent 阅读转写并自行总结，不调用摘要模型，不写个人库
+uv run --no-sync vidsight agent "公开链接或本地视频路径" --no-llm --include-transcript --no-save
+
+# 在内容库保留记录，返回结构化摘要、记录 ID 和是否复用
+uv run --no-sync vidsight agent "链接或平台分享文本"
+uv run --no-sync vidsight agent "会议录音.mp3" --require-llm --prompt "提炼结论和待办"
+uv run --no-sync vidsight agent "字幕.srt" --no-llm
+```
+
+- 一次处理一个输入。`agent` 直接调用本地分析服务。默认按 URL、解析后的分 P 记录 ID 或文件内容哈希复用有效摘要。显式指定 `--bullets N` 时只复用要点数量设置匹配的结果。`--force` 会重新分析，`--prompt` 也会重新生成。`--no-save` 使用临时内容库和归档，跳过已有记录。模型缓存仍沿用本地配置，首次转写可能下载模型。`--no-asr` 关闭语音转写。
+- 默认使用 DeepSeek 官方接口对应的 `DEEPSEEK_API_KEY`。也可用 `--api-base https://api.openai.com/v1 --model <模型名>` 配合 `OPENAI_API_KEY`。命令读取进程环境和开发目录 `.env` 中的相关配置，无法读取网页中保存的密钥。默认没有匹配密钥时使用本地抽取。指定 `--require-llm`、`--model` 或 `--prompt` 时必须有匹配的密钥，否则返回 `llm_unavailable` 并保留已有记录。`--no-llm` 禁用摘要模型调用，仍可复用已有摘要。需要本地语音处理时可显式指定 `--asr-backend faster-whisper`。
+- 标准输出只返回一行 UTF-8 JSON，日志走标准错误。成功时 `version=1`、`ok=true`，检查 `summary.mode`、`summary.overview`、`summary.key_points`、`saved`、`record_id`、`reused`。`summary.truncated_input=true` 表示只总结了部分原文，旧记录缺少信息时为 `null`。`--include-transcript` 额外返回 `transcript` 字符串。失败时 `ok=false`，使用 `error.code` 和 `error.message`。退出码 `0` 表示成功，`1` 表示运行失败，`2` 表示输入或配置问题，`130` 表示用户中断。不要在平台限制或模型失败时自动重复提交。
+- `--db-path` 不接受空值或纯空白，路径相对于调用者当前目录，`agent` 会在指定数据库旁使用同名加 `.archives` 的归档目录。普通 `summarize --json` 保持与 `summarize --format json` 一致，只返回摘要。旧命令仍支持自动发现服务，设置了数据库路径或使用临时测试环境时跳过自动发现。
+
+### 其他命令
+
 ```bash
 ./vidsight summarize 'https://www.bilibili.com/video/BV...'
 ./vidsight summarize --asr-model small 'https://www.bilibili.com/video/BV...'
@@ -127,15 +169,24 @@ npm run build
 ./vidsight ask '<record-id>' '主要结论是什么？'
 ```
 
-### 抖音用户主页导入（可选功能）
+### 免登录提取与平台支持
 
-抖音的 web 接口需要 `a_bogus` 签名，用户主页本身也是 JS 反爬壳，无法用普通 HTTP 抓取。Vidsight 用可选的无头浏览器（Playwright）方案解决：让 Chromium 运行抖音自己的 JS 建立可信会话，再从页面内部翻页拉取完整视频列表（2026-08 实测可用，无需逆向签名算法）。
+首页点「查看平台支持」，或打开「设置 → 平台支持」。可以按平台名搜索，筛选图文、字幕或歌词、音视频、需浏览器和受限样本。清单来自[公开平台抽测](docs/public-platform-smoke-2026-12-12.md)，仅描述当时的样本。搜索在本地完成，打开面板或重新检查只请求本机的 `GET /api/platforms/browser`，检查 Playwright 和浏览器文件，不启动浏览器或向平台发送链接。
+
+- 优先使用公开文章、单条帖子、带原生字幕的视频或公开播客单集。仅提取不会自动转写。节目说明和媒体链接无法替代逐字稿。
+- 发现明确的预览、会员限制或验证页时，会提示原因。指定 Apple Podcasts 单集必须能核对归属，找不到时不会返回其他集。已有记录不会自动重新提取。
+
+### 浏览器提取（可选功能）
+
+安装 Playwright 后，匿名访问优先使用配套 Chromium。仅当其可执行文件缺失时，才尝试常见安装位置下的 Chrome、Edge。每次访问使用新上下文，不打开个人浏览器资料。需要配套 Chromium 时可执行以下命令。
 
 ```bash
-uv run --group playwright python -m playwright install chromium   # 一次性下载浏览器内核（~150MB）
+uv run --group playwright python -m playwright install chromium
 ```
 
-之后在首页直接粘贴抖音用户主页链接（会自动识别为列表，无需手动切换模式），即可看到该用户的全部视频并勾选批量解析；“提取视频文案”页面也支持同样的列表-勾选-批量提取流程。未安装时使用该功能会给出明确的安装提示，不影响其它功能。
+用 `--group playwright` 启动服务或运行 CLI，以启用浏览器依赖。公开页面回退最多复用两个 Chromium 工作进程，每次请求使用隔离的浏览器上下文，空闲 60 秒后释放资源。不同平台能提供的正文、原生字幕、图片和媒体链接不同。遇到登录要求、安全验证或限流时，任务中心会提示原因，公开提取无法保证获得受限内容。
+
+平台回归默认使用离线样本。若要主动访问 Threads、Instagram、今日头条和 Hacker News 的公开样本，可设置 `VIDSIGHT_LIVE_PLATFORM_SMOKE=1`，运行 `uv run --group playwright python -m pytest -q tests/test_platform_regression.py -k live_public`。
 
 ### 模型管理（ASR 模型库）
 
@@ -162,7 +213,7 @@ uv run --group playwright python -m playwright install chromium   # 一次性下
 npx skills add https://github.com/chuanyue98/vidsight/tree/main/skills/vidsight
 ```
 
-skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询 → 取结果）与运行中的 `./serve` 实例通信。相关环境变量：
+本地单条总结可直接用上面的 `agent` 命令。本仓库的 [Skill](skills/vidsight/SKILL.md) 包含 CLI 调用说明，已安装的旧版 Skill 不会自动更新。远程实例、后台任务可使用 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询 → 取结果），需要运行中的服务。相关环境变量如下。
 
 - `VIDSIGHT_BASE_URL`：Vidsight 实例地址，默认 `http://127.0.0.1:8527`（agent 侧设置）。独立 CLI 也读取这个变量，但优先使用 `VIDSIGHT_SERVER_URL`。
 - `VIDSIGHT_AGENT_TOKEN`：可选的 Bearer 鉴权 token。服务端设置后，agent 侧需配置相同值；不设置则跳过鉴权，适合纯本机使用。
@@ -183,12 +234,28 @@ skill 通过 [Agent API](docs/agent-api.md)（`/api/agent/*`，提交 → 轮询
 | `DEEPSEEK_API_KEY` | 无 | 默认 DeepSeek API Base 的服务端兜底 LLM Key（仅在未自定义 `api_base` 时使用） |
 | `OPENAI_API_KEY` | 无 | CLI `ask` / `summarize` 使用 OpenAI 官方 HTTPS API 时的 Key。自定义服务地址请显式提供 `--api-key` |
 | `ASR_API_KEY` | 无 | 云端 ASR（见下）的服务端兜底 Key，仅当客户端未填 Key 且未自定义 ASR API Base 时使用；客户端一旦自定义了 ASR API Base，必须自带 Key，服务端不会把这个兜底 Key 转发给自定义地址 |
+| `VIDSIGHT_AGENT_MAX_JOBS` | `2` | 同时运行的后台分析任务数 |
+| `VIDSIGHT_AGENT_MAX_QUEUE` | `20` | 等待名额，含暂停任务，设为 `0` 可禁用等待队列 |
+| `VIDSIGHT_LOCAL_ASR_MAX_WORKERS` | `1` | 每个进程的本地分析转写并发上限，取消后仍在运行的线程继续占用名额 |
+| `VIDSIGHT_ARCHIVE_MAX_WORKERS` | `2` | 每个进程的后台媒体归档并发上限，独立于转写 |
+| `VIDSIGHT_SUMMARY_WORKERS` | `8` | 单进程共享的摘要并发上限，可设为 1–16 |
+| `VIDSIGHT_EMBEDDING_DIR` | 无 | 本地语义检索模型目录，需有 `model.onnx` 和 `tokenizer.json` |
 | `VIDSIGHT_AGENT_TOKEN` | 无 | 可选的 Agent API (`/api/agent/*`) Bearer 鉴权 token |
 | `VIDSIGHT_BASE_URL` / `VIDSIGHT_SERVER_URL` | `http://127.0.0.1:8527` | Agent Skill 读取 `VIDSIGHT_BASE_URL`；CLI 两者都读，优先使用 `VIDSIGHT_SERVER_URL` |
 | `VIDSIGHT_MODELS_DIR` | `models/` | 本地 ASR 模型库目录（可覆盖） |
 | `VIDSIGHT_API_TARGET` | `http://127.0.0.1:8527` | Vite 开发代理目标 |
 
-Web 设置页（侧边栏 ⚙，独立 `/settings` 屏）按分组配置：模型服务（API Base/Key、模型、温度）、转写 ASR（开关、后端、模型、语言）、总结偏好（LLM 总结开关、要点条数 `0`=自动 5-10 条、emoji、自定义总结要求）、平台 Cookie（知乎）、归档与笔记同步（原始数据归档、Notion/Obsidian/飞书、完成后自动同步）。所有配置保存在浏览器 localStorage，随请求携带。
+Web 设置页可配置模型服务、转写、总结偏好、平台 Cookie、归档与笔记同步。浏览器将这些配置保存在 localStorage，按功能随请求发送。「备份与恢复」可单独导出内容库。
+
+### 任务、摘要和跨记录问答
+
+- 从桌面侧栏或手机底栏打开「任务中心」。相同输入和配置的在途任务会合并。队列满时返回 HTTP 429，等已有任务完成后再提交。只有排队中的任务可以暂停，继续时排到队尾。取消时已保存的结果会保留，后续摘要分段、重试和合并会停止。已经发出的模型请求仍可能计费，本地 ASR 线程可能需要一些时间释放资源。
+- 同一浏览器多个标签页中，批量队列由一个窗口执行。刷新时若尚未收到任务编号，队列会暂停，请先到任务中心核对，再决定是否重试。
+- 任务调度使用单服务进程。SQLite 保留约 7 天任务历史，不保存请求密钥或 Cookie。部分不含凭据的链接任务可在同一进程内约 1 小时内直接重试。服务重启后，已保存记录的收尾任务显示完成，其他未完成任务需重新提交。上传任务可能需要重新选择文件。
+- 长内容按顺序分段、分级合并。最多处理 60 段，超出时工作台会提示截断。失败后 15 分钟内，同进程重试可复用已成功的中间摘要。展开「查看模型用量」可看调用、耗时及服务商实际返回的 Token 统计。
+- 模型返回无效摘要时保留原记录。在工作台「更多 → 摘要历史」可预览并恢复最近 20 个旧版本，恢复不改动原文或媒体。删除记录会同时删除其历史。
+- 在「内容库 → 跨记录问答」输入问题并点击「查找原文」，这一步只在本机检索。可选用本地 ONNX 模型对最多 128 个候选片段重新排序，需安装 `onnxruntime` 和 `tokenizers` 并设置 `VIDSIGHT_EMBEDDING_DIR`。不会自动下载模型，未配置时使用关键词和中文双字匹配。
+- 确认勾选的来源后，点击生成回答才会将问题和所选片段发给配置的模型。点击编号可回到原记录。未配置密钥、请求失败或引用编号无效时，页面显示本地摘录。
 
 ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云端 ASR：云端后端调用任意 OpenAI 兼容的 `/audio/transcriptions` 接口（填写 API Base、API Key、模型名，例如 `whisper-1`），免去本地部署 ASR 模型。
 
@@ -200,7 +267,7 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 .
 ├── serve                      # Web 服务启动入口
 ├── vidsight                   # CLI 启动入口
-├── cli/                       # CLI 入口（summarize/download/transcribe/ask/list/search/export/models）
+├── cli/                       # CLI 入口（agent/summarize/download/transcribe/ask/list/search/export/models）
 ├── core/                      # 转写、下载、模型库、摘要、导出等共享逻辑
 │   └── models_store.py        # 统一 ASR 模型管理与完整性校验
 ├── platforms/                 # 各平台内容解析适配器
@@ -242,12 +309,19 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 
 ## 数据和归档
 
-- 内容库使用 SQLite，默认文件是 `library.db`。
+- SQLite 默认文件是项目根目录的 `library.db`。环境变量里的相对数据库、模型、归档路径均按项目根目录解析。若过去从其他目录启动并在当地保留过 `library.db`，用绝对路径指定 `VIDSIGHT_DB_PATH` 可继续使用那份库。不会自动合并多个库。
+- 数据库通过 `PRAGMA user_version` 管理结构版本。现有库需要变更表、索引或触发器时，先在同目录创建并校验 `库文件名.pre-v旧版本-to-v新版本-随机串.sqlite3`。快照失败停止升级，事务失败回滚，遇到更高版本拒绝打开。新库和结构已匹配的旧库无需快照。首次升级要留足磁盘空间，快照含未加密内容，需自行妥善保管。快照不含媒体，重要资料建议另存完整备份。
 - 本地归档默认保存到 `data/archives/`。
 - 后端把归档目录挂载为 `/static/archives/...`。
 - 如果设置了 `VIDSIGHT_ARCHIVE_DIR`，服务启动时会使用配置的归档目录。
 - 旧记录继续使用已保存的归档链接。新归档按完整记录 ID 分目录，视频保留原容器扩展名。单条删除和批量删除会清理对应的新式目录。旧式目录可能被多条记录共用，这两种删除操作会保留它们。「清空内容库」仍会删除整个内容库及归档目录下的所有子目录。
 - 要一次下载多条记录，在内容库点「批量管理」，勾选记录，选 Markdown、纯文本、SRT 或 VTT，再点「导出 ZIP」。压缩包中每条记录一个所选格式的文件（Markdown 是摘要，纯文本是原文或转写）。**不打包原始视频、音频或图片，也不会更改本地归档。**
+
+## 内容库备份与恢复
+
+在「设置 → 备份与恢复」下载 ZIP，可选打包本地归档。旧式目录只打包记录明确引用且能确认归属的媒体，备份中的链接会改用新版目录，不修改原库。若下载或预览提示有归档引用未打包，请保留原归档并核对缺失文件。备份包括记录、转写、摘要及历史版本、收藏、置顶、文件夹和标签。浏览器配置、任务和远端同步状态及链接不随包迁移。备份包**未加密**，可能包含私人原文和媒体，请妥善保管。
+
+仅选择可信的原始备份包，点击「验证并预览」，检查新增和跳过数量后再点「确认合并」。已有 ID 的记录及其归档会一起跳过，同名文件不会被覆盖。预览有效期 15 分钟，合并计划变化时需重新预览。整包上限 1 GiB，记录数据上限 256 MiB，单行上限 8 MiB，最多 10 万条记录和 8192 个文件。
 
 ## 笔记同步
 
@@ -255,7 +329,9 @@ ASR 后端可选本地 `faster-whisper`（默认）、本地 `funasr`，或云�
 
 同一条记录向同一目标同步相同的导出内容时，Vidsight 会复用已保存的链接。导出内容或目标变化时会创建新文档，保留旧文档和在远端做的编辑。多个目标部分失败后，重试会复用此前成功目标的链接。
 
-旧版本没有保存同步链接，升级后首次同步可能再创建一份。远端已创建文档但请求中断，或飞书创建后写入正文失败时，该目标仍可能留下未登记的文档。Notion 和飞书目前分别最多同步 99 块和 50 块，超出的部分保留在本地记录中。
+Notion 每批最多写入 99 块，飞书每批最多写入 50 块，长笔记自动分批。全部批次确认后才登记成功。失败后重试会从检查点继续。遇到响应超时等结果不明的情况，程序先核对远端已写内容，无法确认时会停止追加，避免重复。若创建成功却没收到文档 ID，远端仍可能留下未登记文档。升级前的旧链接可能对应截断内容，首次同步可能创建新文档。
+
+修改标题、原文、来源链接或摘要会将此前的同步状态标记为待同步。若只有部分目标写入成功，工作台会显示已成功的目标及失败原因。
 
 ## Docker 部署
 

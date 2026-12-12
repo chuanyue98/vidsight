@@ -5,17 +5,32 @@ import http.client
 import json
 import logging
 import math
-import os
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextvars import copy_context
 from typing import Any
 
 from core import VideoSummaryError, build_document_outline, summarize
 from platforms.base import ContentInfo
 from web.schemas import DEFAULT_API_BASE, AnalyzeRequest
+from web.summary_runtime import (
+    check_summary_cancelled,
+    current_run,
+    measure_summary,
+    partial_key,
+    summary_cancel_event,
+    summary_slot,
+    worker_limit,
+)
+from web.summary_schema import (
+    LOCAL_OVERVIEW_NOTICE,
+    is_valid_summary,
+    model_summary,
+    normalize_summary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,13 +53,20 @@ def normalize_api_base(api_base: str) -> str:
     return value
 
 
+def _object_start(text: str) -> int:
+    # Fences and prose may precede the JSON. Never unwrap the first element
+    # of a top-level array, even when an introduction precedes its '['.
+    first = re.search(r"[\[{]", text)
+    if first is None or first.group() != "{":
+        raise ValueError("expected a JSON object")
+    return first.start()
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
-    start = cleaned.find("{")
-    if start == -1:
-        raise ValueError("no json object found")
+    start = _object_start(cleaned)
     end = cleaned.rfind("}")
     if end > start:
         try:
@@ -103,7 +125,12 @@ def _backoff_sleep(attempt: int, retry_after: str | None) -> None:
         delay = -1.0
     if not math.isfinite(delay) or delay < 0:
         delay = 2**attempt
-    time.sleep(min(delay, 30))
+    delay = min(delay, 30)
+    cancel = summary_cancel_event.get()
+    if cancel is None:
+        time.sleep(delay)
+    elif cancel.wait(delay):
+        check_summary_cancelled()
 
 
 def openai_chat_completion(
@@ -133,10 +160,15 @@ def openai_chat_completion(
     )
 
     last_err: Exception | None = None
+    run = current_run.get()
     for attempt in range(max_retries + 1):
+        check_summary_cancelled()
+        if run is not None:
+            run.request(messages, attempt)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 res = json.loads(response.read().decode("utf-8"))
+            check_summary_cancelled()
             break
         except urllib.error.HTTPError as exc:
             transient = exc.code == 429 or 500 <= exc.code < 600
@@ -234,6 +266,10 @@ def openai_chat_completion(
             raise ValueError("missing text content")
         if not content.strip():
             raise ValueError("missing text content")
+        if run is not None:
+            run.response(content, res.get("usage"))
+            if res["choices"][0].get("finish_reason") in ("length", "content_filter"):
+                raise VideoSummaryError("模型摘要输出被截断或过滤，请检查 max_tokens 后重试。")
         return content
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         host = urllib.parse.urlparse(url).netloc
@@ -374,6 +410,60 @@ def _detect_input_modalities(
     return modalities
 
 
+def _summary_node(
+    prompt: str, kind: str, config: AnalyzeRequest, info: ContentInfo, *,
+    position: tuple[int, int] | None = None, media_inputs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Only intermediate results are eligible for retry; always regenerate the root."""
+    check_summary_cancelled()
+    run = current_run.get()
+    key = None
+    if run is not None and position is not None:
+        key = partial_key(config, position, prompt, kind, media_inputs)
+        cached = run.resume(key)
+        if cached is not None:
+            return cached
+    with summary_slot():
+        if media_inputs:
+            result = _call_llm_and_parse(prompt, kind, config, info, media_inputs=media_inputs)
+        else:
+            result = _call_llm_and_parse(prompt, kind, config, info)
+    # The low-level parser retains a raw diagnostic for older callers. It must
+    # never be fed to another model, returned as a success, or saved to the DB.
+    if "raw" in result:
+        raise VideoSummaryError("摘要生成失败：模型未返回有效 JSON，请检查 max_tokens 后重试。")
+    if run is not None and key is not None and is_valid_summary(result):
+        run.remember(key, result)
+    return result
+
+
+def _partial_text(partial: dict[str, Any]) -> str:
+    # Never send internal metadata or repeat the source title in every segment.
+    fields = ("overview", "key_points", "chapter_outline", "keywords", "action_items")
+    data = {k: partial[k] for k in fields if partial.get(k)}
+    if list(data) == ["overview"]:
+        return data["overview"]
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _merge_groups(partials: list[dict], budget: int) -> list[list[dict]]:
+    """Pack consecutive summaries. Oversized pairs share the budget to guarantee progress."""
+    groups = []
+    group: list[dict] = []
+    size = 0
+    for partial in partials:
+        cost = len(_partial_text(partial)) + len(f"【第 {len(group) + 1} 段总结】\n\n")
+        if len(group) >= 2 and size + cost > budget:
+            groups.append(group)
+            group = []
+            size = 0
+        group.append(partial)
+        size += cost
+    if group:
+        groups.append(group)
+    return groups
+
+
 def _summarize_long(
     info: ContentInfo,
     chunks: list[str],
@@ -381,54 +471,55 @@ def _summarize_long(
     *,
     media_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Map-reduce for transcripts longer than ``max_input_chars``.
+    """Map in parallel, then merge bounded groups in chronological order."""
+    run = current_run.get()
+    if run is not None:
+        run.counters["chunks"] = len(chunks)
 
-    Each chunk is summarized independently in parallel using a ThreadPoolExecutor,
-    preserving exact original chronological chunk order for the final merge call.
-    """
-    raw_env_workers = os.getenv("VIDSIGHT_SUMMARY_WORKERS", "8")
-    try:
-        max_env_workers = int(raw_env_workers)
-    except ValueError:
-        max_env_workers = 8
-    max_workers = min(len(chunks), max_env_workers) if chunks else 1
-    max_workers = max(1, max_workers)
+    def map_chunk(idx: int, chunk: str) -> dict[str, Any]:
+        check_summary_cancelled()
+        media = media_inputs if idx == 0 else None
+        prompt, kind = _build_summary_prompt(info, chunk, config, has_media_inputs=bool(media))
+        return _summary_node(prompt, kind, config, info, position=(0, idx), media_inputs=media)
 
-    partials: list[dict[str, Any]] = [None] * len(chunks)  # type: ignore
-
-    def _worker(idx: int, chunk: str) -> tuple[int, dict[str, Any]]:
-        # Attach media inputs only to the first chunk to avoid redundant token/payload cost.
-        if media_inputs and idx == 0:
-            prompt, kind_label = _build_summary_prompt(
-                info, chunk, config, has_media_inputs=True
-            )
-            res = _call_llm_and_parse(
-                prompt, kind_label, config, info, media_inputs=media_inputs
-            )
-        else:
-            prompt, kind_label = _build_summary_prompt(info, chunk, config)
-            res = _call_llm_and_parse(prompt, kind_label, config, info)
-        return idx, res
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(_worker, i, c) for i, c in enumerate(chunks)]
+    workers = max(1, min(len(chunks), worker_limit()))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = []
         try:
-            for f in concurrent.futures.as_completed(futures):
-                idx, res = f.result()
-                partials[idx] = res
+            for i, chunk in enumerate(chunks):
+                check_summary_cancelled()
+                futures.append(executor.submit(copy_context().run, map_chunk, i, chunk))
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
         except Exception:
-            for f in futures:
-                f.cancel()
+            for future in futures:
+                future.cancel()
             raise
+    partials = [future.result() for future in futures]
+    budget = _merge_budget(info, config)
+    level = 0
+    while True:
+        check_summary_cancelled()
+        level += 1
+        if run is not None:
+            run.counters["merge_rounds"] = level
+        groups = _merge_groups(partials, budget)
+        if len(groups) <= 1:
+            prompt, kind = _build_merge_prompt(info, partials, config)
+            return _summary_node(prompt, kind, config, info)
+        partials = []
+        for index, group in enumerate(groups):
+            if len(group) == 1:
+                partials.extend(group)
+                continue
+            prompt, kind = _build_merge_prompt(info, group, config)
+            partials.append(_summary_node(prompt, kind, config, info, position=(level, index)))
 
-    merge_prompt, kind_label = _build_merge_prompt(info, partials, config)
-    return _call_llm_and_parse(merge_prompt, kind_label, config, info)
 
-
-def _build_merge_prompt(
+def _merge_template(
     info: ContentInfo,
-    partials: list[dict[str, Any]],
     config: AnalyzeRequest,
+    combined: str,
 ) -> tuple[str, str]:
     additional_req = (
         f"\n用户自定义要求：{config.custom_prompt}" if config.custom_prompt.strip() else ""
@@ -446,12 +537,6 @@ def _build_merge_prompt(
     else:
         kind_label = "视频"
         kind_word = "视频"
-
-    parts = [
-        f"【第 {i} 段总结】\n{json.dumps(p, ensure_ascii=False, indent=2)}"
-        for i, p in enumerate(partials, 1)
-    ]
-    combined = "\n\n".join(parts)
 
     prompt = f"""以下是同一{kind_word}内容按时间顺序分多段分别生成的总结，请合并为一份统一、去重、连贯的结构化总结。
 标题：{info.title}
@@ -477,7 +562,38 @@ def _build_merge_prompt(
 5. `keywords` 提供 5-8 个标签。
 6. `action_items` 基于全部内容给出 3-5 条建议。{additional_req}
 """
+    # Leave at least half the request for evidence when metadata or instructions
+    # are very large, or the configured context is unusually small.
+    if len(prompt) - len(combined) > config.max_input_chars // 2:
+        compact = f"按时间顺序合并{kind_label}总结，去重，返回含overview、key_points的中文JSON。\n"
+        room = config.max_input_chars // 2 - len(compact)
+        prompt = compact + additional_req[:max(0, room - 1)] + "\n" + combined
     return prompt, kind_label
+
+
+def _merge_budget(info: ContentInfo, config: AnalyzeRequest) -> int:
+    template, _ = _merge_template(info, config, "")
+    return config.max_input_chars - len(template)
+
+
+def _build_merge_prompt(
+    info: ContentInfo, partials: list[dict[str, Any]], config: AnalyzeRequest
+) -> tuple[str, str]:
+    budget = _merge_budget(info, config)
+    headings = [f"【第 {i} 段总结】\n" for i in range(1, len(partials) + 1)]
+    bodies = [_partial_text(p) for p in partials]
+    available = budget - sum(map(len, headings)) - max(0, len(partials) - 1)
+    if sum(map(len, bodies)) > available:
+        # Even a single model response can exceed the next request's budget.
+        # Give both segments space, using prose rather than cutting JSON in half.
+        run = current_run.get()
+        if run is not None:
+            run.counters["compressed_merges"] += 1
+        share = max(1, available // len(partials))
+        bodies = ["\n".join([p.get("overview", ""), *p.get("key_points", [])])[:share]
+                  for p in partials]
+    combined = "\n".join(h + b for h, b in zip(headings, bodies))
+    return _merge_template(info, config, combined)
 
 
 def _build_summary_prompt(
@@ -588,6 +704,14 @@ def _build_summary_prompt(
     return merged_prompt, kind_label
 
 
+def _parse_summary_object(content: str) -> dict[str, Any]:
+    """Allow fences/preamble but never accept an array element or a truncated object."""
+    if not isinstance(content, str):
+        raise VideoSummaryError("模型摘要响应不是文本。")
+    start = _object_start(content)
+    return json.loads(content[start : content.rfind("}") + 1])
+
+
 def _call_llm_and_parse(
     merged_prompt: str,
     kind_label: str,
@@ -612,13 +736,17 @@ def _call_llm_and_parse(
         timeout=config.request_timeout,
     )
     try:
-        return extract_json_object(content)
-    except (json.JSONDecodeError, ValueError):
-        looks_like_json = content.lstrip().startswith("{")
+        parsed = _parse_summary_object(content)
+    except ValueError:
+        # Keep best-effort recovery for diagnostic callers only. Even a plausible
+        # repaired overview must not make a truncated answer persistable.
+        try:
+            repaired = extract_json_object(content)
+        except ValueError:
+            repaired = {}
         overview = (
             "摘要生成失败：模型未返回有效 JSON（可能被 max_tokens 截断，可调高后重试）。"
-            if looks_like_json
-            else content
+            if content.lstrip().startswith("{") else content
         )
         return {
             "title": info.title,
@@ -627,8 +755,10 @@ def _call_llm_and_parse(
             "chapter_outline": [],
             "keywords": [],
             "action_items": [],
+            **repaired,
             "raw": content,
         }
+    return model_summary(parsed, info.title)
 
 
 # Cap on partial summaries so an extremely long transcript (e.g. a multi-hour
@@ -644,44 +774,28 @@ def summarize_with_llm(
     *,
     media_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    if not (transcript_text or "").strip() and media_inputs:
-        merged_prompt, kind_label = _build_summary_prompt(
-            info, "", config, has_media_inputs=True
-        )
-        result = _call_llm_and_parse(
-            merged_prompt, kind_label, config, info, media_inputs=media_inputs
-        )
-        result["truncated_input"] = False
-        result["input_modalities"] = _detect_input_modalities(transcript_text, media_inputs)
-        return result
-
-    chunk_chars = max(1, min(config.chunk_chars, config.max_input_chars))
-    chunks = chunk_text(transcript_text, chunk_chars)
-    truncated_input = len(chunks) > MAX_SUMMARY_CHUNKS
-    if truncated_input:
-        logger.warning(
-            "Transcript produced %d chunks; summarizing the first %d to bound LLM calls.",
-            len(chunks),
-            MAX_SUMMARY_CHUNKS,
-        )
-        chunks = chunks[:MAX_SUMMARY_CHUNKS]
-    joined = "\n\n".join(chunks)
-    if len(joined) <= config.max_input_chars:
-        if media_inputs:
-            merged_prompt, kind_label = _build_summary_prompt(
-                info, joined, config, has_media_inputs=True
-            )
-            result = _call_llm_and_parse(
-                merged_prompt, kind_label, config, info, media_inputs=media_inputs
-            )
+    check_summary_cancelled()
+    text = (transcript_text or "").strip()
+    if not text and not media_inputs:
+        raise VideoSummaryError("没有可用于摘要的文本或媒体。")
+    truncated_input = False
+    with measure_summary() as run:
+        if len(text) <= config.max_input_chars:
+            prompt, kind = _build_summary_prompt(info, text, config, has_media_inputs=bool(media_inputs))
+            result = _summary_node(prompt, kind, config, info, media_inputs=media_inputs)
         else:
-            merged_prompt, kind_label = _build_summary_prompt(info, joined, config)
-            result = _call_llm_and_parse(merged_prompt, kind_label, config, info)
-    else:
-        if media_inputs:
+            chunk_chars = max(1, min(config.chunk_chars, config.max_input_chars))
+            chunks = chunk_text(text, chunk_chars)
+            truncated_input = len(chunks) > MAX_SUMMARY_CHUNKS
+            if truncated_input:
+                logger.warning(
+                    "Transcript produced %d chunks; summarizing the first %d to bound LLM calls.",
+                    len(chunks), MAX_SUMMARY_CHUNKS,
+                )
+                chunks = chunks[:MAX_SUMMARY_CHUNKS]
             result = _summarize_long(info, chunks, config, media_inputs=media_inputs)
-        else:
-            result = _summarize_long(info, chunks, config)
+        if run.counters["calls"] or run.counters["cache_hits"]:
+            result["llm_stats"] = run.snapshot()
     # Surfaced to the UI so an extremely long transcript reads as "summary covers
     # the first N chars" instead of silently answering as if nothing was dropped.
     result["truncated_input"] = truncated_input
@@ -777,16 +891,16 @@ def summarize_locally(
         chapter_outline = [
             {"timestamp": ts, "title": title, "summary": ""} for ts, title in local["outline"]
         ]
-    return {
+    return normalize_summary({
         "title": info.title,
-        "overview": "未配置 LLM 或未提供 API Key，已使用本地抽取式摘要。",
+        "overview": LOCAL_OVERVIEW_NOTICE,
         "key_points": local["bullets"],
         "chapter_outline": chapter_outline,
         "keywords": local["keywords"],
         "action_items": [],
         "summary_text": "\n".join(f"- {bullet}" for bullet in local["bullets"]),
         "mode": "local",
-    }
+    }, strict=True)
 
 
 def rewrite_summary(
@@ -796,8 +910,13 @@ def rewrite_summary(
     custom_prompt: str,
     config: Any,
 ) -> dict:
-    """Rewrite a summary using LLM under a requested style or custom prompt.
-    """
+    """Rewrite content without passing internal provenance to the model."""
+    current_summary = normalize_summary(current_summary, fallback_title=title)
+    if not is_valid_summary(current_summary):
+        raise VideoSummaryError("该记录没有可供改写的有效摘要。")
+    current_summary = {key: current_summary[key] for key in (
+        "title", "overview", "key_points", "chapter_outline", "keywords", "action_items"
+    ) if key in current_summary}
     style_prompts = {
         "concise": "极简风格，使用简短的要点，突出最核心的信息，过滤细枝末节。",
         "professional": "专业深入风格，使用严谨的行业术语，突出商业、技术或学术层面的深度逻辑与洞察。",
@@ -836,20 +955,23 @@ def rewrite_summary(
 """}
     ]
     
-    raw_response = openai_chat_completion(
-        api_base=config.api_base,
-        api_key=config.effective_api_key(),
-        model=config.model,
-        messages=messages,
-        temperature=config.temperature,
-        max_tokens=config.max_tokens,
-        timeout=config.request_timeout,
-    )
-    
-    try:
-        return extract_json_object(raw_response)
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise VideoSummaryError(f"模型改写后的响应无法解析为 JSON: {raw_response[:200]}") from exc
+    with measure_summary() as run, summary_slot():
+        raw_response = openai_chat_completion(
+            api_base=config.api_base,
+            api_key=config.effective_api_key(),
+            model=config.model,
+            messages=messages,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+            timeout=config.request_timeout,
+        )
+        try:
+            result = model_summary(_parse_summary_object(raw_response), title)
+        except ValueError as exc:
+            raise VideoSummaryError("模型改写后的响应无法解析为 JSON。") from exc
+        if run.counters["calls"]:
+            result["llm_stats"] = run.snapshot()
+        return result
 
 
 def _repair_truncated_json_list(text: str) -> str:
@@ -992,7 +1114,11 @@ def proofread_subtitles(
 
     proofread_lines: list[dict] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(chunks))) as pool:
-        for chunk_result in pool.map(lambda c: _proofread_chunk(system_prompt, c, config), chunks):
-            proofread_lines.extend(chunk_result)
+        futures = [
+            pool.submit(copy_context().run, _proofread_chunk, system_prompt, chunk, config)
+            for chunk in chunks
+        ]
+        for future in futures:
+            proofread_lines.extend(future.result())
     return proofread_lines
 

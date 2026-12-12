@@ -222,7 +222,7 @@ async function request(url, options, fallback, timeoutMs, readBody) {
       if (response.status === 401 && isAgentEndpoint(url)) {
         throw new Error("Agent Token 鉴权失败：请在服务端配置有效的 Agent Token 后重试。");
       }
-      throw new Error(await errorMessage(response, fallback));
+      throw Object.assign(new Error(await errorMessage(response, fallback)), { status: response.status });
     }
     return readBody ? await readBody(response) : response;
   } catch (err) {
@@ -269,7 +269,7 @@ export const listAnalyses = (params = {}) => {
 };
 
 export const getAnalysisDetail = (id) =>
-  fetchJson(`/api/analyses/${encodeURIComponent(id)}`);
+  fetchJson(`/api/analyses/${encodeURIComponent(id)}${String(id).includes("/") ? "/detail" : ""}`);
 
 export const askQuestion = (id, question, history = [], signal = undefined) => {
   const config = getAnalysisConfig();
@@ -317,7 +317,8 @@ export const syncAnalysis = (id, payload) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     },
-    "同步失败"
+    "同步失败",
+    300000,
   );
 
 

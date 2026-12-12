@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 
 from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import check_url_safety, url_has_domain
+from core.platform_errors import PlatformError
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import html_to_blocks as rich_html_to_blocks
@@ -198,6 +199,8 @@ def _safe_canonical(candidate: Any, fallback: str, *required_domains: str) -> tu
 
 
 def _build_substack_item(post: dict[str, Any], source_url: str) -> ContentItem:
+    if post.get("audience") == "only_paid" and post.get("has_access") is not True:
+        raise PlatformError("preview_only", "该 Substack 文章为付费订阅专享内容，无法确认公开正文完整。")
     title = clean_text(str(post.get("title") or "")) or "Substack 文章"
     subtitle = clean_text(str(post.get("subtitle") or post.get("description") or ""))
     body_html = str(post.get("body_html") or "")
@@ -266,8 +269,6 @@ def _build_substack_item(post: dict[str, Any], source_url: str) -> ContentItem:
         )
 
     if not body_text and not blocks:
-        if post.get("audience") == "only_paid":
-            raise VideoSummaryError("该 Substack 文章为付费订阅专享内容，无法提取公开正文。")
         raise VideoSummaryError("未能从 Substack 页面提取到有效正文内容。")
 
     metadata: dict[str, Any] = {
@@ -366,10 +367,13 @@ def _extract_substack(url: str, raw_cookies: str | None = None) -> ContentItem:
         api_url = f"{origin}/api/v1/posts/{urllib.parse.quote(slug)}"
         try:
             payload = fetch_json_api(api_url, referer=origin, cookies=raw_cookies)
-            if isinstance(payload, dict) and (payload.get("title") or payload.get("body_html") or payload.get("podcast_url")):
-                return _build_substack_item(payload, url)
         except VideoSummaryError:
-            pass
+            payload = None
+        if isinstance(payload, dict) and (
+            payload.get("body_html") or payload.get("podcast_url") or payload.get("audio_items")
+            or payload.get("audience") == "only_paid"
+        ):
+            return _build_substack_item(payload, url)
 
     html_text, final_url = fetch_html_page(url, cookies=raw_cookies)
     item = try_extract_substack_from_html(html_text, final_url)
@@ -519,7 +523,8 @@ def _extract_medium(url: str, raw_cookies: str | None = None) -> ContentItem:
         accessible = ld_item.get("isAccessibleForFree")
         if accessible is False or str(accessible).strip().lower() == "false":
             is_member_only = True
-    if "Member-only story" in html_text or soup.select_one("#paywall-background-color"):
+    paywall = soup.select_one("#paywall-background-color") is not None
+    if soup.find(string=lambda s: bool(s and s.strip() == "Member-only story")) or paywall:
         is_member_only = True
 
     article_el = (
@@ -553,7 +558,11 @@ def _extract_medium(url: str, raw_cookies: str | None = None) -> ContentItem:
         description=meta.get("description") or None,
         pic=meta.get("image") or None,
         embed_url=final_url,
-        metadata={"member_only": is_member_only, "canonical_url": meta.get("canonical") or final_url},
+        metadata={
+            "member_only": is_member_only,
+            "preview_only": is_member_only,
+            "canonical_url": meta.get("canonical") or final_url,
+        },
     )
     return build_document_item("medium", info, final_url, blocks=blocks, text=text)
 

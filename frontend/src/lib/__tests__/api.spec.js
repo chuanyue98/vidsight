@@ -397,6 +397,12 @@ describe("API endpoint functions", () => {
     expect(result).toEqual({ id: "123" });
   });
 
+  it("loads a slash ID without confusing a repository named versions with history", async () => {
+    fetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
+    await getAnalysisDetail("github:org/versions");
+    expect(fetch).toHaveBeenCalledWith("/api/analyses/github%3Aorg%2Fversions/detail", expect.any(Object));
+  });
+
   it("askQuestion sends question with config", async () => {
     const resp = { ok: true, json: vi.fn().mockResolvedValue({ answer: "yes" }) };
     fetch.mockResolvedValue(resp);

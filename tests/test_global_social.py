@@ -855,6 +855,29 @@ def test_threads_ssr_json_and_og_extraction(monkeypatch):
     assert "Slide OCR" in item.transcript[0].text
 
 
+def test_threads_falls_back_to_public_browser_post(monkeypatch):
+    url = "https://www.threads.net/@example/post/TARGET"
+    public_url = "https://www.threads.com/@example/post/TARGET"
+    monkeypatch.setattr(fediverse, "_fetch_text_safe", lambda u: ("<title>Threads</title>", u))
+    records = [
+        {"code": "OTHER", "user": {"username": "other"}, "caption": {"text": "Unrelated post"}},
+        {"code": "TARGET", "user": {"username": "example"}, "caption": {"text": "Public Threads post"}},
+    ]
+
+    def browser_html(request_url, *, hosts):
+        assert request_url == public_url
+        assert "www.threads.com" in hosts
+        return f'<script type="application/json">{json.dumps(records)}</script>', public_url
+
+    monkeypatch.setattr(fediverse, "fetch_public_browser_html", browser_html)
+    item = fediverse.extract(url)
+
+    assert item.info.external_id == "TARGET"
+    assert item.info.author == "example"
+    assert item.source_url == public_url
+    assert item.transcript[0].text == "Public Threads post"
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 6. Instagram
 # ═════════════════════════════════════════════════════════════════════════════
@@ -944,8 +967,36 @@ def test_instagram_post_carousel_embed_and_ocr(monkeypatch):
 def test_instagram_empty_embed_raises(monkeypatch):
     monkeypatch.setattr(instagram, "_fetch_embed_html", lambda u, raw_cookies=None: ("<html><body>Login</body></html>", u))
     monkeypatch.setattr(instagram.ytdlp, "extract", lambda u: (_ for _ in ()).throw(VideoSummaryError("no cookie")))
-    with pytest.raises(VideoSummaryError, match="未能从 Instagram 页面提取公开内容"):
+    monkeypatch.setattr(
+        instagram, "fetch_public_browser_html", lambda u, **kw: ('<meta property="og:image" content="https://cdn.ig/wall.jpg">', u)
+    )
+    with pytest.raises(VideoSummaryError, match="浏览器页面未提供公开帖子内容"):
         instagram.extract("https://www.instagram.com/p/PRIVATE1/")
+
+
+def test_instagram_falls_back_to_logged_out_post(monkeypatch):
+    url = "https://www.instagram.com/p/PUBLIC1/"
+    monkeypatch.setattr(instagram, "_fetch_embed_html", lambda u, raw_cookies=None: ("<title>Instagram</title>", u))
+    monkeypatch.setattr(instagram.ytdlp, "extract", lambda u: (_ for _ in ()).throw(VideoSummaryError("no video")))
+    monkeypatch.setattr(instagram, "_maybe_ocr", lambda *a, **kw: "")
+    media = {
+        "code": "PUBLIC1",
+        "user": {"username": "creator"},
+        "caption": {"text": "Public caption"},
+        "image_versions2": {"candidates": [{"url": "https://cdn.ig/art.jpg"}]},
+    }
+
+    def browser_html(request_url, *, hosts):
+        assert request_url == url
+        post = {"xig_polaris_media": {"code": "PUBLIC1", "if_not_gated_logged_out": media}}
+        return f'<script type="application/json">{json.dumps(post)}</script>', url
+
+    monkeypatch.setattr(instagram, "fetch_public_browser_html", browser_html)
+    item = instagram.extract(url)
+
+    assert item.info.author == "creator"
+    assert item.transcript[0].text == "Public caption"
+    assert item.images == ["https://cdn.ig/art.jpg"]
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1226,6 +1277,7 @@ def test_review_fixes_cookie_strip_mixed_gist_threads_shell_and_nested_caption(m
         "_fetch_text_safe",
         lambda u, **kw: ('<meta property="og:title" content="Threads • Log in">', u),
     )
+    monkeypatch.setattr(fediverse, "fetch_public_browser_html", fediverse._fetch_text_safe)
     monkeypatch.setattr(
         fediverse.ytdlp,
         "extract",

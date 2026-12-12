@@ -20,6 +20,7 @@ from core.net import (
     url_has_domain,
 )
 from core.ocr import ocr_images
+from core.platform_errors import PlatformError
 
 from ..base import ContentInfo, ContentItem
 from ..cookies import cookie_header
@@ -72,7 +73,7 @@ def _check_page_ok(final_url: str) -> None:
     """Raise a clear error when the request redirected to a login/error shell
     (expired xsec_token) instead of the real content page."""
     if _is_login_shell(final_url):
-        raise VideoSummaryError(_LOGIN_ERROR_HINT)
+        raise PlatformError("login_required", _LOGIN_ERROR_HINT)
 
 
 def extract(url: str) -> ContentItem:

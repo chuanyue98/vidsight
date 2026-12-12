@@ -1,0 +1,25 @@
+/* Reading surfaces shared by cross-record search and summary history. */
+dialog.vs-notebook {
+  color: var(--fg); background: var(--bg-elev); border: 1px solid var(--line-strong);
+  border-radius: var(--r-4); margin: auto; padding: 0;
+  width: min(680px, calc(100vw - 32px)); max-height: 85dvh;
+  font: var(--t-body)/1.65 var(--font-sans); overflow-wrap: anywhere;
+}
+dialog.vs-notebook[open] { display: flex; flex-direction: column; }
+.vs-notebook::backdrop { background: rgb(0 0 0 / 55%); }
+.vs-notebook > header, .vs-notebook > footer {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  padding: 14px 20px; border-bottom: 1px solid var(--line);
+}
+.vs-notebook > header h2 { font-size: var(--t-h3); font-weight: 600; }
+.vs-notebook > footer { border: none; border-top: 1px solid var(--line); }
+.vs-notebook > footer small { color: var(--fg-muted); font-size: 12px; }
+.vs-notebook :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vs-notebook .notebook-body { padding: 10px 20px 18px; overflow: auto; overscroll-behavior: contain; }
+.vs-notebook p { color: var(--fg-3); margin: 6px 0 12px; }
+.vs-notebook [role='alert'] { color: var(--err); }
+.vs-notebook article { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 12px; }
+@media (max-width: 520px) {
+  .vs-notebook > footer { flex-wrap: wrap; }
+  .vs-notebook > footer button { width: 100%; justify-content: center; }
+}

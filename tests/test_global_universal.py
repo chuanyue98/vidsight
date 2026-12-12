@@ -671,6 +671,19 @@ def test_gallerydl_extract_falls_back_to_og_on_failure(monkeypatch):
     assert item.images == ["https://cdna.artstation.com/p/assets/render.jpg"]
 
 
+def test_pixiv_fallback_ignores_decorative_embed_image(monkeypatch):
+    html = (
+        '<meta property="og:description" content="Public artwork description">'
+        '<meta property="og:image" content="https://embed.pixiv.net/decorate.php?illust_id=123456">'
+    )
+    monkeypatch.setattr(gallerydl, "fetch_html_page", lambda url: (html, url))
+
+    item = gallerydl._fallback_from_webpage_metadata("https://www.pixiv.net/artworks/123456", "pixiv")
+
+    assert not item.images
+    assert item.transcript[0].text == "Public artwork description"
+
+
 # ── Universal Webpage Fallback ───────────────────────────────────────────────
 
 def test_webpage_match_and_ssrf_safety(monkeypatch):

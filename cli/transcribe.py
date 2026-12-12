@@ -15,22 +15,16 @@ from core.textproc import normalize_url, transcript_lines_to_text
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="vidsight transcribe",
-        description="Extract transcript or generate ASR subtitles for video/audio without LLM",
-    )
-    parser.add_argument("target", help="Supported video URL or local media file path")
-    parser.add_argument("--format", default="text", choices=["text", "srt", "vtt", "json"], help="Output format: text, srt, vtt, or json")
-    parser.add_argument("--output", "-o", help="Write transcript to file instead of stdout")
-    parser.add_argument("--asr-model", default="base", help="Whisper/ASR model, e.g. tiny, base, small, medium")
-    parser.add_argument("--asr-language", default="Chinese", help="ASR language, default: Chinese")
-    parser.add_argument("--asr-backend", default="", help="ASR backend: faster-whisper, funasr, or cloud")
-    parser.add_argument("--asr-api-base", default="", help="Cloud ASR API base URL")
-    parser.add_argument("--asr-api-key", default="", help="Cloud ASR API key")
-    parser.add_argument("--work-dir", help="Directory for temporary audio files")
+    from cli.guide import add_asr_options, command_parser
+
+    parser = command_parser('transcribe')
+    parser.add_argument('target', help='公开链接或本地音视频路径')
+    parser.add_argument('--format', default='text', choices=['text', 'srt', 'vtt', 'json'], help='输出格式，默认纯文本')
+    parser.add_argument('--output', '-o', help='写入文件，省略时输出到终端')
+    add_asr_options(parser)
     parser.add_argument(
         "--local-only", "--no-server", action="store_true",
-        help="Accepted for compatibility; transcription always runs locally",
+        help="不委托给 Web 服务。使用 cloud 后端时仍会调用云端转写。",
     )
     return parser
 

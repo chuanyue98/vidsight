@@ -67,6 +67,10 @@ def is_server_available(server_url: str | None = None, timeout: float = 0.5) -> 
     Returns True only when the endpoint returns 200 OK and valid JSON containing
     the 'asr_hardware' key.
     """
+    from core.runtime import allow_service_discovery
+
+    if server_url is None and not allow_service_discovery():
+        return False
     base = get_server_url(server_url)
     endpoint = f"{base}/api/config"
     try:

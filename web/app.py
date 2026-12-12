@@ -1,38 +1,22 @@
 from __future__ import annotations
 
 import inspect
-import io
 import logging
 import os
 import re
 import urllib.parse
-import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
-# 尝试手动加载项目根目录下的 .env 文件，避免依赖第三方库
-_ROOT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
-if _ROOT_ENV_FILE.is_file():
-    with _ROOT_ENV_FILE.open("r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[len("export ") :]
-            k, v = line.split("=", 1)
-            k = k.strip()
-            v = v.strip()
-            if not k:
-                continue
-            if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
-                v = v[1:-1]
-            os.environ.setdefault(k, v)
+from core.runtime import RuntimeConfig, load_project_env
+from core.runtime import project_path_from_env as project_path_from_env
+
+load_project_env()
+_RUNTIME = RuntimeConfig.current()
+_SANDBOX_DIR = _RUNTIME.sandbox
 
 import httpx
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Query, UploadFile
@@ -54,13 +38,22 @@ from core import (
     transcript_lines_to_text,
     transcript_lines_to_timestamped_text,
 )
-from core.export import to_markdown, to_srt, to_text, to_vtt
 from core.llm_capabilities import resolve_model_capabilities
 from core.perception import prepare_vision_image_inputs, sample_video_keyframes
 from platforms import resolve_content
+from platforms.browser_html import close_browser_pool
+from platforms.browser_runtime import browser_status
 from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
-from web.agent import UploadTooLargeError, job_manager, max_upload_bytes, stream_upload_to_tempfile
+from web.agent import (
+    UploadTooLargeError,
+    cleanup_upload,
+    configure_agent,
+    extraction_error_response,
+    job_manager,
+    max_upload_bytes,
+    stream_upload_to_tempfile,
+)
 from web.agent import router as agent_router
 from web.analysis import (
     _AUDIO_ONLY_SUFFIXES,
@@ -70,6 +63,8 @@ from web.analysis import (
     sse_message,
     sweep_stale_asr_temp_dirs,
 )
+from web.backup import create_backup_router
+from web.export_api import create_export_router
 from web.library import (
     AnalysisNotFound,
 )
@@ -121,6 +116,8 @@ from web.library import (
 from web.library import (
     update_archive as repo_update_archive,
 )
+from web.migrations import UnsupportedDatabaseVersion
+from web.organization import create_router as create_organization_router
 from web.schemas import (
     DEFAULT_API_BASE,
     DEFAULT_ASR_API_BASE,
@@ -132,7 +129,6 @@ from web.schemas import (
     DEFAULT_MODEL,
     AnalyzeRequest,
     AskRequest,
-    BatchExportRequest,
     DeleteRequest,
     ExtractRequest,
     ModalityMode,
@@ -149,6 +145,7 @@ from web.schemas import (
     SyncRequest,
     analyze_request_from_form,
 )
+from web.search_api import create_search_router
 from web.summarization import (
     answer_question,
     list_openai_models,
@@ -157,6 +154,8 @@ from web.summarization import (
     summarize_locally,
     summarize_with_llm,
 )
+from web.summary_schema import normalize_summary
+from web.versions import create_versions_router
 
 _RAW_LOG_LEVEL = os.environ.get("VIDSIGHT_LOG_LEVEL", "INFO").upper()
 _LOG_LEVEL = getattr(logging, _RAW_LOG_LEVEL, logging.INFO)
@@ -176,7 +175,8 @@ async def lifespan(_: FastAPI):
     await run_in_threadpool(prepare_archive_dir)
     # Remove ASR temp dirs leaked by past crashes/kills (disconnect-path
     # leaks are handled by schedule_asr_temp_cleanup at runtime).
-    await run_in_threadpool(sweep_stale_asr_temp_dirs)
+    if not _SANDBOX_DIR:
+        await run_in_threadpool(sweep_stale_asr_temp_dirs)
     job_manager.configure_persistence(DB_PATH)
     await run_in_threadpool(job_manager.recover_after_restart)
     global _HTTPX_CLIENT
@@ -184,8 +184,10 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        await job_manager.shutdown()
         await _HTTPX_CLIENT.aclose()
         _HTTPX_CLIENT = None
+        await run_in_threadpool(close_browser_pool)
 
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -242,25 +244,21 @@ app.add_middleware(RejectCrossOriginWritesMiddleware)
 PACKAGE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = PACKAGE_DIR / "static"
 PROJECT_ROOT = PACKAGE_DIR.parent
-DB_PATH = Path(os.environ.get("VIDSIGHT_DB_PATH", "library.db")).expanduser()
+DB_PATH = _RUNTIME.database
+ARCHIVE_DIR = _RUNTIME.archives
+# Never migrate legacy user media into a disposable library.
+LEGACY_ARCHIVE_DIR = ARCHIVE_DIR if _SANDBOX_DIR else STATIC_DIR / "archives"
 
 
-def project_path_from_env(value: str | None, default: Path) -> Path:
-    path = Path(value).expanduser() if value else default
-    return path if path.is_absolute() else PROJECT_ROOT / path
-
-
-ARCHIVE_DIR = project_path_from_env(
-    os.environ.get("VIDSIGHT_ARCHIVE_DIR"),
-    PROJECT_ROOT / "data" / "archives",
-)
-LEGACY_ARCHIVE_DIR = STATIC_DIR / "archives"
+@app.exception_handler(UnsupportedDatabaseVersion)
+async def unsupported_database_version(request: Request, exc: UnsupportedDatabaseVersion):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
 def build_analysis_service() -> AnalysisService:
-    return AnalysisService(
-        db_path=DB_PATH,
-        archive_dir=ARCHIVE_DIR,
+    from web.services import create_analysis_service
+    return create_analysis_service(
+        DB_PATH, ARCHIVE_DIR,
         dependencies=AnalysisDependencies(
             resolve_content=resolve_content,
             summarize_with_llm=summarize_with_llm,
@@ -270,6 +268,9 @@ def build_analysis_service() -> AnalysisService:
             update_analysis_pic=repo_update_analysis_pic,
         ),
     )
+
+
+configure_agent(lambda: build_analysis_service(), lambda: DB_PATH)
 
 
 def cleanup_asr_temp_parent(existing_video_path: str | None) -> None:
@@ -293,7 +294,7 @@ async def extract_content(req: ExtractRequest, background_tasks: BackgroundTasks
     try:
         return await service.extract_only_url(req, background_tasks)
     except VideoSummaryError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return extraction_error_response(exc)
 
 
 @app.post("/api/transcript/extract")
@@ -340,6 +341,12 @@ async def index():
     return FileResponse(index_file)
 
 
+@app.get("/api/platforms/browser")
+def get_platform_browser() -> dict[str, bool | str]:
+    """Inspect local dependencies without running a browser or contacting platforms."""
+    return browser_status()
+
+
 @app.get("/api/config")
 async def get_config() -> dict[str, Any]:
     # Never return the key itself — only whether the server has one configured.
@@ -351,6 +358,7 @@ async def get_config() -> dict[str, Any]:
     configured_device = os.getenv("VIDSIGHT_ASR_DEVICE", "auto")
     configured_compute_type = os.getenv("VIDSIGHT_ASR_COMPUTE_TYPE", "auto")
     return {
+        "sandbox": bool(_SANDBOX_DIR),
         "has_env_api_key": has_key,
         "has_env_asr_api_key": has_asr_key,
         "asr_hardware": hw,
@@ -359,7 +367,7 @@ async def get_config() -> dict[str, Any]:
     }
 
 
-@app.post("/api/analyses/{id}/ocr")
+@app.post("/api/analyses/{id:path}/ocr")
 async def ocr_record_endpoint(
     id: str,
     body: OcrRecordRequest = Body(default_factory=OcrRecordRequest),
@@ -373,7 +381,7 @@ async def ocr_record_endpoint(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.post("/api/analyses/{id}/resummarize")
+@app.post("/api/analyses/{id:path}/resummarize")
 async def resummarize(
     id: str,
     api_key: str = "",
@@ -434,7 +442,7 @@ def _reanalyze_source_url(row: dict[str, Any]) -> str:
     return source_url
 
 
-@app.post("/api/analyses/{id}/reanalyze")
+@app.post("/api/analyses/{id:path}/reanalyze")
 async def reanalyze_analysis(id: str, body: ReanalyzeRequest = Body(default_factory=ReanalyzeRequest)):
     try:
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
@@ -450,7 +458,7 @@ async def reanalyze_analysis(id: str, body: ReanalyzeRequest = Body(default_fact
     return {"job_id": job_id}
 
 
-@app.post("/api/analyses/{id}/retranscribe")
+@app.post("/api/analyses/{id:path}/retranscribe")
 async def retranscribe_analysis(id: str, body: ReanalyzeRequest = Body(default_factory=ReanalyzeRequest)):
     try:
         row = await run_in_threadpool(repo_load_analysis_record, id, DB_PATH)
@@ -467,7 +475,7 @@ async def retranscribe_analysis(id: str, body: ReanalyzeRequest = Body(default_f
     return {"job_id": job_id}
 
 
-@app.post("/api/analyses/{id}/ask")
+@app.post("/api/analyses/{id:path}/ask")
 async def ask_question(id: str, request: AskRequest):
     question = request.question.strip()
     if not question:
@@ -538,7 +546,7 @@ async def ask_question(id: str, request: AskRequest):
     return {"answer": answer, "truncated": truncated}
 
 
-@app.post("/api/analyses/{id}/sync")
+@app.post("/api/analyses/{id:path}/sync")
 async def sync_record(id: str, request: SyncRequest):
     from web.sync import SyncConfigurationError, sync_analysis
 
@@ -553,7 +561,7 @@ async def sync_record(id: str, request: SyncRequest):
         raise HTTPException(status_code=500, detail="笔记同步失败，请检查凭证配置后重试") from exc
 
 
-@app.post("/api/analyses/{id}/rewrite")
+@app.post("/api/analyses/{id:path}/rewrite")
 async def rewrite_record_summary(id: str, request: RewriteRequest):
     if not request.effective_api_key():
         raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
@@ -576,14 +584,18 @@ async def rewrite_record_summary(id: str, request: RewriteRequest):
         )
         # Generating a rewrite is non-destructive. It is only persisted after
         # the user explicitly confirms the preview.
-        return {"status": "ok", "summary": new_summary, "preview": True}
+        preview = normalize_summary(new_summary, strict=True)
+        preview.update(mode="llm", llm_model=request.model)
+        if "truncated_input" in current_summary:
+            preview["truncated_input"] = current_summary["truncated_input"]
+        return {"status": "ok", "summary": preview, "preview": True}
     except VideoSummaryError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
 
-@app.post("/api/analyses/{id}/rewrite/commit")
+@app.post("/api/analyses/{id:path}/rewrite/commit")
 async def commit_rewrite_record_summary(id: str, request: RewriteCommitRequest):
     try:
         existing_summary = await run_in_threadpool(repo_load_analysis_summary, id, DB_PATH)
@@ -593,11 +605,18 @@ async def commit_rewrite_record_summary(id: str, request: RewriteCommitRequest):
     if not request.summary or not isinstance(request.summary.get("overview"), str) or not request.summary["overview"].strip():
         raise HTTPException(status_code=400, detail="改写结果缺少 overview 字段，无法保存")
 
-    merged_summary = dict(request.summary)
-    for key in ("asr_model", "asr_backend", "llm_model", "elapsed_seconds"):
-        if merged_summary.get(key) is None and existing_summary.get(key) is not None:
+    try:
+        merged_summary = normalize_summary(request.summary, strict=True)
+    except VideoSummaryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for key in ("asr_model", "asr_backend", "elapsed_seconds", "truncated_input"):
+        if key not in merged_summary and existing_summary.get(key) is not None:
             merged_summary[key] = existing_summary[key]
-    merged_summary.setdefault("mode", existing_summary.get("mode") or "llm")
+    if "mode" not in merged_summary:
+        mode = existing_summary.get("mode")
+        merged_summary["mode"] = mode if mode in ("local", "llm") else "llm"
+        if mode == "llm" and existing_summary.get("llm_model"):
+            merged_summary.setdefault("llm_model", existing_summary["llm_model"])
 
     await run_in_threadpool(
         repo_update_analysis_summary,
@@ -608,7 +627,7 @@ async def commit_rewrite_record_summary(id: str, request: RewriteCommitRequest):
     return {"status": "ok"}
 
 
-@app.post("/api/analyses/{id}/proofread")
+@app.post("/api/analyses/{id:path}/proofread")
 async def proofread_record_subtitles(id: str, request: ProofreadRequest):
     if not request.effective_api_key():
         raise HTTPException(status_code=400, detail="请先在设置中配置 LLM API Key")
@@ -826,18 +845,20 @@ async def analyze_local(
         except Exception as e:
             yield sse_message({"error": f"本地解析错误: {e}"})
         finally:
+            if temp_file_path is not None:
+                cleanup_upload(temp_file_path)
             await file.close()
-            if temp_file_path and temp_file_path.exists():
-                try:
-                    temp_file_path.unlink()
-                except OSError:
-                    pass
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @app.get("/api/analyses")
-async def get_analyses(q: str = "", source: str = "", date_range: str = "", category: str = "", limit: int = Query(24, ge=1, le=500), offset: int = Query(0, ge=0), sort_order: Literal["", "newest", "oldest"] = "") -> dict[str, Any]:
+async def get_analyses(
+    q: str = "", source: str = "", date_range: str = "", category: str = "",
+    limit: int = Query(24, ge=1, le=500), offset: int = Query(0, ge=0),
+    sort_order: Literal["", "newest", "oldest"] = "",
+    favorite: bool | None = None, folder: str = "", tag: str = "",
+) -> dict[str, Any]:
     return await run_in_threadpool(
         repo_list_analyses,
         DB_PATH,
@@ -849,6 +870,9 @@ async def get_analyses(q: str = "", source: str = "", date_range: str = "", cate
         offset,
         ARCHIVE_DIR,
         sort_order,
+        favorite,
+        folder,
+        tag,
     )
 
 
@@ -869,6 +893,9 @@ def load_analysis_detail(id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
 
 
+# ASGI decodes %2F before matching. A fixed suffix avoids shadowing
+# /versions and /export/... even when a repository is named 'versions'.
+@app.get("/api/analyses/{id:path}/detail")
 @app.get("/api/analyses/{id}")
 async def get_analysis_detail(id: str) -> dict[str, Any]:
     return await run_in_threadpool(load_analysis_detail, id)
@@ -883,126 +910,7 @@ async def delete_analysis(id: str) -> dict[str, str]:
     return {"status": "ok"}
 
 
-def _sanitize_export_title(title: str | None, fallback: str = "export") -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]", "_", (title or fallback)[:30]).strip("_")
-    return cleaned or fallback
-
-
-def _export_response(content: str, title: str | None, ext: str, media_type: str) -> StreamingResponse:
-    safe_title = _sanitize_export_title(title, fallback="export")
-    filename = f"{safe_title}.{ext}"
-    encoded_filename = urllib.parse.quote(filename)
-    return StreamingResponse(
-        iter([content.encode("utf-8")]),
-        media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"},
-    )
-
-
-@app.get("/api/analyses/{id}/export/markdown")
-async def export_markdown(id: str):
-    data = await run_in_threadpool(load_analysis_detail, id)
-    if not data:
-        raise HTTPException(status_code=404, detail="未找到记录")
-    content = to_markdown(data)
-    return _export_response(content, data["video"].get("title"), "md", "text/markdown")
-
-
-@app.get("/api/analyses/{id}/export/srt")
-async def export_srt(id: str):
-    data = await run_in_threadpool(load_analysis_detail, id)
-    if not data or not data.get("transcript"):
-        raise HTTPException(status_code=404, detail="未找到字幕记录")
-    content = to_srt(data["transcript"].get("lines") or [])
-    return _export_response(content, data["video"].get("title"), "srt", "text/plain")
-
-
-@app.get("/api/analyses/{id}/export/vtt")
-async def export_vtt(id: str):
-    data = await run_in_threadpool(load_analysis_detail, id)
-    if not data or not data.get("transcript"):
-        raise HTTPException(status_code=404, detail="\u672a\u627e\u5230\u5b57\u5e55\u8bb0\u5f55")
-    content = to_vtt(data["transcript"].get("lines") or [])
-    return _export_response(content, data["video"].get("title"), "vtt", "text/vtt")
-
-
-@app.get("/api/analyses/{id}/export/text")
-async def export_text(id: str):
-    data = await run_in_threadpool(load_analysis_detail, id)
-    if not data or not data.get("transcript"):
-        raise HTTPException(status_code=404, detail="未找到记录")
-    content = to_text(data)
-    return _export_response(content, data["video"].get("title"), "txt", "text/plain")
-
-
-@app.post("/api/analyses/export/batch")
-async def export_batch(body: BatchExportRequest):
-    ids = body.ids
-    fmt = body.format
-    if not ids:
-        raise HTTPException(status_code=400, detail="请选择要导出的记录")
-
-    MAX_EXPORT_ITEMS = 200
-    if len(ids) > MAX_EXPORT_ITEMS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"最多支持导出 {MAX_EXPORT_ITEMS} 条记录",
-        )
-
-    valid_formats = {"markdown", "srt", "vtt", "text"}
-    if fmt not in valid_formats:
-        raise HTTPException(status_code=400, detail=f"不支持的格式: {fmt}")
-
-    def _build_batch_zip() -> io.BytesIO:
-        buffer = io.BytesIO()
-        used_names: set[str] = set()
-
-        def _unique_zip_name(base: str, ext: str) -> str:
-            """Multi-part content shares one title across records; identical zip
-            entry names silently overwrite, so suffix duplicates (title_2.md)."""
-            name = f"{base}.{ext}"
-            n = 2
-            while name in used_names:
-                name = f"{base}_{n}.{ext}"
-                n += 1
-            used_names.add(name)
-            return name
-
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            for record_id in ids:
-                try:
-                    data = repo_load_analysis_detail(record_id, DB_PATH, ARCHIVE_DIR)
-                except AnalysisNotFound:
-                    continue
-                if not data:
-                    continue
-
-                if fmt == "markdown":
-                    content = to_markdown(data)
-                    ext = "md"
-                elif fmt == "srt":
-                    content = to_srt(data["transcript"].get("lines") or [])
-                    ext = "srt"
-                elif fmt == "vtt":
-                    content = to_vtt(data["transcript"].get("lines") or [])
-                    ext = "vtt"
-                else:
-                    content = to_text(data)
-                    ext = "txt"
-
-                video = data.get("video") or {}
-                safe_title = _sanitize_export_title(video.get("title"), fallback=f"record_{record_id}")
-                filename = _unique_zip_name(safe_title, ext)
-                zf.writestr(filename, content)
-        buffer.seek(0)
-        return buffer
-
-    buffer = await run_in_threadpool(_build_batch_zip)
-    return StreamingResponse(
-        buffer,
-        media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename*=UTF-8''vidsight_batch_export.zip"},
-    )
+app.include_router(create_export_router(lambda record_id: load_analysis_detail(record_id)))
 
 
 def _item_page_no(item: dict[str, Any]) -> str | None:
@@ -1078,7 +986,7 @@ async def resolve_playlist(body: PlaylistResolveRequest):
         try:
             _final_url, notes = await run_in_threadpool(extract_profile_note_list, url)
         except VideoSummaryError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            return extraction_error_response(exc)
         items = []
         for n in notes:
             note_id = n.get("noteId", "")
@@ -1111,7 +1019,7 @@ async def resolve_playlist(body: PlaylistResolveRequest):
         collection_cookies = zhihu_cookies if (zhihu_cookies and zhihu.match_collection(url)) else None
         collection_items = await run_in_threadpool(resolve_collection, url, collection_cookies)
     except VideoSummaryError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return extraction_error_response(exc)
     if collection_items is not None:
         if not collection_items:
             raise HTTPException(status_code=404, detail="收藏夹为空，或内容类型暂不支持（目前仅支持回答/文章）")
@@ -1132,7 +1040,7 @@ async def resolve_playlist(body: PlaylistResolveRequest):
         else:
             content = await run_in_threadpool(resolve_content, url)
     except VideoSummaryError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return extraction_error_response(exc)
     item = {
         "title": content.info.title,
         "url": content.source_url,
@@ -1239,6 +1147,10 @@ async def media_proxy(request: Request, platform: str, id: str):
 
 
 app.include_router(agent_router)
+app.include_router(create_backup_router(lambda: DB_PATH, lambda: ARCHIVE_DIR))
+app.include_router(create_organization_router(lambda: DB_PATH))
+app.include_router(create_versions_router(lambda: DB_PATH))
+app.include_router(create_search_router(lambda: DB_PATH))
 
 
 @app.api_route("/static/archives/{file_path:path}", methods=["GET", "HEAD"], name="archives")

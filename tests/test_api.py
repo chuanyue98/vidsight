@@ -417,6 +417,23 @@ async def test_sync_record_api(client):
 
 
 @pytest.mark.anyio
+async def test_open_and_restore_repository_named_versions(client):
+    rid = "github:org/versions"
+    with sqlite3.connect(web.app.DB_PATH) as conn:
+        conn.execute("INSERT INTO analyses (id,title,summary) VALUES (?,?,?)",
+                     (rid, "Repository", json.dumps({"overview": "Original"})))
+    path = "/api/analyses/github%3Aorg%2Fversions"
+    assert (await client.get(path + "/detail")).json()["video"]["id"] == rid
+    saved = await client.post(path + "/rewrite/commit", json={"summary": {"overview": "New"}})
+    assert saved.status_code == 200
+    versions = (await client.get(path + "/versions")).json()["items"]
+    restored = await client.post(path + f"/versions/{versions[0]['id']}/restore")
+    assert restored.status_code == 200
+    assert (await client.get(path + "/detail")).json()["summary"]["overview"] == "Original"
+    assert (await client.get(path + "/export/markdown")).status_code == 200
+
+
+@pytest.mark.anyio
 async def test_rewrite_summary_api(client):
     with sqlite3.connect(web.app.DB_PATH) as conn:
         conn.execute("""
@@ -431,7 +448,8 @@ async def test_rewrite_summary_api(client):
             json={"style": "concise", "api_key": "test-key"},
         )
     assert resp.status_code == 200
-    assert resp.json()["summary"] == new_mock_summary
+    preview = resp.json()["summary"]
+    assert preview == {**new_mock_summary, "mode": "llm", "llm_model": web.app.RewriteRequest().model}
     assert resp.json()["preview"] is True
     assert mock_rewrite.called
 
@@ -442,7 +460,7 @@ async def test_rewrite_summary_api(client):
 
     commit_resp = await client.post(
         "/api/analyses/BVrewrite/rewrite/commit",
-        json={"summary": new_mock_summary},
+        json={"summary": preview},
     )
     assert commit_resp.status_code == 200
     get_resp = await client.get("/api/analyses/BVrewrite")

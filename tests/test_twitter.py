@@ -161,7 +161,9 @@ def test_article_url_without_public_text_still_returns_document(monkeypatch):
 
     assert item.info.content_type == "article"
     assert item.requires_asr is False
-    assert "https://x.com/i/article/2055301808881532928" in item.transcript[0].text
+    assert item.info.metadata["article_url"] == "https://x.com/i/article/2055301808881532928"
+    assert item.info.metadata["preview_only"] is True
+    assert not item.transcript
 
 
 def test_empty_tweet_result_uses_fxtwitter_article(monkeypatch):
@@ -576,6 +578,34 @@ def test_article_url_from_error_match():
 
 def test_article_url_from_error_no_match():
     assert twitter.article_url_from_error(VideoSummaryError("no url here")) is None
+
+
+@pytest.mark.parametrize("field", ["quoted_tweet", "quoted_status", "quoted_status_result", "quotedTweet", "quote"])
+def test_quoted_article_does_not_change_target_post(monkeypatch, field):
+    quoted = {"__typename": "Article", "title": "Quoted", "text": "https://x.com/i/article/999"}
+    data = {field: {"result": quoted}, "text": "My own comment"}
+    monkeypatch.setattr(twitter, "try_fetch_tweet_result", lambda sid: data)
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: pytest.fail("unrelated article"))
+    monkeypatch.setattr(twitter, "fetch_article_metadata", lambda url: pytest.fail("unrelated article"))
+    item = twitter.extract_from_public_metadata("https://x.com/user/status/123", "123")
+    assert item.info.content_type == "post" and not item.info.metadata["preview_only"]
+    assert item.transcript[0].text == "My own comment"
+    assert not twitter.tweet_text({field: quoted})
+
+
+def test_quoted_article_does_not_hide_target_article_preview(monkeypatch):
+    url = "https://x.com/i/article/123"
+    data = {
+        "quoted_tweet": {"text": "https://x.com/i/article/999"},
+        "entities": {"urls": [{"expanded_url": url}]},
+        "text": "Preview",
+    }
+    monkeypatch.setattr(twitter, "try_fetch_tweet_result", lambda sid: data)
+    monkeypatch.setattr(twitter, "fetch_fxtwitter_result", lambda url: {})
+    monkeypatch.setattr(twitter, "fetch_article_metadata", lambda url: {})
+    item = twitter.extract_from_public_metadata("https://x.com/user/status/456", "456")
+    assert item.info.metadata["article_url"] == url
+    assert item.info.metadata["preview_only"] is True
 
 
 def test_article_url_from_data_string():

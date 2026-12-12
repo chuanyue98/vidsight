@@ -10,8 +10,10 @@ from typing import Any, Callable
 
 from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import check_url_safety, decode_text_bytes, url_has_domain
+from core.platform_errors import PlatformError
 
 from ..base import ContentInfo, ContentItem
+from ..browser_html import fetch_public_browser_html
 from ..htmlblocks import (
     blocks_to_sections,
     blocks_to_text,
@@ -27,7 +29,7 @@ from ..media_helpers import (
     resolve_relative_images,
     upgrade_https,
 )
-from . import extract_script_json
+from . import extract_script_json, webpage
 
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _VOID_TAGS = frozenset(
@@ -468,6 +470,16 @@ def match(url: str) -> bool:
     return _match_site(url) is not None
 
 
+def _article_from_html(cfg: SiteConfig, page_html: str) -> _ExtractedArticle:
+    art = _extract_state_from_html(cfg.platform, page_html)
+    if not art.content_html.strip() and not art.markdown.strip():
+        for selector in cfg.content_selectors:
+            art.content_html = _extract_by_selector(page_html, selector)
+            if art.content_html:
+                break
+    return art
+
+
 def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
     check_url_safety(url)
     matched = _match_site(url)
@@ -483,18 +495,26 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
             art, final_url = api_res
 
     page_html = ""
+    browser_error = None
     if art is None:
         page_html, final_url = _http_fetch(
             url, referer=cfg.referer, platform=cfg.platform, raw_cookies=raw_cookies
         )
-        art = _extract_state_from_html(cfg.platform, page_html)
+        if cfg.platform == "huxiu" and _meta_content(page_html, "aliyun_waf_aa") and "滑动验证页面" in page_html:
+            raise PlatformError("verification_required", "虎嗅返回了访问验证页面，当前请求没有取得文章正文。")
+        art = _article_from_html(cfg, page_html)
 
-        if not art.content_html.strip() and not art.markdown.strip():
-            for sel in cfg.content_selectors:
-                snippet = _extract_by_selector(page_html, sel)
-                if snippet:
-                    art.content_html = snippet
-                    break
+        if not art.content_html.strip() and not art.markdown.strip() and cfg.platform == "toutiao":
+            public_url = f"https://www.toutiao.com/article/{article_id}/"
+            try:
+                rendered_html, _ = fetch_public_browser_html(
+                    public_url, hosts=("www.toutiao.com",), rendered_selector="article.syl-article-base"
+                )
+                rendered = _article_from_html(cfg, rendered_html)
+                if rendered.content_html.strip() or rendered.markdown.strip():
+                    art, page_html, final_url = rendered, rendered_html, public_url
+            except VideoSummaryError as exc:
+                browser_error = exc
 
         if not art.content_html.strip() and not art.markdown.strip() and cfg.platform == "infoq":
             infoq_art = _extract_infoq_api(article_id, final_url, raw_cookies)
@@ -541,13 +561,11 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
         blocks = markdown_to_blocks(art.markdown, base_url=final_url)
 
     if page_html and not blocks:
-        from .webpage import _extract_with_trafilatura, _is_empty_or_blocked
-
-        extracted = _extract_with_trafilatura(page_html, final_url)
+        extracted = webpage._extract_with_trafilatura(page_html, final_url)
         if extracted:
             tr_blocks = html_to_blocks(_resolve_relative_images(extracted, final_url))
             tr_text = blocks_to_text(tr_blocks)
-            if not _is_empty_or_blocked(tr_text, page_html, {"title": art.title}):
+            if not webpage._is_empty_or_blocked(tr_text, page_html, {"title": art.title}):
                 blocks = tr_blocks
 
     for block in blocks:
@@ -555,9 +573,13 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
             block["src"] = _upgrade_https(block["src"]) or block["src"]
 
     content_text = blocks_to_text(blocks)
+    webpage._raise_for_volcengine_check(content_text, art.title, page_html)
     images = images_from_blocks(blocks)
     if not content_text and not images:
-        raise VideoSummaryError(f"未能从 {cfg.platform} 页面提取到文章正文。")
+        message = f"未能从 {cfg.platform} 页面提取到文章正文。"
+        if browser_error is not None:
+            raise VideoSummaryError(f"{message} 浏览器回退: {browser_error}") from browser_error
+        raise VideoSummaryError(message)
 
     title = art.title or cfg.default_title
     ext_id = art.external_id or article_id

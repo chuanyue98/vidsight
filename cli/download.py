@@ -54,12 +54,17 @@ def download_content(url: str, output_dir: str = ".") -> None:
         sys.exit(1)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="vidsight download", description="独立视频下载工具 (支持抖音/B站)")
+def build_parser() -> argparse.ArgumentParser:
+    from cli.guide import command_parser
+
+    parser = command_parser('download')
     parser.add_argument("url", help="视频链接 (抖音分享链接或 B 站 URL)")
     parser.add_argument("-o", "--output", default=".", help="输出目录 (默认为当前目录)")
+    return parser
 
-    args = parser.parse_args(argv)
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     download_content(args.url, args.output)
     return 0
 

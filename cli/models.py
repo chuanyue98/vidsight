@@ -15,22 +15,19 @@ STATUS_LABELS = {
     "error": "安装失败",
 }
 
-HELP = """\
-usage: vidsight models <command> [options]
 
-Commands:
-  list                 列出所有模型及其状态
-  install <id...|--all> 安装模型（实时字节进度）
-  remove <id>          删除模型
-  verify [id]          对照清单校验模型完整性
+def build_parser(command: str) -> argparse.ArgumentParser:
+    from cli.guide import command_parser
 
-Examples:
-  vidsight models list
-  vidsight models install whisper-base
-  vidsight models install --all
-  vidsight models remove whisper-base
-  vidsight models verify
-"""
+    parser = command_parser(f"models {command}")
+    if command == "install":
+        parser.add_argument("ids", nargs="*", help="要安装的模型 ID")
+        parser.add_argument("--all", action="store_true", help="安装清单中的所有模型")
+    elif command == "remove":
+        parser.add_argument("model_id", help="要删除的模型 ID")
+    elif command == "verify":
+        parser.add_argument("model_id", nargs="?", help="只校验指定的模型")
+    return parser
 
 
 def _fmt_bytes(n: int) -> str:
@@ -50,7 +47,7 @@ def _print_progress(current: int, total: int) -> None:
 
 
 def cmd_list(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="vidsight models list")
+    parser = build_parser("list")
     parser.parse_args(argv)
     rows = models_store.list_installed()
     print(f"{'模型':<28} {'后端':<15} {'状态':<10} 已装大小")
@@ -72,9 +69,7 @@ def cmd_list(argv: list[str]) -> int:
 
 
 def cmd_install(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="vidsight models install")
-    parser.add_argument("ids", nargs="*", help="要安装的模型 id")
-    parser.add_argument("--all", action="store_true", help="安装清单中的所有模型")
+    parser = build_parser("install")
     args = parser.parse_args(argv)
     if args.all:
         manifest = models_store.load_manifest()
@@ -99,8 +94,7 @@ def cmd_install(argv: list[str]) -> int:
 
 
 def cmd_remove(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="vidsight models remove")
-    parser.add_argument("model_id", help="要删除的模型 id")
+    parser = build_parser("remove")
     args = parser.parse_args(argv)
     try:
         models_store.remove(args.model_id)
@@ -112,8 +106,7 @@ def cmd_remove(argv: list[str]) -> int:
 
 
 def cmd_verify(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="vidsight models verify")
-    parser.add_argument("model_id", nargs="?", help="只校验指定的模型")
+    parser = build_parser("verify")
     args = parser.parse_args(argv)
     try:
         rows = models_store.verify(args.model_id)
@@ -132,8 +125,9 @@ def cmd_verify(argv: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in {"-h", "--help", "help"}:
-        print(HELP, end="")
-        return 0
+        from cli.guide import show_help
+
+        return show_help(["models", *args[1:]])
     command = args.pop(0)
     if command == "list":
         return cmd_list(args)

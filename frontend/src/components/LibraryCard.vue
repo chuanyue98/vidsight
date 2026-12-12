@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, h, ref, watch } from "vue";
 import {
   categoryLabel,
   displayTitle,
@@ -16,8 +16,13 @@ const props = defineProps({
   item: { type: Object, required: true },
   batchMode: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
+  query: { type: String, default: "" },
+  saving: { type: Boolean, default: false },
 });
-const emit = defineEmits(["open", "toggle-select", "filter-keyword", "delete"]);
+const emit = defineEmits([
+  "open", "toggle-select", "filter-keyword", "delete", "organize", "update-organization",
+  "filter-tag", "filter-folder",
+]);
 
 const imageUrl = computed(() => firstImage(props.item));
 const imgError = ref(false);
@@ -34,13 +39,37 @@ const pillLabel = computed(() => {
 });
 const showCategory = computed(() => !isDocumentItem(props.item));
 const category = computed(() => categoryLabel(props.item));
-const overview = computed(() => props.item.overview || "");
-const tags = computed(() => (props.item.keywords || []).slice(0, 3));
+const pattern = computed(() => {
+  const literal = props.query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return literal ? new RegExp(`(${literal})`, "i") : null;
+});
+
+// Captured matches are odd entries. Keep both source and query as text nodes, never HTML.
+function Highlight({ text }) {
+  if (!pattern.value) return text;
+  return String(text).split(pattern.value).map((part, index) => index % 2 ? h("mark", part) : part);
+}
+
+const keywords = computed(() => {
+  const words = props.item.keywords || [];
+  if (!pattern.value) return words.slice(0, 3);
+  return [...words].sort((a, b) => Number(pattern.value.test(b)) - Number(pattern.value.test(a))).slice(0, 3);
+});
 const expanded = ref(false);
-const hasMoreText = computed(() => (props.item.overview || "").length > 120);
-const displayText = computed(() => {
-  if (expanded.value || !hasMoreText.value) return props.item.overview || "";
-  return (props.item.overview || "").slice(0, 120) + "…";
+const preview = computed(() => {
+  const { overview, description, snippet } = props.item;
+  if (pattern.value) {
+    const match = [overview, description, snippet].find((s) => s && pattern.value.test(s));
+    if (match) return match;
+  }
+  return overview || "";
+});
+const excerpt = computed(() => {
+  const text = preview.value;
+  const index = pattern.value ? text.search(pattern.value) : -1;
+  const start = Math.max(0, index - 24);
+  const end = start + Math.max(120, props.query.trim().length + 48);
+  return (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
 });
 
 function onCardClick() {
@@ -157,43 +186,123 @@ function openExport(format) {
       </div>
     </div>
     <div class="rt">
-      {{ displayTitle(item) }}
+      <Highlight :text="displayTitle(item)" />
+    </div>
+    <div class="organize-row">
+      <span class="rct">{{ showCategory ? category : '' }}</span>
+      <template v-if="!batchMode">
+        <button
+          v-for="[key, label, icon] in [['favorite', '收藏', 'star'], ['pinned', '置顶', 'keep']]"
+          :key="key"
+          type="button"
+          class="organize-button"
+          :disabled="saving"
+          :aria-pressed="!!item[key]"
+          :aria-label="label"
+          :title="item[key] ? '取消' + label : label"
+          @click.stop="emit('update-organization', { [key]: !item[key] })"
+        >
+          <span class="material-symbols-outlined mi-md">{{ icon }}</span>
+        </button>
+        <button
+          type="button"
+          class="organize-button"
+          title="编辑文件夹和标签"
+          :disabled="saving"
+          @click.stop="emit('organize')"
+        >
+          <span class="material-symbols-outlined mi-md">drive_file_move</span>分类
+        </button>
+      </template>
     </div>
     <div
-      v-if="showCategory"
-      class="rct"
-      style="font-size:11px; color:var(--fg-muted); margin-top:2px;"
+      v-if="item.folder || item.tags?.length"
+      class="user-labels"
     >
-      {{ category }}
+      <button
+        v-if="item.folder"
+        class="folder-link"
+        type="button"
+        :title="`文件夹：${item.folder}`"
+        :disabled="batchMode"
+        @click.stop="emit('filter-folder', item.folder)"
+      >
+        <span class="material-symbols-outlined mi-sm">folder</span>
+        <Highlight :text="item.folder" />
+      </button>
+      <button
+        v-for="tag in item.tags?.slice(0, 3)"
+        :key="tag"
+        type="button"
+        :title="`标签：${tag}`"
+        :disabled="batchMode"
+        @click.stop="emit('filter-tag', tag)"
+      >
+        <Highlight :text="tag" />
+      </button>
+      <button
+        v-if="item.tags?.length > 3"
+        type="button"
+        title="查看所有标签"
+        :disabled="batchMode || saving"
+        @click.stop="emit('organize')"
+      >
+        +{{ item.tags.length - 3 }}
+      </button>
     </div>
     <div
-      v-if="overview"
+      v-if="preview"
       class="rp"
-      :class="{ expanded }"
+      :class="{ expanded: expanded || pattern }"
       @click.stop="expanded = !expanded"
     >
-      {{ displayText }}
+      <Highlight :text="expanded ? preview : excerpt" />
       <span
-        v-if="hasMoreText"
+        v-if="preview !== excerpt"
         class="expand-toggle"
       >
         {{ expanded ? '收起' : '展开' }}
       </span>
     </div>
     <div
-      v-if="tags.length"
+      v-if="keywords.length"
       class="rk"
     >
       <span
-        v-for="k in tags"
+        v-for="k in keywords"
         :key="k"
         class="vs-tag-inline sm"
         :style="batchMode ? '' : 'cursor:pointer;'"
         @click.stop="!batchMode && emit('filter-keyword', k)"
-      ><span class="hash">#</span>{{ k }}</span>
+      ><span class="hash">#</span><Highlight :text="k" /></span>
     </div>
     <div class="rm">
-      {{ formatDate(item.created_at) }} · {{ sourceLabel }} · @{{ ownerLabel }}
+      {{ formatDate(item.created_at) }} · {{ sourceLabel }} · @<Highlight :text="ownerLabel" />
     </div>
   </div>
 </template>
+
+<style scoped>
+.lib-card { min-width: 0; overflow-wrap: anywhere; }
+.lib-card :deep(mark) { background: var(--signal-8); color: var(--signal-0); border-radius: 2px; }
+.lib-card:focus-within .lib-card-actions { opacity: 1; }
+.organize-row, .user-labels { display: flex; align-items: center; gap: 4px; }
+.organize-row { margin-block: -4px; }
+.rct { flex: 1; font-size: 11px; color: var(--fg-muted); }
+.organize-button, .user-labels button {
+  color: var(--fg-3); background: transparent; border: 0; border-radius: 5px; font-size: 12px;
+}
+.organize-button { display: inline-flex; align-items: center; gap: 3px; padding: 6px; }
+.organize-button:hover, .organize-button[aria-pressed="true"] {
+  background: var(--accent-tint); color: var(--accent-hi);
+}
+.organize-button[aria-pressed="true"] span { font-variation-settings: 'FILL' 1; }
+.user-labels { flex-wrap: wrap; }
+.user-labels button {
+  background: var(--bg-hover); padding: 3px 6px; font-size: 11px; max-width: 100%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.user-labels .folder-link { background: var(--accent-tint); color: var(--accent-hi); }
+.folder-link span { vertical-align: middle; }
+.user-labels button:enabled:hover { text-decoration: underline; }
+</style>

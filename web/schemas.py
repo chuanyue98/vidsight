@@ -8,6 +8,8 @@ from typing import Any, Literal
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from web.summary_schema import validate_summary_fields
+
 ModalityMode = Literal["auto", "text", "vision", "video"]
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
@@ -258,14 +260,7 @@ class RewriteCommitRequest(BaseModel):
     @field_validator("summary")
     @classmethod
     def _validate_summary_shape(cls, v: dict[str, Any]) -> dict[str, Any]:
-        for list_field in ("key_points", "keywords", "action_items"):
-            val = v.get(list_field)
-            if val is not None and not isinstance(val, list):
-                raise ValueError(f"summary.{list_field} must be a list")
-        chapters = v.get("chapter_outline")
-        if chapters is not None:
-            if not isinstance(chapters, list) or not all(isinstance(ch, dict) for ch in chapters):
-                raise ValueError("summary.chapter_outline must be a list of objects")
+        validate_summary_fields(v)
         return v
 
 

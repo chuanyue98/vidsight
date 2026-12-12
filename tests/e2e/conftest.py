@@ -121,23 +121,19 @@ def mock_llm():
 
 
 @pytest.fixture
-def e2e_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Provide an isolated, fully initialized SQLite database for E2E tests."""
-    db_file = tmp_path / "e2e_library.db"
-    monkeypatch.setenv("VIDSIGHT_DB_PATH", str(db_file))
+def e2e_db(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Initialize the same sandbox library for CLI and HTTP requests."""
+    db_file = web.app.DB_PATH
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-e2e-test-key")
-    monkeypatch.setattr(web.app, "DB_PATH", db_file)
     web.library.init_db(db_file)
     return db_file
 
 
 @pytest.fixture
-def e2e_archive_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Provide an isolated archive directory for media files."""
-    archive_dir = tmp_path / "archives"
+def e2e_archive_dir() -> Path:
+    """Use the archive path selected by the per-test sandbox."""
+    archive_dir = web.app.ARCHIVE_DIR
     archive_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("VIDSIGHT_ARCHIVE_DIR", str(archive_dir))
-    monkeypatch.setattr(web.app, "ARCHIVE_DIR", archive_dir)
     return archive_dir
 
 

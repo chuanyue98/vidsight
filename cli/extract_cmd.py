@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,44 +23,16 @@ if TYPE_CHECKING:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="vidsight extract",
-        description="Extract raw platform content (no ASR, no LLM)",
-    )
-    parser.add_argument("url", help="Supported URL to extract")
-    parser.add_argument(
-        "--format",
-        default="text",
-        choices=["json", "markdown", "text", "srt"],
-        help="Output format: json, markdown, text, or srt (default: text)",
-    )
-    parser.add_argument(
-        "--ocr",
-        action="store_true",
-        help="Run OCR on images after extraction",
-    )
-    parser.add_argument(
-        "--cookies",
-        default="",
-        metavar="STR",
-        help="Raw cookie string to pass to the extractor",
-    )
-    parser.add_argument(
-        "--save",
-        action="store_true",
-        help="Save extracted content to library database",
-    )
-    parser.add_argument(
-        "--db-path",
-        metavar="PATH",
-        help="Path to SQLite library database (default: library.db)",
-    )
-    parser.add_argument(
-        "--output",
-        "-o",
-        metavar="FILE",
-        help="Write output to file instead of stdout",
-    )
+    from cli.guide import command_parser, db_path_arg
+
+    parser = command_parser('extract')
+    parser.add_argument('url', help='要提取的公开链接')
+    parser.add_argument('--format', default='text', choices=['json', 'markdown', 'text', 'srt'], help='输出格式，默认纯文本')
+    parser.add_argument('--ocr', action='store_true', help='对图片进行文字识别')
+    parser.add_argument('--cookies', default='', metavar='STR', help='可选 Cookie，公开内容请省略，勿暴露个人凭据')
+    parser.add_argument('--save', action='store_true', help='将原始内容保存到内容库')
+    parser.add_argument('--db-path', type=db_path_arg, metavar='PATH', help='指定 --save 使用的内容库路径')
+    parser.add_argument('--output', '-o', metavar='FILE', help='写入文件，省略时输出到终端')
     return parser
 
 
@@ -231,9 +202,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.save:
         try:
             from core.perception import build_raw_payload
+            from core.runtime import database_path
             from web.library import init_db, save_analysis
-
-            db_path = Path(args.db_path or os.environ.get("VIDSIGHT_DB_PATH") or "library.db")
+            db_path = database_path(args.db_path)
             init_db(db_path)
             payload = build_raw_payload(item, _build_entry_id(item))
             save_analysis(payload, db_path, replace_raw_only=True)

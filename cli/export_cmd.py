@@ -3,28 +3,24 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
 from cli.client import delegate_api_call, is_server_available
-from core.export import to_markdown, to_srt, to_text, to_vtt
+from core.export import EXPORT_FORMATS, render_export
 from web.library import AnalysisNotFound, init_db, load_analysis_detail
 
-VALID_FORMATS = {"markdown", "md", "srt", "vtt", "text", "txt"}
+VALID_FORMATS = {*EXPORT_FORMATS, "md", "txt"}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="vidsight export",
-        description="Export a stored analysis to Markdown, SRT, WebVTT, or Text format",
-    )
-    parser.add_argument("id", help="Analysis ID from library.db")
-    parser.add_argument("format", help="Export format: markdown (md), srt, vtt, or text (txt)")
-    parser.add_argument("--output", "-o", help="Write export content to file instead of stdout")
-    parser.add_argument("--db-path", help="Path to SQLite library database")
-    parser.add_argument("--local-only", action="store_true", help="Bypass running server and execute locally")
-    parser.add_argument("--no-server", action="store_true", help="Alias for --local-only")
+    from cli.guide import add_library_options, command_parser
+
+    parser = command_parser('export')
+    parser.add_argument('id', help='内容库记录 ID')
+    parser.add_argument('format', help='导出格式，可用 markdown (md)、srt、vtt、text (txt)')
+    parser.add_argument('--output', '-o', help='写入文件，省略时输出到终端')
+    add_library_options(parser)
     return parser
 
 
@@ -43,7 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         if code is not None:
             return code
 
-    db_path = Path(args.db_path or os.environ.get("VIDSIGHT_DB_PATH") or "library.db")
+    from core.runtime import database_path
+    db_path = database_path(args.db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     init_db(db_path)
 
@@ -53,22 +50,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误: 未找到该分析记录 (not found): {args.id!r}", file=sys.stderr)
         return 1
 
-    if fmt in ("markdown", "md"):
-        content = to_markdown(data)
+    fmt = {'md': 'markdown', 'txt': 'text'}.get(fmt, fmt)
+    content = render_export(data, fmt)
+    if fmt == 'markdown':
         summary_title = (data.get("summary") or {}).get("title")
         if summary_title and summary_title not in content:
             vid_title = (data.get("video") or {}).get("title") or "Video Summary"
             content = content.replace(f"# {vid_title}", f"# {vid_title}\n\n### {summary_title}")
-    elif fmt == "srt":
-        lines = (data.get("transcript") or {}).get("lines") or []
-        content = to_srt(lines)
-    elif fmt == "vtt":
-        lines = (data.get("transcript") or {}).get("lines") or []
-        content = to_vtt(lines)
-    elif fmt in ("text", "txt"):
-        content = to_text(data)
-    else:
-        content = ""
 
     if args.output:
         try:

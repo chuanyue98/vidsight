@@ -161,7 +161,7 @@ class TestSyncToNotion:
         block_types = [b.get("type") for b in body["children"]]
         assert "to_do" not in block_types
 
-    def test_children_truncated_to_99(self):
+    def test_children_batched_at_99(self):
         data = {
             "video": {"title": "Test"},
             "summary": {
@@ -174,14 +174,19 @@ class TestSyncToNotion:
             },
         }
         resp = MagicMock()
-        resp.read.return_value = json.dumps({"url": "https://notion.so/p"}).encode("utf-8")
         resp.__enter__.return_value = resp
-
+        resp.read.side_effect = [
+            json.dumps({"url": "https://notion.so/p", "id": "p"}).encode(),
+            json.dumps({"results": [{"object": "block"}] * 16}).encode(),
+        ]
         with patch("urllib.request.urlopen", return_value=resp) as mock_urlopen:
             sync_to_notion(data, "key123", "parent456")
 
-        body = json.loads(mock_urlopen.call_args[0][0].data)
-        assert len(body["children"]) == 99
+        create, append = [call.args[0] for call in mock_urlopen.call_args_list]
+        assert len(json.loads(create.data)["children"]) == 99
+        assert len(json.loads(append.data)["children"]) == 16
+        assert append.get_method() == "PATCH"
+        assert append.full_url == "https://api.notion.com/v1/blocks/p/children"
 
     def test_parent_id_dashes_removed(self):
         resp = MagicMock()
@@ -204,7 +209,7 @@ class TestSyncToNotion:
 
         assert result == "https://notion.so/p"
 
-    def test_text_truncation_to_2000_chars(self):
+    def test_long_text_split_without_truncation(self):
         long_text = "x" * 5000
         data = {
             "video": {"title": long_text},
@@ -218,8 +223,12 @@ class TestSyncToNotion:
             sync_to_notion(data, "key123", "parent456")
 
         body = json.loads(mock_urlopen.call_args[0][0].data)
-        assert len(body["properties"]["Name"]["title"][0]["text"]["content"]) == 2000
-        assert len(body["children"][1]["paragraph"]["rich_text"][0]["text"]["content"]) == 2000
+        title = body["properties"]["Name"]["title"][0]["text"]["content"]
+        texts = [b[b["type"]]["rich_text"][0]["text"]["content"] for b in body["children"]]
+        assert len(title) == 2000 and all(len(text) <= 2000 for text in texts)
+        assert title + "".join(texts[:2]) == long_text
+        assert "".join(texts[3:6]) == long_text
+        assert "".join(texts[7:]) == long_text
 
     def test_missing_overview_uses_default(self):
         data = {"video": {"title": "T"}, "summary": {}}

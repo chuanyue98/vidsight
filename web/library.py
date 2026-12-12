@@ -1,17 +1,23 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import shutil
 import sqlite3
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from core.archive import safe_archive_id
-from core.net import url_has_domain
+from platforms.metadata import PLATFORM_DOMAINS, infer_platform
+from platforms.metadata import platform_label_for as _platform_label_for
+from web import migrations
+from web.library_query import fetch_page
+from web.organization import init_organization
+from web.search import init_search
+from web.summary_schema import is_valid_summary, normalize_summary
+from web.versions import history_trigger_current, init_versions
 
 
 class AnalysisNotFound(LookupError):
@@ -21,136 +27,7 @@ class AnalysisNotFound(LookupError):
 logger = logging.getLogger(__name__)
 
 
-PLATFORM_DOMAINS = [
-    ("bilibili", ["bilibili.com", "b23.tv"]),
-    ("youtube", ["youtube.com", "youtu.be"]),
-    ("douyin", ["douyin.com", "iesdouyin.com"]),
-    ("xiaohongshu", ["xiaohongshu.com", "xhslink.com", "xhslink.cn"]),
-    ("twitter", ["twitter.com", "x.com", "vxtwitter.com", "fixupx.com", "fxtwitter.com"]),
-    ("zhihu", ["zhihu.com"]),
-    ("weixin", ["weixin.qq.com"]),
-    ("netease", ["music.163.com", "163cn.tv"]),
-    ("weibo", ["weibo.com", "weibo.cn"]),
-    ("xiaoyuzhou", ["xiaoyuzhoufm.com"]),
-    ("kuaishou", ["kuaishou.com"]),
-    ("sspai", ["sspai.com"]),
-    ("juejin", ["juejin.cn"]),
-    ("csdn", ["csdn.net"]),
-    ("cnblogs", ["cnblogs.com"]),
-    ("oschina", ["oschina.net"]),
-    ("segmentfault", ["segmentfault.com"]),
-    ("infoq", ["infoq.cn"]),
-    ("36kr", ["36kr.com"]),
-    ("huxiu", ["huxiu.com"]),
-    ("thepaper", ["thepaper.cn"]),
-    ("toutiao", ["toutiao.com"]),
-    ("v2ex", ["v2ex.com"]),
-    ("douban", ["douban.com"]),
-    ("tieba", ["tieba.baidu.com"]),
-    ("hupu", ["hupu.com"]),
-    ("acfun", ["acfun.cn"]),
-    ("ximalaya", ["ximalaya.com"]),
-    ("ixigua", ["ixigua.com"]),
-    ("reddit", ["reddit.com", "redd.it", "v.redd.it", "i.redd.it"]),
-    ("github", ["github.com", "gist.github.com"]),
-    ("hackernews", ["news.ycombinator.com"]),
-    ("bluesky", ["bsky.app"]),
-    ("mastodon", [
-        "mastodon.social",
-        "mstdn.social",
-        "fosstodon.org",
-        "hachyderm.io",
-        "mas.to",
-        "techhub.social",
-        "infosec.exchange",
-        "chaos.social",
-        "fediscience.org",
-        "pawoo.net",
-        "bgme.me",
-        "cmx.im",
-        "mastodon.online",
-        "mastodon.world",
-        "mastodon.cloud",
-        "universeodon.com",
-        "social.coop",
-        "c.im",
-        "kolektiva.social",
-        "defcon.social",
-        "journa.host",
-    ]),
-    ("threads", ["threads.net", "threads.com"]),
-    ("instagram", ["instagram.com", "instagr.am"]),
-    ("tiktok", ["tiktok.com"]),
-    ("vimeo", ["vimeo.com"]),
-    ("twitch", ["twitch.tv"]),
-    ("dailymotion", ["dailymotion.com", "dai.ly"]),
-    ("ted", ["ted.com"]),
-    ("soundcloud", ["soundcloud.com"]),
-    ("bandcamp", ["bandcamp.com"]),
-    ("apple_podcasts", ["podcasts.apple.com"]),
-    ("substack", ["substack.com"]),
-    ("medium", [
-        "medium.com",
-        "towardsdatascience.com",
-        "betterprogramming.pub",
-        "levelup.gitconnected.com",
-        "javascript.plainenglish.io",
-        "uxdesign.cc",
-        "writingcooperative.com",
-        "entrepreneurshandbook.co",
-    ]),
-    ("devto", ["dev.to"]),
-    ("hashnode", ["hashnode.dev", "hashnode.com"]),
-    ("telegraph", ["telegra.ph", "graph.org"]),
-    ("telegram", ["t.me", "telegram.me", "telegram.dog"]),
-    ("wikipedia", ["wikipedia.org"]),
-    ("stackoverflow", [
-        "stackoverflow.com",
-        "stackexchange.com",
-        "serverfault.com",
-        "superuser.com",
-        "askubuntu.com",
-        "mathoverflow.net",
-        "stackapps.com",
-    ]),
-    ("arxiv", ["arxiv.org"]),
-    ("discourse", [
-        "linux.do",
-        "discuss.huggingface.co",
-        "community.openai.com",
-        "meta.discourse.org",
-        "discuss.python.org",
-        "forums.swift.org",
-        "discourse.julialang.org",
-        "discuss.pytorch.org",
-        "forum.obsidian.md",
-        "community.cloudflare.com",
-    ]),
-    ("huggingface", ["huggingface.co"]),
-    ("pixiv", ["pixiv.net"]),
-    ("artstation", ["artstation.com"]),
-    ("flickr", ["flickr.com", "flic.kr"]),
-    ("pinterest", ["pinterest.com", "pin.it"]),
-    ("tumblr", ["tumblr.com"]),
-    ("imgur", ["imgur.com"]),
-    ("lofter", ["lofter.com"]),
-    ("deviantart", ["deviantart.com"]),
-    ("rss", ["feeds.feedburner.com", "feeds2.feedburner.com"]),
-]
-
-
-@contextlib.contextmanager
-def _connect(db_path: Path) -> Iterator[sqlite3.Connection]:
-    # A plain `with sqlite3.connect(...)` commits/rolls back but never closes the
-    # connection, leaking file descriptors. Wrap it so the inner `with conn`
-    # keeps the transaction semantics while `finally` guarantees a close.
-    conn = sqlite3.connect(db_path, timeout=5.0)
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
-        with conn:
-            yield conn
-    finally:
-        conn.close()
+_connect = migrations.connect
 
 
 def _escape_like(s: str) -> str:
@@ -159,6 +36,7 @@ def _escape_like(s: str) -> str:
 
 _ANALYSES_MIGRATIONS = (
     ("archive_json", "TEXT"),
+    ("archive_generation", "TEXT"),
     ("blocks_json", "TEXT"),
     ("content_type", "TEXT"),
     ("platform", "TEXT"),
@@ -173,10 +51,60 @@ _ANALYSES_MIGRATIONS = (
 )
 
 
+_JOB_MIGRATIONS = (
+    ("reused", "INTEGER DEFAULT 0"), ("extract_only", "INTEGER DEFAULT 0"),
+    ("label", "TEXT"), ("error_code", "TEXT"),
+)
+
+
+def _needs_schema_changes(conn: sqlite3.Connection) -> bool:
+    # Inspect only metadata. A versionless library may already have all v1 objects.
+    objects = dict(conn.execute("SELECT name, sql FROM sqlite_master"))
+    required = {
+        "analyses", "idx_analyses_created_at", "idx_analyses_source_url",
+        "idx_analyses_platform", "idx_analyses_category",
+        "analysis_jobs", "idx_analysis_jobs_completed_at",
+        "analysis_sync_links", "analysis_sync_links_ad",
+        "analysis_sync_progress", "analysis_sync_progress_ad", "analysis_sync_progress_done",
+        "analysis_organization", "idx_organization_folder", "idx_organization_pinned",
+        "analysis_organization_ad", "summary_history", "idx_summary_history",
+        "summary_history_save", "summary_history_delete", "analysis_sync_dirty",
+    }
+    if not required.issubset(objects) or not history_trigger_current(objects.get('summary_history_save')):
+        return True
+    for table, additions in (("analyses", _ANALYSES_MIGRATIONS), ("analysis_jobs", _JOB_MIGRATIONS)):
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if any(name not in columns for name, _ in additions):
+            return True
+
+    # Optional search extensions depend on the SQLite build. Do not back up a
+    # LIKE-only library on every startup when trigram is unavailable.
+    if "analyses_fts" not in objects:
+        try:
+            conn.execute("CREATE VIRTUAL TABLE temp.trigram_probe USING fts5(x, tokenize='trigram')")
+        except sqlite3.OperationalError as exc:
+            if "no such module" in str(exc) or "no such tokenizer" in str(exc):
+                return False
+            raise
+        conn.execute("DROP TABLE temp.trigram_probe")
+        return True
+    if not {"analyses_fts_ai", "analyses_fts_ad"}.issubset(objects) or (
+        "UPDATE OF" not in (objects.get("analyses_fts_au") or "").upper()
+    ):
+        return True
+    if "analyses_search_vocab" not in objects:
+        return bool(conn.execute("SELECT 1 FROM pragma_module_list WHERE name='fts5vocab'").fetchone())
+    return any(f"idx_analyses_suffix_{col}" not in objects for col in _FTS_COLUMNS)
+
+
 def init_db(db_path: Path) -> None:
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    with _connect(db_path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with _connect(db_path) as conn, migrations.upgrade(conn, db_path, _needs_schema_changes) as change:
+        if not change:
+            # Legacy CLI inserts may still omit category after a successful migration.
+            _backfill_categories(conn)
+            return
         conn.execute("""
             CREATE TABLE IF NOT EXISTS analyses (
                 id TEXT PRIMARY KEY,
@@ -231,8 +159,11 @@ def init_db(db_path: Path) -> None:
             " ON analyses (category)"
         )
 
-        _backfill_categories(conn)
         _init_fts(conn)
+        _backfill_categories(conn)
+        init_search(conn)
+        init_organization(conn)
+        init_versions(conn)
         _init_jobs(conn)
         _init_sync_links(conn)
 
@@ -252,6 +183,29 @@ def _init_sync_links(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TRIGGER IF NOT EXISTS analysis_sync_links_ad AFTER DELETE ON analyses BEGIN
             DELETE FROM analysis_sync_links WHERE analysis_id = old.id;
+        END
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS analysis_sync_progress (
+            analysis_id TEXT NOT NULL, platform TEXT NOT NULL,
+            destination_hash TEXT NOT NULL, content_hash TEXT NOT NULL,
+            remote_id TEXT NOT NULL, remote_url TEXT NOT NULL,
+            written INTEGER NOT NULL, pending_end INTEGER,
+            PRIMARY KEY (analysis_id, platform, destination_hash, content_hash)
+        )
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS analysis_sync_progress_ad AFTER DELETE ON analyses BEGIN
+            DELETE FROM analysis_sync_progress WHERE analysis_id = old.id;
+        END
+    """)
+    # Commit the final link and forget the checkpoint in the same transaction.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS analysis_sync_progress_done
+        AFTER INSERT ON analysis_sync_links BEGIN
+            DELETE FROM analysis_sync_progress
+            WHERE analysis_id = new.analysis_id AND platform = new.platform
+                AND destination_hash = new.destination_hash AND content_hash = new.content_hash;
         END
     """)
 
@@ -298,8 +252,9 @@ def _init_jobs(conn: sqlite3.Connection) -> None:
     job_cols = {
         row[1] for row in conn.execute("PRAGMA table_info(analysis_jobs)").fetchall()
     }
-    if "reused" not in job_cols:
-        conn.execute("ALTER TABLE analysis_jobs ADD COLUMN reused INTEGER DEFAULT 0")
+    for name, kind in _JOB_MIGRATIONS:
+        if name not in job_cols:
+            conn.execute(f"ALTER TABLE analysis_jobs ADD COLUMN {name} {kind}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_analysis_jobs_completed_at"
         " ON analysis_jobs (completed_at)"
@@ -311,9 +266,12 @@ def save_job(job: dict[str, Any], db_path: Path) -> None:
         conn.execute("""
             INSERT INTO analysis_jobs (
                 id, status, message, step, video_json, record_id, error,
-                reused, created_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                reused, created_at, completed_at, extract_only, label, error_code
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
+                extract_only=excluded.extract_only,
+                label=excluded.label,
+                error_code=excluded.error_code,
                 status=excluded.status,
                 message=excluded.message,
                 step=excluded.step,
@@ -333,6 +291,9 @@ def save_job(job: dict[str, Any], db_path: Path) -> None:
             1 if job.get("reused") else 0,
             job["created_at"],
             job.get("completed_at"),
+            int(bool(job.get("extract_only"))),
+            job.get("label"),
+            job.get("error_code"),
         ))
 
 
@@ -340,12 +301,17 @@ def load_job(job_id: str, db_path: Path) -> dict[str, Any] | None:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM analysis_jobs WHERE id = ?", (job_id,)).fetchone()
-    if row is None:
-        return None
+    return job_from_row(row) if row is not None else None
+
+
+def job_from_row(row: sqlite3.Row) -> dict[str, Any]:
     keys = set(row.keys())
     return {
         "id": row["id"],
         "status": row["status"],
+        "extract_only": bool(row["extract_only"]) if "extract_only" in keys else False,
+        "label": row["label"] if "label" in keys else None,
+        "error_code": row["error_code"] if "error_code" in keys else None,
         "message": row["message"],
         "step": row["step"],
         "video": _loads_json(row["video_json"], None),
@@ -375,8 +341,15 @@ def mark_incomplete_jobs_interrupted(db_path: Path, now: float) -> None:
         with _connect(db_path) as conn:
             conn.execute("""
                 UPDATE analysis_jobs
-                SET status = 'error', message = ?, error = ?, completed_at = ?
-                WHERE status IN ('queued', 'running')
+                SET status = 'done', message = '记录已保存，服务重启中断了收尾任务',
+                    error = NULL, error_code = NULL, completed_at = ?
+                WHERE status = 'running' AND record_id IN (SELECT id FROM analyses)
+            """, (now,))
+            conn.execute("""
+                UPDATE analysis_jobs
+                SET status = 'error', message = ?, error = ?, completed_at = ?,
+                    error_code = 'interrupted'
+                WHERE status IN ('queued', 'running', 'paused')
             """, ("服务已重启，任务已停止，请重试", "服务重启导致任务中断", now))
     except sqlite3.OperationalError:
         # The table is created by init_db. Gracefully skip recovery for an old
@@ -398,11 +371,13 @@ def _init_fts(conn: sqlite3.Connection) -> None:
     environment lacking the FTS5 module degrades gracefully to LIKE search.
     """
     cols = ", ".join(_FTS_COLUMNS)
-    fts_existed = bool(
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='analyses_fts'"
-        ).fetchone()
-    )
+    existing = dict(conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE name GLOB 'analyses_fts*'"
+    ))
+    # A missing trigger means writes may have bypassed the index. COUNT(*) on
+    # external-content FTS proxies the source table and cannot detect this.
+    rebuild = not {"analyses_fts", "analyses_fts_ai", "analyses_fts_ad", "analyses_fts_au"}.issubset(existing)
+    conn.execute("SAVEPOINT library_fts")
     try:
         conn.execute(
             f"""
@@ -414,18 +389,9 @@ def _init_fts(conn: sqlite3.Connection) -> None:
             )
             """
         )
-    except sqlite3.OperationalError:
-        # FTS5 / trigram unavailable: skip index entirely; search falls back
-        # to LIKE for all queries.
-        return
-
-    new_cols = ", ".join(f"new.{c}" for c in _FTS_COLUMNS)
-    old_cols = ", ".join(f"old.{c}" for c in _FTS_COLUMNS)
-    try:
-        au_row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='analyses_fts_au'"
-        ).fetchone()
-        if au_row and "UPDATE OF" not in (au_row[0] or "").upper():
+        new_cols = ", ".join(f"new.{c}" for c in _FTS_COLUMNS)
+        old_cols = ", ".join(f"old.{c}" for c in _FTS_COLUMNS)
+        if "analyses_fts_au" in existing and "UPDATE OF" not in existing["analyses_fts_au"].upper():
             conn.execute("DROP TRIGGER IF EXISTS analyses_fts_au")
         conn.execute(
             f"""
@@ -451,26 +417,17 @@ def _init_fts(conn: sqlite3.Connection) -> None:
             END
             """
         )
-    except sqlite3.OperationalError:
-        for trg in ("analyses_fts_ai", "analyses_fts_ad", "analyses_fts_au"):
-            conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
-        conn.execute("DROP TABLE IF EXISTS analyses_fts")
-        return
-
-    # Backfill: the FTS index was just created this run (so it holds no entries
-    # yet) but `analyses` already has rows -> rebuild so existing databases
-    # upgrade in place. (count(*) on an external-content FTS proxies the content
-    # table, so we key off whether the virtual table pre-existed instead.)
-    if fts_existed:
-        return
-    try:
-        src_count = conn.execute("SELECT count(*) FROM analyses").fetchone()[0]
-        if src_count > 0:
-            conn.execute(
-                "INSERT INTO analyses_fts(analyses_fts) VALUES ('rebuild')"
-            )
-    except sqlite3.OperationalError:
-        pass
+        if rebuild and conn.execute("SELECT 1 FROM analyses LIMIT 1").fetchone():
+            conn.execute("INSERT INTO analyses_fts(analyses_fts) VALUES ('rebuild')")
+    except sqlite3.OperationalError as exc:
+        # Never discard a working index, or keep a new but empty one that would
+        # hide old records. Propagate storage/locking errors to the outer transaction.
+        if ("analyses_fts" in existing or not conn.in_transaction
+                or getattr(exc, "sqlite_errorcode", 1) != 1):
+            raise
+        conn.execute("ROLLBACK TO library_fts")
+        logger.warning("无法初始化全文索引，将使用 LIKE 搜索: %s", exc)
+    conn.execute("RELEASE library_fts")
 
 
 def _fts_match_query(q: str) -> str:
@@ -512,105 +469,6 @@ def merge_legacy_archive_item(source: Path, target: Path) -> None:
         shutil.move(str(source), str(target))
 
 
-def infer_platform(source_url: str | None, stored_source: str | None = None) -> str:
-    url = source_url or ""
-    for platform, domains in PLATFORM_DOMAINS:
-        if url_has_domain(url, *domains):
-            return platform
-    if stored_source == "asr":
-        return "local"
-    return stored_source or "unknown"
-
-
-_PLATFORM_LABELS = {
-    "bilibili": "B站",
-    "youtube": "YouTube",
-    "Youtube": "YouTube",
-    "yt-dlp": "网页视频",
-    "ytdlp": "网页视频",
-    "douyin": "抖音",
-    "xiaohongshu": "小红书",
-    "twitter": "X",
-    "zhihu": "知乎",
-    "weixin": "微信",
-    "netease": "网易云",
-    "weibo": "微博",
-    "xiaoyuzhou": "小宇宙",
-    "kuaishou": "快手",
-    "sspai": "少数派",
-    "juejin": "掘金",
-    "csdn": "CSDN",
-    "cnblogs": "博客园",
-    "oschina": "开源中国",
-    "segmentfault": "思否",
-    "infoq": "InfoQ",
-    "36kr": "36氪",
-    "huxiu": "虎嗅",
-    "thepaper": "澎湃",
-    "toutiao": "头条",
-    "v2ex": "V2EX",
-    "douban": "豆瓣",
-    "tieba": "贴吧",
-    "hupu": "虎扑",
-    "acfun": "AcFun",
-    "ximalaya": "喜马拉雅",
-    "ixigua": "西瓜视频",
-    "reddit": "Reddit",
-    "github": "GitHub",
-    "hackernews": "Hacker News",
-    "bluesky": "Bluesky",
-    "mastodon": "Mastodon",
-    "threads": "Threads",
-    "instagram": "Instagram",
-    "tiktok": "TikTok",
-    "vimeo": "Vimeo",
-    "twitch": "Twitch",
-    "twitchvod": "Twitch",
-    "twitchclips": "Twitch",
-    "dailymotion": "Dailymotion",
-    "ted": "TED",
-    "tedtalk": "TED",
-    "soundcloud": "SoundCloud",
-    "bandcamp": "Bandcamp",
-    "apple_podcasts": "Apple 播客",
-    "applepodcasts": "Apple 播客",
-    "bilibiliaudio": "B站",
-    "substack": "Substack",
-    "medium": "Medium",
-    "devto": "DEV",
-    "hashnode": "Hashnode",
-    "telegraph": "Telegraph",
-    "telegram": "Telegram",
-    "wikipedia": "维基百科",
-    "stackoverflow": "Stack Overflow",
-    "arxiv": "arXiv",
-    "huggingface": "Hugging Face",
-    "discourse": "Discourse",
-    "pixiv": "Pixiv",
-    "artstation": "ArtStation",
-    "flickr": "Flickr",
-    "pinterest": "Pinterest",
-    "tumblr": "Tumblr",
-    "imgur": "Imgur",
-    "lofter": "LOFTER",
-    "deviantart": "DeviantArt",
-    "gallery": "图集",
-    "rss": "RSS",
-    "webpage": "网页",
-    "local": "本地",
-    "asr": "本地",
-    "unknown": "未知",
-}
-
-
-def _platform_label_for(key: str) -> str:
-    if not key:
-        return "未知"
-    lowered = key.lower()
-    base = lowered.split(":", 1)[0]
-    return _PLATFORM_LABELS.get(key) or _PLATFORM_LABELS.get(lowered) or _PLATFORM_LABELS.get(base) or key or "未知"
-
-
 def _compute_category(platform: str | None, content_type: str | None, source: str | None) -> str:
     key = platform or source or "unknown"
     platform_label = _platform_label_for(key)
@@ -635,22 +493,24 @@ def _compute_category(platform: str | None, content_type: str | None, source: st
 
 
 def _backfill_categories(conn: sqlite3.Connection) -> None:
-    rows = conn.execute("""
-        SELECT id, platform, source_url, source, content_type FROM analyses
+    # Compute in SQLite's update loop instead of collecting every legacy row in Python.
+    conn.create_function(
+        "library_category", 4,
+        lambda platform, url, source, kind: _compute_category(
+            platform or infer_platform(url, source), kind, source,
+        ),
+    )
+    conn.execute("""
+        UPDATE analyses SET category = library_category(platform, source_url, source, content_type)
         WHERE category IS NULL OR category = ''
-    """).fetchall()
-    if rows:
-        conn.executemany(
-            "UPDATE analyses SET category = ? WHERE id = ? AND (category IS NULL OR category = '')",
-            (
-                (_compute_category(platform or infer_platform(url, source), content_type, source), record_id)
-                for record_id, platform, url, source, content_type in rows
-            ),
-        )
+    """)
 
 
 def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: bool = False) -> bool:
     """Save a record and report whether the insert or update was applied."""
+    from web.summary_runtime import check_summary_cancelled
+
+    check_summary_cancelled()
     video = payload["video"]
     transcript = payload["transcript"]
     summary = payload["summary"]
@@ -662,8 +522,8 @@ def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: b
             INSERT INTO analyses (
                 id, title, owner, owner_pic, description, pic, duration, source_url, embed_url, source,
                 platform, external_id, media_url, images_json, plain_text, timestamped_text, lines_json,
-                summary, archive_json, blocks_json, content_type, category
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                summary, archive_json, blocks_json, content_type, category, archive_generation
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 owner=excluded.owner,
@@ -683,6 +543,7 @@ def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: b
                 lines_json=excluded.lines_json,
                 summary=excluded.summary,
                 archive_json=COALESCE(excluded.archive_json, analyses.archive_json),
+                archive_generation=excluded.archive_generation,
                 blocks_json=excluded.blocks_json,
                 content_type=excluded.content_type,
                 category=excluded.category,
@@ -712,19 +573,37 @@ def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: b
             json.dumps(transcript.get("blocks"), ensure_ascii=False) if transcript.get("blocks") else None,
             video.get("content_type"),
             _compute_category(category_platform, video.get("content_type"), video.get("source")),
+            payload.get("_archive_generation"),
             replace_raw_only,
         ))
+        # The thread can outlive its cancelled waiter while waiting for a write
+        # lock. Roll back this transaction (including history) before commit.
+        check_summary_cancelled()
         return cursor.rowcount > 0
 
 
-def update_archive(entry_id: str, archive_data: dict[str, Any], db_path: Path) -> None:
+def archive_is_current(entry_id: str, generation: str, db_path: Path) -> bool:
     with _connect(db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        return conn.execute(
+            "SELECT 1 FROM analyses WHERE id=? AND archive_generation=?", (entry_id, generation)
+        ).fetchone() is not None
+
+
+def update_archive(
+    entry_id: str, archive_data: dict[str, Any], db_path: Path, *,
+    generation: str | None = None, publish: Callable[[], None] | None = None,
+) -> None:
+    # The worker prepares files without a DB lock. Only publish under the same
+    # write reservation as the metadata update, never after delete/re-import.
+    with _connect(db_path, immediate=True) as conn:
         row = conn.execute(
-            "SELECT blocks_json, images_json, archive_json FROM analyses WHERE id = ?", (entry_id,)
+            "SELECT blocks_json, images_json, archive_json, archive_generation FROM analyses WHERE id = ?",
+            (entry_id,),
         ).fetchone()
-        if not row:
+        if not row or (generation is not None and row[3] != generation):
             return
+        if publish is not None:
+            publish()
 
         previous = _loads_json(row[2], None)
         if isinstance(previous, dict):
@@ -812,9 +691,11 @@ def _is_reusable_summary(raw_summary: str | None, *, allow_raw: bool = False) ->
         return False
     if parsed.get("mode") == "raw":
         return allow_raw
-    if "overview" in parsed and not str(parsed.get("overview") or "").strip():
-        return False
-    return True
+    # Older CLI imports may have only a title or no summary fields at all.
+    normalized = normalize_summary(parsed)
+    if not any(k in normalized for k in ("overview", "error", "status", "mode", "key_points", "chapter_outline")):
+        return True
+    return is_valid_summary(normalized)
 
 
 def find_reusable_analysis(
@@ -833,11 +714,13 @@ def find_reusable_analysis(
             if variant and variant not in candidates:
                 candidates.append(variant)
     placeholders = ",".join("?" for _ in candidates)
+    # A merge inserts historical rows last. Compare their actual timestamps
+    # (including ISO offsets) before using rowid to break equal-time ties.
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             f"SELECT id, title, owner, platform, source, duration, summary FROM analyses"
-            f" WHERE source_url IN ({placeholders}) ORDER BY rowid DESC",
+            f" WHERE source_url IN ({placeholders}) ORDER BY julianday(created_at) DESC, rowid DESC",
             candidates,
         ).fetchall()
     for row in rows:
@@ -909,8 +792,7 @@ def load_analysis_summary(entry_id: str, db_path: Path) -> dict[str, Any]:
         row = conn.execute("SELECT summary FROM analyses WHERE id = ?", (entry_id,)).fetchone()
         if not row:
             raise AnalysisNotFound(entry_id)
-        parsed = _loads_json(row[0], {})
-        return parsed if isinstance(parsed, dict) else {}
+        return normalize_summary(_loads_json(row[0], {}))
 
 
 def update_analysis_summary(id: str, summary: dict[str, Any], db_path: Path) -> None:
@@ -939,71 +821,26 @@ def list_analyses(
     offset: int = 0,
     archive_dir: Path | None = None,
     sort_order: str = "",
+    favorite: bool | None = None,
+    folder: str = "",
+    tag: str = "",
 ) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
-
-        q_stripped = q.strip() if q else ""
-        # Use FTS5 relevance ranking only for queries the trigram tokenizer can
-        # actually match (>= 3 chars). Shorter queries (e.g. 2-char CJK) fall
-        # through to the LIKE path so they keep matching.
-        use_fts = len(q_stripped) >= 3
-        if use_fts:
+        conn.execute("BEGIN")  # COUNT and page must see the same library snapshot.
+        q = (q or "").strip()
+        if len(q) >= 3:
             result = _list_analyses_fts(
-                conn, q_stripped, source, date_range, category, limit, offset,
-                archive_dir, sort_order,
+                conn, q, source, date_range, category, limit, offset,
+                archive_dir, sort_order, favorite, folder, tag,
             )
             if result is not None:
                 return result
-            # FTS unavailable or errored: fall back to LIKE below.
-
-        query = f"SELECT {', '.join(_LIST_SELECT_COLS)} FROM analyses"
-        conditions = []
-        params: list[Any] = []
-
-        if q_stripped:
-            conditions.append(
-                "(title LIKE ? ESCAPE '\\' OR owner LIKE ? ESCAPE '\\' "
-                "OR description LIKE ? ESCAPE '\\' OR plain_text LIKE ? ESCAPE '\\' "
-                "OR summary LIKE ? ESCAPE '\\')"
-            )
-            like_q = f"%{_escape_like(q_stripped)}%"
-            params.extend([like_q] * 5)
-
-        sf_clause, sf_params = _source_filter("analyses", source)
-        if sf_clause:
-            conditions.append(sf_clause)
-            params.extend(sf_params)
-
-        dr_clause = _date_range_filter("analyses", date_range)
-        if dr_clause:
-            conditions.append(dr_clause)
-
-        cat_clause, cat_params = _category_filter("analyses", category)
-        if cat_clause:
-            conditions.append(cat_clause)
-            params.extend(cat_params)
-
-        where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-        query += where_sql
-
-        total = conn.execute(f"SELECT COUNT(*) FROM analyses{where_sql}", params).fetchone()[0]
-        order = "created_at ASC, rowid ASC" if sort_order == "oldest" else "created_at DESC, rowid DESC"
-        query += f" ORDER BY {order} LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-
-        rows = conn.execute(query, params).fetchall()
-        results = [_row_to_item(r, archive_dir) for r in rows]
-
-        return {"total": total, "items": results}
-
-
-# Columns selected for the library item shape; shared by the LIKE and FTS paths.
-_LIST_SELECT_COLS = (
-    "id", "title", "owner", "owner_pic", "description", "pic", "duration", "source_url",
-    "embed_url", "source", "platform", "media_url", "images_json", "summary",
-    "content_type", "created_at", "archive_json", "category",
-)
+        total, rows = fetch_page(
+            conn, q, source, date_range, category, limit, offset, sort_order,
+            fts=False, favorite=favorite, folder=folder, tag=tag,
+        )
+        return {"total": total, "items": [_row_to_item(r, archive_dir) for r in rows]}
 
 
 def _source_filter(alias: str, source: str) -> tuple[str, list[Any]]:
@@ -1111,9 +948,7 @@ def _first_usable_image(
 
 
 def _row_to_item(r: sqlite3.Row, archive_dir: Path | None = None) -> dict[str, Any]:
-    summary_data = _loads_json(r["summary"], {})
-    if not isinstance(summary_data, dict):
-        summary_data = {}
+    summary_data = normalize_summary(_loads_json(r["summary"], {}))
     images_data = _loads_json(r["images_json"], [])
     if not isinstance(images_data, list):
         images_data = []
@@ -1130,6 +965,11 @@ def _row_to_item(r: sqlite3.Row, archive_dir: Path | None = None) -> dict[str, A
         pic = _cover_fallback(archive_data)
     return {
         "id": r["id"],
+        "favorite": bool(r["favorite"]),
+        "pinned": bool(r["pinned"]),
+        "folder": r["folder"] or "",
+        "tags": _loads_json(r["tags_json"], []),
+        "snippet": r["snippet"] if "snippet" in r.keys() else "",
         "title": r["title"],
         "owner": r["owner"],
         "owner_pic": r["owner_pic"],
@@ -1160,6 +1000,9 @@ def _list_analyses_fts(
     offset: int,
     archive_dir: Path | None = None,
     sort_order: str = "",
+    favorite: bool | None = None,
+    folder: str = "",
+    tag: str = "",
 ) -> dict[str, Any] | None:
     """Relevance-ranked search via FTS5 + bm25().
 
@@ -1168,40 +1011,11 @@ def _list_analyses_fts(
     fall back to the LIKE path (e.g. the FTS table/module is unavailable or the
     MATCH query raised an fts5 error despite quoting).
     """
-    conditions = ["analyses_fts MATCH ?"]
-    params: list[Any] = [_fts_match_query(q)]
-
-    sf_clause, sf_params = _source_filter("a", source)
-    if sf_clause:
-        conditions.append(sf_clause)
-        params.extend(sf_params)
-
-    dr_clause = _date_range_filter("a", date_range)
-    if dr_clause:
-        conditions.append(dr_clause)
-
-    cat_clause, cat_params = _category_filter("a", category)
-    if cat_clause:
-        conditions.append(cat_clause)
-        params.extend(cat_params)
-
-    where = " WHERE " + " AND ".join(conditions)
-    base = "FROM analyses_fts JOIN analyses a ON a.rowid = analyses_fts.rowid" + where
-
-    # SQLite cannot evaluate bm25() alongside a window aggregate. Use
-    # independent count/page queries so relevance ranking stays on the FTS
-    # path, including when offset points past the last result.
-    select_cols = ", ".join(f"a.{c}" for c in _LIST_SELECT_COLS)
-    order = {
-        "oldest": "a.created_at ASC, a.rowid ASC",
-        "newest": "a.created_at DESC, a.rowid DESC",
-    }.get(sort_order, "bm25(analyses_fts), a.created_at DESC, a.rowid DESC")
     try:
-        total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
-        rows = conn.execute(
-            f"SELECT {select_cols} {base} ORDER BY {order} LIMIT ? OFFSET ?",
-            [*params, limit, offset],
-        ).fetchall()
+        total, rows = fetch_page(
+            conn, q, source, date_range, category, limit, offset, sort_order,
+            fts=True, favorite=favorite, folder=folder, tag=tag,
+        )
     except sqlite3.OperationalError:
         return None
 
@@ -1271,9 +1085,7 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
         if not row:
             raise AnalysisNotFound(id)
 
-        summary_data = _loads_json(row["summary"], {})
-        if not isinstance(summary_data, dict):
-            summary_data = {}
+        summary_data = normalize_summary(_loads_json(row["summary"], {}))
         lines_data = _loads_json(row["lines_json"], [])
         if not isinstance(lines_data, list):
             lines_data = []
@@ -1390,16 +1202,18 @@ def update_analysis_sync_status(
     error: str | None,
     platforms: str | None,
     db_path: Path
-) -> None:
+) -> bool:
+    # Never let a remote response mark a locally edited version as synced.
     with _connect(db_path) as conn:
-        conn.execute(
+        cursor = conn.execute(
             """
             UPDATE analyses
             SET sync_status = ?, sync_error = ?, sync_platforms = ?
-            WHERE id = ?
+            WHERE id = ? AND (? NOT IN ('success', 'failed') OR sync_status = 'syncing')
             """,
-            (status, error, platforms, analysis_id),
+            (status, error, platforms, analysis_id, status),
         )
+        return bool(cursor.rowcount)
 
 
 def delete_archive(entry_id: str, archive_dir: Path) -> None:

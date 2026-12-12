@@ -540,6 +540,35 @@ def test_cn_tech_media_all_11_platforms(monkeypatch, url, expected_platform, htm
     assert item.transcript and item.transcript[0].text
 
 
+def test_toutiao_falls_back_to_rendered_article(monkeypatch):
+    url = "https://www.toutiao.com/article/735000111/"
+    monkeypatch.setattr(cn_tech_media, "_http_fetch", lambda u, **kw: ("<html><body></body></html>", u))
+
+    def browser_html(request_url, *, hosts, rendered_selector):
+        assert request_url == url
+        assert hosts == ("www.toutiao.com",)
+        assert rendered_selector == "article.syl-article-base"
+        return '<h1>头条资讯</h1><article class="syl-article-base"><p>匿名可见的正文。</p></article>', f"{url}?wid=1"
+
+    monkeypatch.setattr(cn_tech_media, "fetch_public_browser_html", browser_html)
+    item = cn_tech_media.extract(url)
+
+    assert item.info.title == "头条资讯"
+    assert item.source_url == url
+    assert item.transcript[0].text == "匿名可见的正文。"
+
+
+def test_huxiu_reports_verification_page(monkeypatch):
+    monkeypatch.setattr(
+        cn_tech_media,
+        "_http_fetch",
+        lambda u, **kw: ('<meta name="aliyun_waf_aa" content="challenge"><title></title>'
+                         '<script>document.title = "滑动验证页面";</script>', u),
+    )
+    with pytest.raises(VideoSummaryError, match="虎嗅返回了访问验证页面"):
+        cn_tech_media.extract("https://www.huxiu.com/article/2900001.html")
+
+
 def test_cn_tech_media_gbk_decoding_and_relative_images(monkeypatch):
     gbk_html = (
         '<html><head><meta charset="gbk"><title>GBK 中文标题</title></head>'

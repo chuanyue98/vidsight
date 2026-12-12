@@ -1,9 +1,8 @@
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted } from "vue";
-import { cancelAgentJob, createAnalyzePayload, createLocalAnalysisFormData, submitAgentAnalysis, getAgentJobStatus, getAnalysisDetail, submitLocalAnalysis } from "../lib/api.js";
-import { notify, copyToClipboard, confirmDialog } from "../lib/ui.js";
+import { ref, computed, onUnmounted, watch } from "vue";
+import { useProcessingJobs } from "../composables/useProcessingJobs.js";
+import { notify, copyToClipboard } from "../lib/ui.js";
 import { formatDuration, platformLabel as formatPlatformLabel } from "../lib/content.js";
-import { abortableSleep, createRunTracker } from "../lib/stream.js";
 import { useAppStore } from "../stores/app.js";
 
 const store = useAppStore();
@@ -24,543 +23,189 @@ const EXTRACT_STEPS = [
   { label: "保存原文", detail: "正在写入内容库。" },
 ];
 
-// Progress bar mapping. Each step owns a 20%-wide slice of the bar; for
-// non-ASR steps we jump straight to the top of the slice as soon as the
-// step is reported. The ASR step (step 1) is the only one that can sit
-// for minutes waiting on local whisper/funasr, so we interpolate its
-// slice from asr_progress (0..1) instead of parking at 40% the whole
-// time. This both removes the "stuck at 40%" perception and gives the
-// user a real sense of how far through transcription is.
-// 初始默认值对应原静态 HTML 里屏幕在任何交互之前的样子；这个屏幕在
-// 首次触发解析前始终被 `showScreen` 隐藏，所以这里的默认值只影响
-// 代码可读性，不影响用户可见行为。
-const phase = ref("running"); // 'running' | 'done' | 'cancelled' | 'error'
-const statusTitle = ref("解析中");
-const statusTag = ref("RUNNING");
-const elapsedStr = ref("0.0");
-const durationLabel = ref("--:--");
-const platformLabel = ref("...");
-const sourceLabel = ref("...");
-const titleText = ref("...");
-const asrProgress = ref(0);
-const asrActive = ref(false);
-const progressWidth = ref("0%");
-const percentText = ref("0%");
-const footerMsg = ref("正在处理，请稍候…");
-const activeStepIdx = ref(0);
-const doneStepCount = ref(0);
-const logLines = ref([]); // { cls, text }
+const now = ref(Date.now());
 const logBoxRef = ref(null);
 const logOpen = ref(false);
-const hasLastAction = ref(false);
+let ticker;
+let doneRedirectTimer;
 
-const tracker = createRunTracker();
-const isMounted = ref(true);
+function clearDoneRedirect() {
+  clearTimeout(doneRedirectTimer);
+}
 
-// Combine the coarse step counter (0..4) with the fine-grained ASR
-// progress (0..1) so the bar keeps moving during long transcription
-// steps instead of sitting at a flat 40% for minutes on end.
-function computePercent(step, asrProgressValue) {
+const {
+  current: job, batchJob, showBatch, cancel, retry, canRetry, startParse, startExtract, handleFileUpload, startBatchParse, startJob,
+} = useProcessingJobs({
+  onStart() {
+    clearDoneRedirect();
+    clearInterval(ticker);
+    now.value = Date.now();
+    ticker = setInterval(() => { now.value = Date.now(); }, 500);
+    logOpen.value = false;
+    emit("start");
+  },
+  onFinish() {
+    clearInterval(ticker);
+    logOpen.value = phase.value !== "done";
+    if (phase.value === "done" && !failedCount.value) {
+      doneRedirectTimer = setTimeout(() => {
+        if (store.activeScreen === "processing") onActionBtnClick();
+      }, currentExtractOnly.value ? 400 : 1200);
+    }
+  },
+});
+
+onUnmounted(() => {
+  clearInterval(ticker);
+  clearDoneRedirect();
+});
+
+const status = computed(() => job.value?.status || {});
+const phase = computed(() => job.value?.phase || "running");
+const currentExtractOnly = computed(() => job.value?.extractOnly);
+const visibleSteps = computed(() => currentExtractOnly.value ? EXTRACT_STEPS : STEPS);
+const step = computed(() => Math.min(status.value.step ?? 0, visibleSteps.value.length - 1));
+const doneStepCount = computed(() => phase.value === "done" ? visibleSteps.value.length : step.value);
+const paused = computed(() => status.value.status === "paused");
+const queued = computed(() => status.value.status === "queued");
+const busy = computed(() => phase.value === "running" && !paused.value && !queued.value &&
+  !job.value?.remote && !job.value?.connectionError && !job.value?.cancelling && !job.value?.blocked);
+const asrProgress = computed(() => status.value.asr_progress);
+const asrActive = computed(() => busy.value && !currentExtractOnly.value && typeof asrProgress.value === "number");
+const elapsedStr = computed(() => {
+  if (job.value?.duration) return job.value.duration;
+  if (!job.value) return "0.0";
+  return Math.max(0, (now.value - (status.value.created_at * 1000 || job.value.started)) / 1000).toFixed(1);
+});
+const video = computed(() => job.value?.video);
+const durationLabel = computed(() => video.value ? formatDuration(video.value.duration) : "--:--");
+const platformLabel = computed(() => {
+  if (!video.value) return "...";
+  return (video.value.platform || video.value.source) ? formatPlatformLabel(video.value) : "VIDEO";
+});
+const sourceLabel = computed(() => video.value?.owner || video.value?.source || video.value?.id || "");
+const titleText = computed(() => video.value?.title || status.value.label || job.value?.url || "...");
+const failedCount = computed(() => job.value?.batch?.failed.length || 0);
+const batchLabel = computed(() => {
+  const batch = job.value?.batch;
+  if (!batch || batch.total < 2 || phase.value !== "running") return "";
+  return `批量 ${batch.succeeded + batch.failed.length + 1}/${batch.total}`;
+});
+const logLines = computed(() => job.value?.logs || []);
+watch(() => logLines.value.length, () => {
+  const el = logBoxRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+}, { flush: "post" });
+
+// Each analysis step owns a 20% slice. Use fine-grained transcription and
+// download progress inside the slice, reserving the last 5% for completion.
+function computePercent(step, progress) {
   const start = step * 20;
   const end = Math.min((step + 1) * 20, 95);
-  if (typeof asrProgressValue !== "number" || asrProgressValue <= 0) return start;
-  return Math.min(start + (end - start) * Math.min(1, asrProgressValue), 95);
+  if (typeof progress !== "number" || progress <= 0) return start;
+  return Math.min(start + (end - start) * Math.min(1, progress), 95);
 }
-
-// Track batch progress so the UI can show "X/N" while a queue drains.
-let startTime = 0;
-let intervalHandle = null;
-// Done-state auto-redirect timer. When the pipeline reaches "done" we want
-// to give the user ~1.2s to register the green "解析完成" state before
-// yanking them to the workbench — otherwise the progress bar hitting 100%
-// and the immediate screen switch feels like a flash. The user can still
-// click 查看结果 themselves to skip the delay.
-let doneRedirectTimer = null;
-function clearDoneRedirect() {
-  if (doneRedirectTimer) {
-    clearTimeout(doneRedirectTimer);
-    doneRedirectTimer = null;
-  }
-}
-// Clear the elapsed-time ticker and cancel any in-flight task tracker if the
-// component is torn down mid-run (e.g. user navigates away while the hidden
-// stream is still going) so polling loops don't continue against a detached UI.
-onUnmounted(() => {
-  isMounted.value = false;
-  if (intervalHandle) clearInterval(intervalHandle);
-  clearDoneRedirect();
-  tracker.cancel();
+const percentText = computed(() => {
+  if (phase.value === "done") return "100%";
+  const { stage, download_progress, asr_progress } = status.value;
+  const fine = stage === "download" ? download_progress : (asr_progress ?? download_progress);
+  const pct = currentExtractOnly.value ? step.value * 100 / EXTRACT_STEPS.length : computePercent(step.value, fine);
+  return `${Math.round(pct)}%`;
 });
-let lastAction = null;
-let finalData = null;
-let finalDuration = "0.0";
-let activeJobId = null;
-let activeRun = null;
-const currentExtractOnly = ref(false);
-const visibleSteps = computed(() => currentExtractOnly.value ? EXTRACT_STEPS : STEPS);
+const stepStates = computed(() => visibleSteps.value.map((st, i) => {
+  const state = i < doneStepCount.value ? "done" : i === step.value && busy.value ? "active" : "pending";
+  return { label: st.label, state, detailText: state === "done" ? "已完成" : state === "active" ? "处理中…" : "等待中" };
+}));
 
-const ACTIVE_JOB_KEY = "vidsight_active_job";
-
-function persistActiveJob(jobId, url, { retryable = true, extractOnly = false } = {}) {
-  localStorage.setItem(ACTIVE_JOB_KEY, JSON.stringify({ jobId, url, retryable, ...(extractOnly ? { extractOnly } : {}) }));
-}
-function clearActiveJob() {
-  localStorage.removeItem(ACTIVE_JOB_KEY);
-}
-function readActiveJob() {
-  try {
-    const raw = localStorage.getItem(ACTIVE_JOB_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
+const heading = computed(() => {
+  const raw = currentExtractOnly.value;
+  if (phase.value === "done") return [raw ? "原文提取完成" : "解析完成", "DONE"];
+  if (phase.value === "cancelled") return ["已取消", "CANCELLED"];
+  if (phase.value === "error") return [raw ? "提取失败" : "解析失败", "ERROR"];
+  if (job.value?.cancelling) {
+    return status.value.status === "done" ? ["已停止加载结果", "CANCELLED"] : ["正在取消", "CANCELLING"];
   }
-}
-
-const stepStates = computed(() =>
-  visibleSteps.value.map((st, i) => {
-    const state = i < doneStepCount.value ? "done" : i === activeStepIdx.value ? "active" : "pending";
-    return {
-      label: st.label,
-      state,
-      detailText: i < doneStepCount.value ? "已完成" : i === activeStepIdx.value ? "处理中..." : "等待中",
-    };
-  }),
-);
-
+  if (phase.value === "ended") return ["批量跟踪已结束", "END"];
+  if (job.value?.remote && !job.value.cancelling) return ["其他窗口正在处理批量任务", "WAITING"];
+  if (job.value?.blocked) return ["批量提交已暂停", "PAUSED"];
+  if (job.value?.connectionError) return ["连接中断", "ERROR"];
+  if (paused.value) return ["已暂停", "PAUSED"];
+  if (queued.value) return ["排队中", "QUEUED"];
+  if (typeof status.value.step === "number") return [visibleSteps.value[step.value].label, `STEP ${step.value + 1}/${visibleSteps.value.length}`];
+  return raw ? ["提取原文中", "EXTRACT"] : ["解析中", "RUNNING"];
+});
+const footerMsg = computed(() => {
+  if (job.value?.message) return job.value.message;
+  if (job.value?.cancelling) return "正在等待服务端确认取消…";
+  if (job.value?.remote) return "本窗口不会重复提交。可在此取消整个批次。";
+  if (job.value?.blocked) return "未收到任务编号，请在任务中心确认当前项是否已提交，再决定是否重试。";
+  if (job.value?.connectionError) return job.value.connectionError;
+  if (paused.value) return "任务已暂停，可在任务中心继续。";
+  if (queued.value) return status.value.queue_position ? `正在排队，第 ${status.value.queue_position} 位。` : "正在排队，请稍候。";
+  return visibleSteps.value[step.value].detail;
+});
 const actionBtnLabel = computed(() => {
-  switch (phase.value) {
-    case "running": return currentExtractOnly.value ? "提取中…" : "解析中…";
-    case "done": return "查看结果";
-    case "cancelled": return "返回首页";
-    case "error": return "返回首页";
-    default: return "";
-  }
+  if (phase.value === "done") return "查看结果";
+  if (phase.value !== "running") return "返回首页";
+  if (!busy.value) return heading.value[0];
+  return currentExtractOnly.value ? "提取中…" : "解析中…";
 });
-const copyLogVisible = computed(() => phase.value === "cancelled" || phase.value === "error");
-const retryVisible = computed(() => (phase.value === "cancelled" || phase.value === "error") && hasLastAction.value);
+const copyLogVisible = computed(() => ["cancelled", "error"].includes(phase.value) || !!job.value?.connectionError);
+const retryLabel = computed(() => {
+  if (job.value?.blocked) return "重试当前项并继续";
+  if (job.value?.connectionError) return "立即重连";
+  if (failedCount.value) return `重试未成功项（${failedCount.value}）`;
+  return "重试";
+});
 
-function addLog(cls, text) {
-  logLines.value.push({ cls, text });
-  nextTick(() => {
-    const el = logBoxRef.value;
-    if (el) el.scrollTop = el.scrollHeight;
-  });
-}
-
-function resetUi() {
-  currentExtractOnly.value = false;
-  emit("start");
-  phase.value = "running";
-  logLines.value = [];
-  logOpen.value = false;
-  statusTitle.value = "解析中";
-  statusTag.value = "RUNNING";
-  percentText.value = "0%";
-  titleText.value = "...";
-  platformLabel.value = "...";
-  sourceLabel.value = "...";
-  durationLabel.value = "--:--";
-  footerMsg.value = STEPS[0].detail;
-  activeStepIdx.value = 0;
-  doneStepCount.value = 0;
-  progressWidth.value = "5%";
-  asrProgress.value = 0;
-  asrActive.value = false;
-
-  startTime = Date.now();
-  elapsedStr.value = "0.0";
+function onCancelClick() {
+  if (job.value && phase.value === "running") return cancel();
   clearDoneRedirect();
-  if (intervalHandle) clearInterval(intervalHandle);
-  intervalHandle = setInterval(() => {
-    elapsedStr.value = ((Date.now() - startTime) / 1000).toFixed(1);
-  }, 500);
-}
-
-function finish(newPhase, message, { extractOnly = currentExtractOnly.value } = {}) {
-  if (!isMounted.value) return;
-  clearInterval(intervalHandle);
-  tracker.cancel();
-  activeRun = null;
-  clearDoneRedirect();
-  phase.value = newPhase;
-  footerMsg.value = message;
-  statusTitle.value =
-    newPhase === "done"
-      ? (extractOnly ? "原文提取完成" : "解析完成")
-      : newPhase === "cancelled"
-        ? "已取消"
-        : (extractOnly ? "提取失败" : "解析失败");
-  statusTag.value = newPhase === "done" ? "DONE" : newPhase === "cancelled" ? "CANCELLED" : "ERROR";
-  logOpen.value = newPhase === "error" || newPhase === "cancelled";
-  if (newPhase === "done" && !batchRunning.value) scheduleResultRedirect();
-}
-
-function scheduleResultRedirect() {
-  const delay = currentExtractOnly.value ? 400 : 1200;
-  doneRedirectTimer = setTimeout(() => {
-    doneRedirectTimer = null;
-    if (isMounted.value && store.activeScreen === "processing") onActionBtnClick();
-  }, delay);
-}
-
-async function runJobPipeline(
-  url,
-  resumeJobId = null,
-  { isResume = false, retryable = !resumeJobId, extractOnly = false, file = null } = {},
-) {
-  let initialStatus;
-  if (isResume) {
-    try {
-      initialStatus = await getAgentJobStatus(resumeJobId);
-    } catch {
-      if (readActiveJob()?.jobId === resumeJobId) clearActiveJob();
-      return false;
-    }
-    if (!isMounted.value || activeRun || batchRunning.value || readActiveJob()?.jobId !== resumeJobId) return false;
-  }
-
-  if (activeJobId && activeJobId !== resumeJobId) {
-    cancelAgentJob(activeJobId).catch(() => {});
-    activeJobId = null;
-    clearActiveJob();
-  }
-  const req = tracker.begin();
-  activeRun = { runId: req.runId, isUpload: Boolean(file) };
-  resetUi();
-  currentExtractOnly.value = Boolean(extractOnly);
-  if (extractOnly) {
-    statusTitle.value = "提取原文中";
-    statusTag.value = "EXTRACT";
-    footerMsg.value = "正在获取平台原生内容（跳过语音转写与 AI 总结）…";
-    addLog("ar", "→ 正在开始原生内容提取...");
-  }
-  const cmdLabel = file ? "upload" : isResume ? "resume" : resumeJobId ? "job" : extractOnly ? "extract" : "parse";
-  addLog("pl", `$ vidsight ${cmdLabel} ${url}`);
-  if (isResume) addLog("ar", "→ 恢复之前未完成的解析任务...");
-
-  let lastSeenStep = -1;
-  let lastSeenMessage = "";
-  let videoSet = false;
-
-  try {
-    let jobId = resumeJobId;
-    if (!jobId) {
-      let submitted;
-      if (file) {
-        addLog("ar", "→ uploading analysis job...");
-        submitted = await submitLocalAnalysis(createLocalAnalysisFormData(file), req.signal);
-      } else {
-        addLog("ar", extractOnly ? "→ submitting extract job..." : "→ submitting analysis job...");
-        const payload = createAnalyzePayload(url);
-        if (extractOnly) payload.extract_only = true;
-        submitted = await submitAgentAnalysis(payload);
-      }
-      if (req.signal.aborted || !tracker.isActive(req.runId)) {
-        // Cancelled (or superseded by a newer run) while the job was being
-        // created server-side: nothing will poll it now, so tell the server
-        // to stop it instead of leaving it running orphaned.
-        cancelAgentJob(submitted.job_id).catch(() => {});
-        return false;
-      }
-      jobId = submitted.job_id;
-    }
-    activeJobId = jobId;
-    persistActiveJob(jobId, url, { retryable, extractOnly });
-
-    let consecutiveFailures = 0;
-
-    while (true) {
-      if (!tracker.isActive(req.runId)) return false;
-
-      let status;
-      try {
-        status = initialStatus ?? await getAgentJobStatus(jobId, req.signal);
-        initialStatus = null;
-        consecutiveFailures = 0;
-      } catch (err) {
-        if (err.name === "AbortError") throw err;
-        if (!tracker.isActive(req.runId)) return false;
-        consecutiveFailures++;
-        if (consecutiveFailures >= 3) throw err;
-        addLog("err", `→ 网络错误 (${consecutiveFailures}/3): ${err.message}，正在重试...`);
-        await abortableSleep(req.signal, 2000);
-        continue;
-      }
-
-      if (!tracker.isActive(req.runId)) return false;
-
-      const step = extractOnly && status.step === 4 ? 3 : status.step;
-      if (typeof step === "number" && step !== lastSeenStep) {
-        lastSeenStep = step;
-        const steps = visibleSteps.value;
-        activeStepIdx.value = step;
-        doneStepCount.value = step;
-        footerMsg.value = steps[step]?.detail || "正在处理解析结果。";
-        statusTitle.value = steps[step]?.label || "解析中";
-        statusTag.value = `STEP ${Math.min(step + 1, steps.length)}/${steps.length}`;
-      }
-      // Recompute progress every poll from step + asr_progress so the
-      // bar visibly advances during long ASR runs instead of sitting at
-      // 40% for minutes.
-      if (!extractOnly && typeof status.asr_progress === "number") {
-        asrProgress.value = status.asr_progress;
-        asrActive.value = true;
-      } else if (typeof status.step === "number" && status.step !== 1) {
-        asrActive.value = false;
-      }
-      if (typeof step === "number") {
-        const fineProgress =
-          status.stage === "download"
-            ? status.download_progress
-            : (status.asr_progress ?? status.download_progress);
-        const pct = extractOnly ? step * 100 / EXTRACT_STEPS.length : computePercent(step, fineProgress);
-        progressWidth.value = `${pct}%`;
-        percentText.value = `${pct}%`;
-      }
-      if (status.message && status.message !== lastSeenMessage) {
-        lastSeenMessage = status.message;
-        addLog("ar", `→ ${status.message}`);
-      }
-      if (status.video && !videoSet) {
-        titleText.value = status.video.title;
-        platformLabel.value = (status.video.platform || status.video.source) ? formatPlatformLabel(status.video) : "VIDEO";
-        sourceLabel.value = status.video.owner || status.video.source || status.video.id || "";
-        durationLabel.value = formatDuration(status.video.duration);
-        videoSet = true;
-      }
-
-      if (status.status === "done") {
-        const detail = await getAnalysisDetail(status.record_id);
-        if (!tracker.isActive(req.runId)) return false;
-        clearActiveJob();
-        activeJobId = null;
-        finalDuration = String(status.elapsed_seconds ?? ((Date.now() - startTime) / 1000).toFixed(1));
-        finalData = detail;
-        clearInterval(intervalHandle);
-        addLog("ok", `✓ ${file ? "upload analysis" : extractOnly ? "extract" : "analysis"} complete in ${finalDuration}s`);
-        activeStepIdx.value = -1;
-        doneStepCount.value = visibleSteps.value.length;
-        progressWidth.value = "100%";
-        percentText.value = "100%";
-        asrActive.value = false;
-        asrProgress.value = 0;
-        finish("done", extractOnly ? "原文提取完成，正在打开工作台。" : "解析完成，可以查看结果。");
-        return true;
-      }
-      if (status.status === "error") {
-        clearActiveJob();
-        activeJobId = null;
-        throw new Error(status.error || (file ? "上传解析失败" : "解析失败"));
-      }
-      if (status.status === "cancelled") {
-        clearActiveJob();
-        activeJobId = null;
-        finish("cancelled", "任务已在服务端取消。");
-        return false;
-      }
-
-      await abortableSleep(req.signal, 1500);
-    }
-  } catch (e) {
-    if (!isMounted.value) return false;
-    if (!tracker.isActive(req.runId)) return false;
-    const aborted = e.name === "AbortError";
-    if (!aborted) clearActiveJob();
-    activeJobId = null;
-    addLog("err", `Error: ${e.message}`);
-    const label = file ? "上传解析" : extractOnly ? "原文提取" : "解析";
-    notify(aborted ? `已取消${label}` : `${label}失败: ${e.message}`, aborted ? "warning" : "error");
-    finish(
-      aborted ? "cancelled" : "error",
-      aborted ? `${label}已取消，可返回首页或重试。` : `${label}失败，日志已保留，可复制排查或重试。`,
-    );
-    return !aborted;
-  }
-}
-
-const parseQueue = ref([]);
-const batchRunning = ref(false);
-// Track batch position so the UI can show "批量 N/M" while a multi-URL
-// parse is running. 0/0 means "not in a batch" (single parse).
-const batchTotal = ref(0);
-const batchIndex = ref(0);
-let batchRunId = 0;
-
-const batchLabel = computed(() =>
-  batchTotal.value > 1 ? `批量 ${batchIndex.value}/${batchTotal.value}` : "",
-);
-
-async function runBatchParse() {
-  const runId = ++batchRunId;
-  batchRunning.value = true;
-  batchTotal.value = parseQueue.value.length;
-  batchIndex.value = 0;
-  let succeeded = 0;
-  let failed = 0;
-  let cancelled = false;
-  while (parseQueue.value.length > 0) {
-    const { url, extractOnly } = parseQueue.value.shift();
-    batchIndex.value += 1;
-    const cont = await runJobPipeline(url, null, { extractOnly });
-    if (!isMounted.value || runId !== batchRunId) return;
-    if (!cont) { cancelled = true; break; }
-    if (phase.value === "done") succeeded++;
-    else failed++;
-  }
-  const total = batchTotal.value;
-  stopBatch();
-  if (phase.value === "done") scheduleResultRedirect();
-  if (total > 1) {
-    if (cancelled) {
-      notify(`已取消批量解析：成功 ${succeeded} 项，剩余 ${total - succeeded - failed} 项未处理。`, "warning");
-    } else if (failed === 0) {
-      notify(`批量解析完成：全部 ${succeeded} 项成功。`, "success");
-    } else {
-      notify(`批量解析完成：成功 ${succeeded} 项，失败 ${failed} 项。`, failed > succeeded ? "error" : "warning");
-    }
-  }
-}
-
-function stopBatch() {
-  batchRunId += 1;
-  parseQueue.value = [];
-  batchTotal.value = 0;
-  batchIndex.value = 0;
-  batchRunning.value = false;
-}
-
-function startBatchParse(urls, { extractOnly = false } = {}) {
-  if (!urls || !urls.length) return;
-  lastAction = () => startBatchParse(urls, { extractOnly });
-  hasLastAction.value = true;
-  parseQueue.value.push(...urls.map((url) => ({ url, extractOnly })));
-  if (batchRunning.value) {
-    batchTotal.value = batchIndex.value + parseQueue.value.length;
-  } else {
-    runBatchParse();
-  }
-}
-
-function startParse(url) {
-  if (!url) return notify("请输入 URL", "warning");
-  stopBatch();
-  lastAction = () => startParse(url);
-  hasLastAction.value = true;
-  runJobPipeline(url);
-}
-
-function startExtract(url) {
-  if (!url) return notify("请输入 URL", "warning");
-  stopBatch();
-  lastAction = () => startExtract(url);
-  hasLastAction.value = true;
-  runJobPipeline(url, null, { extractOnly: true });
-}
-
-function startJob(jobId, label = "", retryFn = null) {
-  stopBatch();
-  lastAction = typeof retryFn === "function" ? retryFn : null;
-  hasLastAction.value = Boolean(lastAction);
-  runJobPipeline(label || jobId, jobId, { isResume: false, retryable: false });
-}
-
-function handleFileUpload(file) {
-  if (!file) return;
-  stopBatch();
-  lastAction = () => handleFileUpload(file);
-  hasLastAction.value = true;
-  runJobPipeline(file.name, null, { file, retryable: false });
-}
-
-async function onCancelClick() {
-  const run = activeRun;
-  if (!run) {
-    clearDoneRedirect();
-    emit("exit");
-    return;
-  }
-  const inBatch = parseQueue.value.length > 0;
-  const confirmed = await confirmDialog({
-    title: inBatch ? "取消批量解析" : "取消解析",
-    message: inBatch
-      ? `当前条目取消后进度将丢失，剩余 ${parseQueue.value.length} 条将不再继续。确定要取消吗？`
-      : "取消后当前进度将丢失，确定要取消吗？",
-    okText: inBatch ? "取消批量" : "取消解析",
-    danger: true,
-  });
-  if (!confirmed || !tracker.isActive(run.runId)) return;
-
-  const jobId = activeJobId;
-  activeJobId = null;
-  clearActiveJob();
-  addLog("ar", "→ cancelling analysis...");
-  const label = run.isUpload ? "上传" : currentExtractOnly.value ? "原文提取" : "解析";
-  notify(`已取消${label}`, "warning");
-  finish("cancelled", `${label}已取消，可返回首页或重试。`);
-  if (jobId) {
-    try {
-      await cancelAgentJob(jobId);
-    } catch (err) {
-      notify(`服务端取消可能未完全生效: ${err.message}`, "warning");
-    }
-  }
+  emit("exit");
 }
 
 function onActionBtnClick() {
-  // Manual click on the action button: cancel the pending auto-redirect
-  // so we don't emit complete a second time when the timer would have fired.
   clearDoneRedirect();
   if (phase.value === "done") {
-    if (currentExtractOnly.value) {
-      emit("complete", finalData, finalDuration, { extractOnly: true });
-    } else {
-      emit("complete", finalData, finalDuration);
-    }
-  } else if (["cancelled", "error"].includes(phase.value)) {
-    emit("exit");
-  }
+    if (currentExtractOnly.value) emit("complete", job.value.detail, job.value.duration, { extractOnly: true });
+    else emit("complete", job.value.detail, job.value.duration);
+  } else if (phase.value !== "running") emit("exit");
 }
 
 function onCopyLog() {
-  const text = logLines.value.map((l) => l.text).join("\n");
+  const text = logLines.value.map((line) => line.text).join("\n");
   if (!text) return notify("暂无日志可复制", "warning");
   copyToClipboard(text);
 }
-
-function onRetry() {
-  lastAction?.();
-}
-
-onMounted(() => {
-  const persisted = readActiveJob();
-  if (persisted?.jobId && persisted?.url) {
-    const canRetry = persisted.retryable !== false;
-    const extractOnly = persisted.extractOnly === true;
-    lastAction = canRetry ? () => (extractOnly ? startExtract : startParse)(persisted.url) : null;
-    hasLastAction.value = Boolean(lastAction);
-    runJobPipeline(persisted.url, persisted.jobId, { isResume: true, retryable: canRetry, extractOnly });
-  }
-});
 
 defineExpose({ startParse, startExtract, handleFileUpload, startBatchParse, startJob, computePercent });
 </script>
 
 <template>
-  <div class="vs-procbar">
+  <div
+    class="vs-procbar"
+    style="flex-wrap: wrap;"
+  >
     <span
       id="proc-status-title"
       class="vs-eyebrow"
-    >{{ statusTitle }}</span>
+    >{{ heading[0] }}</span>
     <span
       id="proc-status-tag"
       class="vs-tag accent"
-    >{{ statusTag }}</span>
+    >{{ heading[1] }}</span>
     <span
       v-if="batchLabel"
       id="proc-batch-label"
       class="vs-tag"
-      style="margin-left: 6px;"
     >{{ batchLabel }}</span>
+    <button
+      v-if="batchJob && batchJob !== job"
+      class="vs-btn sm"
+      @click="showBatch"
+    >
+      查看批量任务
+    </button>
     <span
       class="vs-mono"
       style="margin-left: auto; font-size: 11px; color: var(--fg-subtle);"
@@ -570,10 +215,10 @@ defineExpose({ startParse, startExtract, handleFileUpload, startBatchParse, star
     <button
       id="btn-proc-cancel"
       class="vs-btn sm ghost"
-      style="margin-left: 8px;"
+      :disabled="job?.cancelling"
       @click="onCancelClick"
     >
-      <span class="material-symbols-outlined mi-sm">chevron_left</span>取消
+      <span class="material-symbols-outlined mi-sm">chevron_left</span>{{ phase === 'running' ? '取消' : '返回' }}
     </button>
   </div>
 
@@ -639,7 +284,7 @@ defineExpose({ startParse, startExtract, handleFileUpload, startBatchParse, star
         aria-valuemin="0"
         aria-valuemax="100"
         :aria-label="`处理进度 ${percentText}`"
-        :style="{ width: progressWidth }"
+        :style="{ width: percentText }"
       />
     </div>
     <div style="display: flex; justify-content: space-between; margin-top: 8px;">
@@ -726,11 +371,12 @@ defineExpose({ startParse, startExtract, handleFileUpload, startBatchParse, star
     </div>
   </div>
 
-  <div style="display: flex; align-items: center; gap: 12px;">
+  <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
     <span
       id="proc-footer-msg"
+      role="status"
       class="vs-mono"
-      style="font-size: 10.5px; color: var(--fg-subtle);"
+      style="font-size: 11px; color: var(--fg-muted); overflow-wrap: anywhere;"
     >{{ footerMsg }}</span>
     <button
       v-show="copyLogVisible"
@@ -742,13 +388,14 @@ defineExpose({ startParse, startExtract, handleFileUpload, startBatchParse, star
       <span class="material-symbols-outlined mi-sm">content_copy</span>复制日志
     </button>
     <button
-      v-show="retryVisible"
+      v-show="canRetry"
       id="proc-retry-btn"
       class="vs-btn sm"
       type="button"
-      @click="onRetry"
+      :disabled="job?.retrying || job?.cancelling"
+      @click="retry"
     >
-      <span class="material-symbols-outlined mi-sm">refresh</span>重试
+      <span class="material-symbols-outlined mi-sm">refresh</span>{{ retryLabel }}
     </button>
     <button
       id="proc-done-btn"
@@ -758,7 +405,7 @@ defineExpose({ startParse, startExtract, handleFileUpload, startBatchParse, star
       @click="onActionBtnClick"
     >
       <span
-        v-if="phase === 'running'"
+        v-if="busy"
         id="proc-btn-spinner"
         class="vs-spin"
         style="border-top-color: currentColor;"

@@ -11,14 +11,16 @@ from weakref import WeakValueDictionary
 
 from web.schemas import SyncRequest
 from web.sync.feishu import render_feishu_note, sync_to_feishu
+from web.sync.notes import Note
 from web.sync.notion import normalize_notion_parent, render_notion_note, sync_to_notion
 from web.sync.obsidian import sync_to_obsidian
+from web.sync.progress import Progress, load_progress
 
 logger = logging.getLogger(__name__)
 _sync_locks = WeakValueDictionary()
 _sync_locks_guard = Lock()
 # Bump a provider's version when changing its export contract (e.g. adding pagination).
-_REMOTE_NOTE_VERSION = {"notion": 1, "feishu": 1}
+_REMOTE_NOTE_VERSION = {"notion": 2, "feishu": 2}
 
 
 class SyncConfigurationError(ValueError):
@@ -31,8 +33,8 @@ def _digest(value: object) -> str:
 
 
 def _reuse_or_create_link(
-    analysis_id: str, platform: str, destination: tuple[str, ...], note: object,
-    db_path: Path, create: Callable[[], str],
+    analysis_id: str, platform: str, destination: tuple[str, ...], note: Note,
+    db_path: Path, create: Callable[[Progress], str],
 ) -> str:
     from web.library import AnalysisNotFound, load_analysis_sync_link, save_analysis_sync_link
 
@@ -42,7 +44,18 @@ def _reuse_or_create_link(
     if cached is not None:
         return cached
 
-    url = create()
+    progress = load_progress(analysis_id, platform, destination_hash, content_hash, db_path)
+    total = len(note[1])
+    if not 0 <= progress.written <= total or (
+        progress.pending_end is not None and not progress.written < progress.pending_end <= total
+    ):
+        raise RuntimeError("Invalid note checkpoint; check the remote note before retrying")
+    try:
+        url = create(progress)
+    except RuntimeError as exc:
+        if not progress.url:
+            raise
+        raise RuntimeError(f"{exc}（已确认 {progress.written}/{total} 块）") from exc
     if not isinstance(url, str) or not url.startswith("https://"):
         raise RuntimeError("No remote URL returned; a note may already exist")
     try:
@@ -90,7 +103,9 @@ def _sync_analysis(analysis_id: str, sync_req: SyncRequest, db_path: Path) -> di
             # A Notion parent UUID identifies the destination, not the API key.
             results["notion"] = _reuse_or_create_link(
                 analysis_id, "notion", (parent_id,), note, db_path,
-                lambda: sync_to_notion(data, sync_req.notion_api_key, parent_id, note=note),
+                lambda progress: sync_to_notion(
+                    data, sync_req.notion_api_key, parent_id, note=note, progress=progress,
+                ),
             )
         except Exception as exc:
             errors.append(f"Notion: {exc}")
@@ -111,7 +126,9 @@ def _sync_analysis(analysis_id: str, sync_req: SyncRequest, db_path: Path) -> di
             # default location when no folder is configured. Never key on its secret.
             results["feishu"] = _reuse_or_create_link(
                 analysis_id, "feishu", (app_id, folder_token), note, db_path,
-                lambda: sync_to_feishu(data, app_id, sync_req.feishu_app_secret, folder_token, note=note),
+                lambda progress: sync_to_feishu(
+                    data, app_id, sync_req.feishu_app_secret, folder_token, note=note, progress=progress,
+                ),
             )
         except Exception as exc:
             errors.append(f"Feishu: {exc}")
@@ -122,14 +139,14 @@ def _sync_analysis(analysis_id: str, sync_req: SyncRequest, db_path: Path) -> di
         raise SyncConfigurationError(err_msg)
 
     platforms_str = ",".join(results.keys()) if results else None
-    if errors:
-        error_str = "; ".join(errors)
+    error_str = "; ".join(errors) if errors else None
+    if error_str:
         results["errors"] = error_str
         logger.error(f"Note sync failed for analysis {analysis_id}: {error_str}")
-        update_analysis_sync_status(analysis_id, "failed", error_str, platforms_str, db_path)
-    else:
-        update_analysis_sync_status(analysis_id, "success", None, platforms_str, db_path)
-
+    status = "failed" if errors else "success"
+    if update_analysis_sync_status(analysis_id, status, error_str, platforms_str, db_path) is False:
+        # The remote links belong to the old content version, not the current editor state.
+        return {"errors": "同步期间内容已修改，请重新同步。"}
     return results
 
 

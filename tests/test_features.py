@@ -107,8 +107,8 @@ def test_sync_to_obsidian_wsl_path():
 
 
 @patch("urllib.request.urlopen")
-def test_sync_to_notion_truncation(mock_urlopen):
-    # Construct more than 100 children blocks to trigger Notion block truncation
+def test_sync_to_notion_pagination(mock_urlopen):
+    # Construct more than 100 children blocks to exercise the append request.
     key_points = [f"Highlight {i}" for i in range(60)]
     chapters = [{"timestamp": "01:00", "title": f"Chapter {i}", "summary": "Sum"} for i in range(40)]
     
@@ -122,19 +122,16 @@ def test_sync_to_notion_truncation(mock_urlopen):
     }
 
     mock_response = MagicMock()
-    mock_response.read.return_value = json.dumps({"url": "https://notion.so/testpage"}).encode("utf-8")
+    mock_response.read.side_effect = [
+        json.dumps({"url": "https://notion.so/testpage", "id": "testpage"}).encode(),
+        json.dumps({"results": [{"object": "block"}] * 45}).encode(),
+    ]
     mock_urlopen.return_value.__enter__.return_value = mock_response
 
     result_url = sync_to_notion(data, "test-api-key", "test-parent-id")
     assert result_url == "https://notion.so/testpage"
-
-    # Verify that the URL request was constructed and the body parsed successfully
-    args, kwargs = mock_urlopen.call_args
-    req = args[0]
-    body = json.loads(req.data.decode("utf-8"))
-    
-    # Assert Notion block count is capped at 99
-    assert len(body["children"]) <= 99
+    batches = [json.loads(call.args[0].data)["children"] for call in mock_urlopen.call_args_list]
+    assert [len(batch) for batch in batches] == [99, 45]
 
 
 @patch("urllib.request.urlopen")

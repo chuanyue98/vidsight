@@ -11,12 +11,13 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from core import USER_AGENT, SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
+from core import SubtitleLine, VideoSummaryError, clean_text, fetch_text, is_douyin_url
 from core.net import check_url_safety, url_has_domain
 
 from .. import signing
 from ..base import ContentInfo, ContentItem
-from ..cookies import cookie_header
+from ..browser_runtime import INSTALL_HINT, launch_chromium
+from ..cookies import cookie_header, parse_cookie_header
 from ..htmlblocks import blocks_to_text, images_from_blocks
 from . import extract_script_json
 
@@ -292,7 +293,7 @@ def fetch_detail(aweme_id: str) -> dict:
             if not _playwright_available():
                 raise VideoSummaryError(
                     f"{api_error}（分享页回退也失败: {share_error}）\n"
-                    f"抖音现在需要无头浏览器才能提取，请先安装：{_PLAYWRIGHT_INSTALL_HINT}"
+                    f"抖音现在需要无头浏览器才能提取，请先安装：{INSTALL_HINT}"
                 ) from share_error
             try:
                 return fetch_detail_from_browser(aweme_id)
@@ -427,22 +428,12 @@ def fetch_detail_from_browser(aweme_id: str) -> dict:
     from playwright.sync_api import sync_playwright
 
     page_url = f"https://www.douyin.com/video/{aweme_id}"
-    cookies = _browser_cookies()
     responses: list[Any] = []
     try:
         with _BROWSER_SEMAPHORE, sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
+            browser = launch_chromium(p, headless=True)
             try:
-                context = browser.new_context(
-                    user_agent=_browser_user_agent(browser),
-                    viewport={"width": 1280, "height": 900},
-                    locale="zh-CN",
-                )
-                if cookies:
-                    context.add_cookies(cookies)
+                context = browser.new_context(service_workers="block", accept_downloads=False)
                 page = context.new_page()
                 page.on(
                     "response",
@@ -464,43 +455,11 @@ def fetch_detail_from_browser(aweme_id: str) -> dict:
     except VideoSummaryError:
         raise
     except Exception as exc:
-        message = str(exc)
-        hint = ""
-        if "Executable doesn't exist" in message or "playwright install" in message:
-            hint = f"\n请先安装浏览器内核：{_PLAYWRIGHT_INSTALL_HINT}"
-        raise VideoSummaryError(f"无头浏览器加载抖音页面失败：{message}{hint}") from exc
+        raise VideoSummaryError(f"无头浏览器加载抖音页面失败：{exc}") from exc
 
     if responses:
         raise VideoSummaryError("抖音页面的详情请求返回为空（可能被风控拦截或作品已删除）。")
     raise VideoSummaryError("抖音页面没有发出详情请求（可能作品已删除或页面结构变了）。")
-
-
-_NATIVE_BROWSER_UA: str | None = None
-_BROWSER_UA_LOCK = threading.Lock()
-
-
-def _browser_user_agent(browser: Any) -> str:
-    """The browser's real UA minus the ``Headless`` marker.
-
-    Argus cross-checks the UA against the JS-visible platform: spoofing a
-    Windows UA from Linux Chromium gets an empty detail body, while the
-    native UA passes (verified 2026-10-03). So keep the native OS/version and
-    only drop the token that names headless mode.
-    """
-    global _NATIVE_BROWSER_UA
-    with _BROWSER_UA_LOCK:
-        if _NATIVE_BROWSER_UA:
-            return _NATIVE_BROWSER_UA
-    context = browser.new_context()
-    try:
-        page = context.new_page()
-        native = page.evaluate("navigator.userAgent")
-    finally:
-        context.close()
-    ua = str(native).replace("HeadlessChrome", "Chrome")
-    with _BROWSER_UA_LOCK:
-        _NATIVE_BROWSER_UA = ua
-    return ua
 
 
 def _is_detail_response(url: str, aweme_id: str) -> bool:
@@ -609,18 +568,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 # ---------------------------------------------------------------------------
 # Douyin user-homepage video list (collection / playlist flow).
 #
-# A user page can't be listed with plain HTTP: /aweme/v1/web/aweme/post/
-# answers unsigned clients with an empty body (it requires a_bogus), and the
-# page itself is served as a JS-VM anti-bot shell that renders only in a real
-# browser. The no-reverse-engineering path is to let Chromium run Douyin's own
-# JS (which computes a_bogus/msToken and passes the challenge), then paginate
-# the post API from *inside* the page context, where the server accepts the
-# requests (verified 2026-08-09). Playwright is an opt-in dependency group
-# (pyproject.toml); the chromium binary is a one-time `playwright install`.
+# Load the page in a fresh browser context and paginate in that session.
 # ---------------------------------------------------------------------------
 
 _USER_URL_RE = re.compile(r"/user/([A-Za-z0-9_-]+)")
-_PLAYWRIGHT_INSTALL_HINT = "uv run --group playwright python -m playwright install chromium"
 _MAX_USER_POSTS = 500
 _USER_POSTS_TTL = 1800  # seconds; repeat resolves of the same homepage hit the cache
 _USER_POSTS_MAX = 50
@@ -722,11 +673,8 @@ def fetch_user_posts(
     raw_cookies: str | None = None,
     max_count: int = _MAX_USER_POSTS,
 ) -> list[dict[str, Any]]:
-    """Return the user's posted videos, paginating the web post API from inside
-    a headless browser session. Requires the optional playwright dependency
-    group plus a one-time ``playwright install chromium``; otherwise a clear
-    install hint is raised."""
-    cookies = _browser_cookies(raw_cookies)
+    """List posted videos in an isolated browser session with in-page pagination."""
+    cookies = _browser_cookies(raw_cookies) if raw_cookies else []
     cookie_digest = hashlib.sha256(json.dumps(cookies).encode()).digest()
     cache_key = (sec_user_id, max_count, cookie_digest)
     with _USER_POSTS_LOCK:
@@ -737,7 +685,7 @@ def fetch_user_posts(
     if not _playwright_available():
         raise VideoSummaryError(
             "获取抖音用户主页需要 Playwright 无头浏览器，请先安装：\n"
-            f"  {_PLAYWRIGHT_INSTALL_HINT}"
+            f"  {INSTALL_HINT}"
         )
     from playwright.sync_api import sync_playwright
 
@@ -752,16 +700,11 @@ def fetch_user_posts(
                 return [dict(item) for item in cached[1]]
 
             with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    headless=True,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
+                # Explicit-cookie collections keep their original bundled-only path.
+                # The public fallback never receives caller or stored credentials.
+                browser = launch_chromium(p, headless=True, allow_system=not cookies)
                 try:
-                    context = browser.new_context(
-                        user_agent=USER_AGENT,
-                        viewport={"width": 1280, "height": 900},
-                        locale="zh-CN",
-                    )
+                    context = browser.new_context(service_workers="block", accept_downloads=False)
                     if cookies:
                         context.add_cookies(cookies)
                     page = context.new_page()
@@ -774,12 +717,10 @@ def fetch_user_posts(
                     awemes = page.evaluate(_PAGINATE_POSTS_JS, {"sec": sec_user_id, "max": max_count})
                 finally:
                     browser.close()
+    except VideoSummaryError:
+        raise
     except Exception as exc:
-        hint = ""
-        message = str(exc)
-        if "Executable doesn't exist" in message or "playwright install" in message:
-            hint = f"\n请先安装浏览器内核：{_PLAYWRIGHT_INSTALL_HINT}"
-        raise VideoSummaryError(f"无头浏览器获取抖音用户视频列表失败：{message}{hint}") from exc
+        raise VideoSummaryError(f"无头浏览器获取抖音用户视频列表失败：{exc}") from exc
 
     items = user_post_items(awemes if isinstance(awemes, list) else [])
     if not items:
@@ -831,10 +772,8 @@ def _playwright_available() -> bool:
 
 
 def _browser_cookies(raw_cookies: str | None = None) -> list[dict[str, str]]:
-    """Convert the platform cookie header (explicit arg > runtime store > env
-    files, see ``cookies.cookie_header``) into Playwright cookie dicts so a
-    logged-in session can unlock private/complete user pages."""
-    header = cookie_header("douyin", raw_cookies)
+    """Parse only a collection caller's explicit input, never a stored session."""
+    header = parse_cookie_header(raw_cookies or "")
     cookies: list[dict[str, str]] = []
     for part in header.split(";"):
         part = part.strip()

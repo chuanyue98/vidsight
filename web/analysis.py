@@ -5,11 +5,15 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
 import uuid
+import weakref
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime
 from functools import partial
@@ -44,9 +48,13 @@ from core.perception import (
     sample_video_keyframes,
     serialize_raw_content,
 )
+from core.platform_errors import PlatformError
 from platforms.base import ContentInfo, ContentItem
 from platforms.options import ocr_scope
+from web.job_inputs import public_text
+from web.media_workers import ManagedBackgroundTasks, media_workers
 from web.schemas import AnalyzeRequest, ExtractRequest, OcrRecordRequest, SyncRequest
+from web.summary_schema import normalize_summary
 
 _AUDIO_ONLY_SUFFIXES = frozenset({".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac"})
 
@@ -87,15 +95,34 @@ class ResummarizeInputError(VideoSummaryError):
     """Raised when a stored record lacks usable text or media inputs to summarize."""
 
 
-# --- Orphaned ASR temp-dir tracking -----------------------------------------
-# future.cancel() cannot stop an executor thread that is already downloading
-# or transcribing, so when the client disconnects mid-ASR the worker keeps
-# writing into its mkdtemp() dir and the generator's finally sees
-# cached_video_path=None — the old cleanup was a no-op and the whole
-# downloaded video stayed in /tmp forever. Registering the dir at creation
-# lets the disconnect path schedule a delayed rmtree (the thread gets the
-# delay to finish and be gone) and lets startup sweep dirs leaked by past
-# crashes.
+async def _ensure_connected(request: Request | None) -> None:
+    if request is not None and await request.is_disconnected():
+        raise ClientDisconnected("客户端已断开连接，已中止分析")
+
+
+def _analysis_error(exc: Exception, config: AnalyzeRequest, code: str, *, local: bool = False) -> dict[str, str]:
+    if isinstance(exc, PlatformError):
+        return {"error": exc.hint, "error_code": exc.code}
+    if isinstance(exc, sqlite3.Error):
+        return {"error": "内容库读写失败，请检查磁盘空间与权限。", "error_code": "storage_error"}
+    if isinstance(exc, ClientDisconnected):
+        return {"error": str(exc), "error_code": "client_disconnected"}
+    if isinstance(exc, VideoSummaryError):
+        message = public_text(str(exc), config)
+    else:
+        logger.warning("Analysis failed at %s (%s)", code, type(exc).__name__)
+        message = "本地解析错误" if local else "系统错误"
+        if code == "asr_failed":
+            message += "：语音转写失败，请检查媒体文件和转写配置"
+        elif code == "summary_failed":
+            message += "：摘要生成失败，请检查模型配置或稍后重试"
+        elif isinstance(exc, OSError):
+            message = "网络或 IO 错误，请稍后重试"
+    return {"error": message, "error_code": code}
+
+
+# Every analysis owns a unique key. Only directories created by mkdtemp are
+# registered; a supplied work_dir must never be inferred from a media filename.
 
 _ASR_TEMP_DIRS: dict[str, Path] = {}
 _ASR_TEMP_DIRS_LOCK = threading.Lock()
@@ -130,6 +157,9 @@ def schedule_asr_temp_cleanup(entry_id: str, delay: float = _DELAYED_TEMP_CLEANU
         path = _ASR_TEMP_DIRS.pop(entry_id, None)
     if path is None:
         return False
+    if delay <= 0:
+        shutil.rmtree(path, ignore_errors=True)
+        return True
     timer = threading.Timer(delay, shutil.rmtree, [path], {"ignore_errors": True})
     timer.daemon = True
     timer.start()
@@ -157,15 +187,18 @@ def sweep_stale_asr_temp_dirs(max_age_hours: float = _STALE_TEMP_MAX_AGE_HOURS) 
                 continue
 
 
-class _ASRProgress:
-    """Progress shared between the worker thread and the SSE generator.
+def _asr_pool(config: AnalyzeRequest) -> str:
+    backend = core.asr.normalize_backend(config.asr_backend or os.getenv("VIDSIGHT_ASR", ""))
+    return "media" if backend == "cloud" else "asr"
 
-    ``stage`` distinguishes the two long phases that used to look identical
-    from the outside — pulling the media file down, then transcribing it — so
-    the UI can name the one it is actually waiting on.
-    """
+
+class _MediaRun:
+    """Transfer temporary media from a single analysis run to its archive worker."""
 
     def __init__(self) -> None:
+        self.key = uuid.uuid4().hex
+        self.worker: Future | None = None
+        self.closed = False
         self.stage = "asr"
         self.current = 0.0
         self.total = 0.0
@@ -177,9 +210,49 @@ class _ASRProgress:
             self.current = current
             self.total = total
 
-    def snapshot(self) -> tuple[str, float, float]:
-        with self.lock:
-            return self.stage, self.current, self.total
+    def start_asr(self, config: AnalyzeRequest, work: Callable, *, upload: Path | None = None) -> None:
+        self.worker = media_workers.submit(_asr_pool(config), work, upload=upload)
+
+    async def progress(self, request: Request | None, *, transcript: bool = False) -> AsyncIterator[dict]:
+        assert self.worker is not None
+        last: tuple[str, int] | None = None
+        while not self.worker.done():
+            await _ensure_connected(request)
+            await asyncio.sleep(0.3)
+            with self.lock:
+                stage, current, total = self.stage, self.current, self.total
+            if total <= 0:
+                continue
+            pct = min(current / total, 0.99 if transcript or stage == "download" else 0.95)
+            percent = int(pct * 100)
+            if last and last[0] == stage and last[1] >= percent:
+                continue
+            last = stage, percent
+            if stage == "download":
+                message = f"正在下载媒体... {percent}% ({current / 2**20:.1f}/{total / 2**20:.1f} MB)"
+            else:
+                message = f"{'语音' if transcript else 'ASR '}转写中... {percent}%"
+            yield {
+                "step": 2 if transcript and stage == "asr" else 1,
+                "stage": stage, "msg": message, f"{stage}_progress": pct,
+            }
+
+    def result(self) -> Any:
+        assert self.worker is not None and self.worker.done()
+        return self.worker.result()
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self.worker is None:
+            schedule_asr_temp_cleanup(self.key, delay=0)
+            return
+        # cancel() only prevents queued work. Delay cleanup until the actual
+        # thread exits, even when cancellation precedes directory registration.
+        self.worker.cancel()
+        key = self.key
+        self.worker.add_done_callback(lambda _: schedule_asr_temp_cleanup(key, delay=0))
 
 
 @dataclass
@@ -188,7 +261,7 @@ class AnalysisDependencies:
     summarize_with_llm: Callable[[ContentInfo, str, AnalyzeRequest], dict[str, Any]]
     summarize_locally: Callable[[ContentInfo, list[Any]], dict[str, Any]]
     save_analysis: Callable[[dict[str, Any]], None]
-    update_archive: Callable[[str, dict[str, Any], Path], None]
+    update_archive: Callable[..., None]
     update_analysis_pic: Callable[[str, str, Path], None]
 
 
@@ -222,6 +295,17 @@ def _sync_request_from_config(config: AnalyzeRequest) -> "SyncRequest":
         feishu_app_secret=config.feishu_app_secret,
         feishu_folder_token=config.feishu_folder_token,
     )
+
+
+def _generated_summary(value: Any, mode: str, title: str) -> dict[str, Any]:
+    # Older AnalysisDependencies implementations used one text field instead of
+    # overview. Do not let an alias mask a present-but-invalid overview.
+    if isinstance(value, dict) and "overview" not in value:
+        for field in ("summary", f"{mode}_result"):
+            if field in value:
+                value = {**value, "overview": value[field]}
+                break
+    return normalize_summary(value, fallback_title=title, strict=True)
 
 
 class AnalysisService:
@@ -287,6 +371,29 @@ class AnalysisService:
             return fn(info, llm_input, config)
         raise VideoSummaryError("当前摘要依赖不支持无文本的多模态媒体输入")
 
+    async def _summarize_in_worker(
+        self, info: ContentInfo, text: str, config: AnalyzeRequest,
+        media_inputs: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        from anyio.to_thread import run_sync
+
+        from web.summary_runtime import summary_cancel_event
+
+        # JobManager supplies its own event. SSE and the CLI also need to signal
+        # the running thread when their awaiting coroutine is cancelled.
+        event = summary_cancel_event.get() or threading.Event()
+        token = summary_cancel_event.set(event)
+        try:
+            return await run_sync(
+                self._call_summarize_with_llm, info, text, config, media_inputs,
+                abandon_on_cancel=True,
+            )
+        except asyncio.CancelledError:
+            event.set()
+            raise
+        finally:
+            summary_cancel_event.reset(token)
+
     async def _save_payload(self, payload: dict[str, Any]) -> None:
         try:
             await run_in_threadpool(self.deps.save_analysis, payload)
@@ -296,10 +403,14 @@ class AnalysisService:
             else:
                 raise
 
-    async def _save_raw_payload(self, payload: dict[str, Any], entry_id: str) -> dict[str, Any] | None:
+    async def _save_raw_payload(
+        self, payload: dict[str, Any], entry_id: str, generation: str | None = None,
+    ) -> dict[str, Any] | None:
         """Save a raw record, or return the existing record protected from overwrite."""
         from web.library import load_analysis_detail, save_analysis
 
+        if generation:
+            payload = {**payload, "_archive_generation": generation}
         if await run_in_threadpool(save_analysis, payload, self.db_path, replace_raw_only=True):
             return None
         return await run_in_threadpool(load_analysis_detail, entry_id, self.db_path, self.archive_dir)
@@ -411,6 +522,39 @@ class AnalysisService:
             unregister_asr_temp_dir(reg_key)
             raise
 
+    def _queue_archive(
+        self, tasks: BackgroundTasks, content: ContentItem, entry_id: str,
+        run: _MediaRun | None = None, cached_video_path: str | None = None,
+    ) -> None:
+        run = run or _MediaRun()
+        if isinstance(tasks, ManagedBackgroundTasks):
+            tasks.resources.callback(run.close)
+        else:
+            # Starlette may abandon a response without invoking its background
+            # callbacks. Do not keep the response (or its other tasks) alive.
+            weakref.finalize(tasks, run.close)
+        tasks.add_task(
+            self._archive_in_worker, run=run, url=content.source_url, platform=content.platform,
+            external_id=entry_id, images=content.images, entry_id=entry_id,
+            existing_video_path=cached_video_path, cleanup_temp=False, generation=run.key,
+            content_type=content.info.content_type, media_url=content.media_url,
+        )
+
+    async def _archive_in_worker(self, run: _MediaRun, **kwargs: Any) -> None:
+        if run.closed:
+            return
+        try:
+            run.worker = media_workers.submit("archive", partial(self.archive_task, **kwargs))
+            await asyncio.wrap_future(run.worker)
+        finally:
+            run.close()
+
+    @staticmethod
+    def _queue_sync(tasks: BackgroundTasks | None, config: AnalyzeRequest, entry_id: str, db: Path) -> None:
+        if config.sync_on_complete and tasks is not None:
+            from web.sync import sync_analysis
+            tasks.add_task(sync_analysis, entry_id, _sync_request_from_config(config), db)
+
     async def extract_only_url(
         self,
         req: ExtractRequest,
@@ -464,7 +608,8 @@ class AnalysisService:
             return {"extracted": raw_data, "saved_id": None, "reused": False}
 
         payload = build_raw_payload(content, entry_id)
-        protected_record = await self._save_raw_payload(payload, entry_id)
+        run = _MediaRun() if req.allow_archive and background_tasks is not None else None
+        protected_record = await self._save_raw_payload(payload, entry_id, run.key if run else None)
         if protected_record is not None:
             return {
                 "extracted": raw_data,
@@ -473,19 +618,8 @@ class AnalysisService:
                 "record": protected_record,
             }
 
-        if req.allow_archive and background_tasks is not None:
-            background_tasks.add_task(
-                self.archive_task,
-                content.source_url,
-                content.platform,
-                entry_id,
-                content.images,
-                entry_id,
-                None,
-                cleanup_temp=True,
-                content_type=info.content_type,
-                media_url=content.media_url,
-            )
+        if run is not None and background_tasks is not None:
+            self._queue_archive(background_tasks, content, entry_id, run)
 
         return {
             "extracted": raw_data,
@@ -723,19 +857,14 @@ class AnalysisService:
                 ).strip()
                 if ocr_text:
                     llm_input = f"{llm_input}\n\n图片 OCR：\n{ocr_text}"
-            summary = await run_in_threadpool(
-                self._call_summarize_with_llm,
-                info,
-                llm_input,
-                config,
-                media_inputs,
-            )
+            summary = await self._summarize_in_worker(info, llm_input, config, media_inputs)
             mode = "llm"
         else:
             summary = await run_in_threadpool(self.deps.summarize_locally, info, lines)
             mode = "local"
 
-        previous_summary = record.get("summary") or {}
+        summary = _generated_summary(summary, mode, info.title)
+        previous_summary = normalize_summary(record.get("summary"))
         persisted_summary = {
             **summary,
             "mode": mode,
@@ -789,18 +918,16 @@ class AnalysisService:
         config: AnalyzeRequest,
         background_tasks: BackgroundTasks | None = None,
         request: Request | None = None,
+        *,
+        reuse_check: Callable[[dict[str, Any]], bool] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         started_at = time.monotonic()
         cached_video_path: str | None = None
         archive_scheduled = False
         stream_completed = False
         entry_id: str | None = None
-        run_key: str | None = None
-
-        async def _ensure_connected() -> None:
-            if request is not None and await request.is_disconnected():
-                raise ClientDisconnected("客户端已断开连接，已中止分析")
-
+        run = _MediaRun()
+        error_code = "extraction_failed"
         try:
             if not config.force and not config.force_asr:
                 from web.library import (
@@ -812,19 +939,18 @@ class AnalysisService:
                 lookup_fn = find_existing_record_by_url if config.extract_only else find_reusable_analysis
                 try:
                     existing = await run_in_threadpool(lookup_fn, config.url, self.db_path)
+                    cached = await run_in_threadpool(
+                        load_analysis_detail, existing["id"], self.db_path, self.archive_dir
+                    ) if existing else None
                 except Exception:
-                    existing = None
-                if existing is not None:
-                    try:
-                        payload = await run_in_threadpool(
-                            load_analysis_detail, existing["id"], self.db_path, self.archive_dir
-                        )
-                        yield {"step": 0, "msg": "命中已有分析记录，复用已有结果..."}
-                        yield {"saved": existing["id"], "step": 4, "msg": "摘要已复用", "reused": True}
-                        yield {"done": True, "payload": payload}
-                        return
-                    except Exception:
-                        pass
+                    if reuse_check is not None:
+                        raise
+                    cached = None
+                if cached and (reuse_check is None or reuse_check(cached)):
+                    yield {"step": 0, "msg": "命中已有分析记录，复用已有结果..."}
+                    yield {"saved": existing["id"], "step": 4, "msg": "摘要已复用", "reused": True}
+                    yield {"done": True, "payload": cached}
+                    return
 
             yield {"step": 0, "msg": "正在拉取视频信息..."}
             ocr_enabled = bool(config.enable_ocr and not config.extract_only)
@@ -836,9 +962,31 @@ class AnalysisService:
             )
             info = content.info
             entry_id = build_entry_id(content.platform, info, content.source_url or config.url)
-            run_key = f"{entry_id}:{uuid.uuid4().hex}"
+            error_code = "empty_content"
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
-            await _ensure_connected()
+            await _ensure_connected(request)
+
+            # Share links can resolve to a different URL. Check the stable, page-aware
+            # ID before side effects (including cover download) and expensive ASR.
+            if reuse_check is not None and not config.force and not config.force_asr:
+                from web.library import AnalysisNotFound
+
+                try:
+                    cached = await run_in_threadpool(
+                        load_analysis_detail, entry_id, self.db_path, self.archive_dir
+                    )
+                except AnalysisNotFound:
+                    cached = None
+                    if content.source_url and content.source_url != config.url:
+                        legacy = await run_in_threadpool(lookup_fn, content.source_url, self.db_path)
+                        if legacy:
+                            cached = await run_in_threadpool(
+                                load_analysis_detail, legacy["id"], self.db_path, self.archive_dir
+                            )
+                if cached and reuse_check(cached):
+                    yield {"saved": cached["video"]["id"], "step": 4, "msg": "摘要已复用", "reused": True}
+                    yield {"done": True, "payload": cached}
+                    return
 
             if info.pic and info.pic.startswith(("http://", "https://")):
                 local = await run_in_threadpool(
@@ -859,27 +1007,17 @@ class AnalysisService:
                 payload["summary"]["elapsed_seconds"] = round(time.monotonic() - started_at, 2)
                 raw_lines = content.transcript or []
                 yield {"step": 2, "msg": f"提取完成（共 {len(raw_lines)} 条原生文本）"}
-                await _ensure_connected()
-                protected_record = await self._save_raw_payload(payload, entry_id)
+                await _ensure_connected(request)
+                protected_record = await self._save_raw_payload(
+                    payload, entry_id, run.key if config.allow_archive and background_tasks is not None else None
+                )
                 if protected_record is not None:
                     yield {"saved": entry_id, "step": 4, "msg": "原文提取完成，已保留现有摘要", "reused": True}
                     yield {"done": True, "payload": protected_record}
                     return
                 yield {"saved": entry_id, "step": 4, "msg": "原文提取完成"}
                 if config.allow_archive and background_tasks is not None:
-                    background_tasks.add_task(
-                        self.archive_task,
-                        content.source_url,
-                        content.platform,
-                        entry_id,
-                        content.images,
-                        entry_id,
-                        None,
-                        cleanup_temp=not config.work_dir.strip(),
-                        content_type=content.info.content_type,
-                        temp_key=run_key,
-                        media_url=content.media_url,
-                    )
+                    self._queue_archive(background_tasks, content, entry_id, run)
                     archive_scheduled = True
                 stream_completed = True
                 yield {"done": True, "payload": payload}
@@ -902,69 +1040,25 @@ class AnalysisService:
                         caps, is_audio_only
                     )
                     if not can_multimodal:
+                        error_code = "asr_disabled"
                         raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
                     yield {"step": 1, "msg": "未找到字幕，使用多模态模型直接解析媒体..."}
-                    await _ensure_connected()
-                    media_inputs, cached_video_path = await run_in_threadpool(
-                        partial(
-                            self._prepare_url_media_inputs,
-                            content,
-                            entry_id,
-                            config,
-                            caps,
-                            temp_key=run_key,
-                        )
-                    )
+                    await _ensure_connected(request)
+                    error_code = "media_failed"
+                    run.worker = media_workers.submit("media", partial(
+                        self._prepare_url_media_inputs, content, entry_id, config, caps, temp_key=run.key,
+                    ))
+                    media_inputs, cached_video_path = await asyncio.wrap_future(run.worker)
                     lines = []
                     source = "multimodal"
                 else:
                     yield {"step": 1, "msg": "未找到字幕，启动本地 ASR 转写..."}
 
-                    progress = _ASRProgress()
-                    loop = asyncio.get_running_loop()
-                    future = loop.run_in_executor(
-                        None,
-                        partial(
-                            self._invoke_remote_asr,
-                            content,
-                            entry_id,
-                            config,
-                            lambda current, total: progress.set("asr", current, total),
-                            lambda current, total: progress.set("download", current, total),
-                            temp_key=run_key,
-                        ),
-                    )
-
-                    last_emitted: tuple[str, int] | None = None
-                    while not future.done():
-                        if request is not None and await request.is_disconnected():
-                            future.cancel()
-                            raise ClientDisconnected("客户端已断开连接，已中止分析")
-                        await asyncio.sleep(0.3)
-                        stage, current, total = progress.snapshot()
-                        if total <= 0:
-                            continue
-                        pct = min(current / total, 0.95 if stage == "asr" else 0.99)
-                        pct_int = int(pct * 100)
-                        if last_emitted == (stage, pct_int):
-                            continue
-                        last_emitted = (stage, pct_int)
-                        if stage == "download":
-                            yield {
-                                "step": 1,
-                                "stage": "download",
-                                "msg": f"正在下载媒体... {pct_int}% ({current / 1024 / 1024:.1f}/{total / 1024 / 1024:.1f} MB)",
-                                "download_progress": pct,
-                            }
-                        else:
-                            yield {
-                                "step": 1,
-                                "stage": "asr",
-                                "msg": f"ASR 转写中... {pct_int}%",
-                                "asr_progress": pct,
-                            }
-
-                    lines, cached_video_path = future.result()
+                    error_code = "asr_failed"
+                    self._start_remote_asr(run, content, entry_id, config)
+                    async for event in run.progress(request):
+                        yield event
+                    lines, cached_video_path = run.result()
                     source = "asr"
 
             if content.images and use_llm_active and caps.supports_images:
@@ -987,8 +1081,9 @@ class AnalysisService:
             else:
                 yield {"step": 2, "msg": f"已提取 {len(media_inputs)} 份多模态媒体输入"}
             yield {"step": 3, "msg": "正在生成结构化总结..."}
-            await _ensure_connected()
-            payload = await self._summarize_and_save(
+            await _ensure_connected(request)
+            error_code = "summary_failed"
+            payload = await self.summarize_and_save(
                 info=info,
                 lines=lines,
                 source=source,
@@ -1005,6 +1100,7 @@ class AnalysisService:
                 transcript_extra={"blocks": content.blocks or []},
                 started_at=started_at,
                 media_inputs=media_inputs or None,
+                archive_generation=run.key if config.allow_archive and background_tasks is not None else None,
             )
             # Signal the record id the moment it is persisted: the job layer
             # uses it to keep a cancel that lands during post-save work
@@ -1012,55 +1108,17 @@ class AnalysisService:
             yield {"saved": payload["video"]["id"], "step": 4, "msg": "摘要生成完成"}
 
             if config.allow_archive and background_tasks is not None:
-                background_tasks.add_task(
-                    self.archive_task,
-                    content.source_url,
-                    content.platform,
-                    entry_id,
-                    content.images,
-                    entry_id,
-                    cached_video_path,
-                    cleanup_temp=not config.work_dir.strip(),
-                    content_type=content.info.content_type,
-                    temp_key=run_key,
-                    media_url=content.media_url,
-                )
+                self._queue_archive(background_tasks, content, entry_id, run, cached_video_path)
                 archive_scheduled = True
-
-            if config.sync_on_complete and background_tasks is not None:
-                from web.sync import sync_analysis
-                sync_req = _sync_request_from_config(config)
-                background_tasks.add_task(
-                    sync_analysis,
-                    entry_id,
-                    sync_req,
-                    self.db_path
-                )
+            self._queue_sync(background_tasks, config, entry_id, self.db_path)
 
             stream_completed = True
             yield {"done": True, "payload": payload}
-        except VideoSummaryError as exc:
-            yield {"error": str(exc)}
-        except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
-            logger.warning("Network/IO error during analysis: %s", exc)
-            yield {"error": f"网络或 IO 错误: {exc}"}
         except Exception as exc:
-            logger.exception("URL analysis failed")
-            yield {"error": f"系统错误: {exc}"}
+            yield _analysis_error(exc, config, error_code)
         finally:
             if not (archive_scheduled and stream_completed):
-                if not config.work_dir.strip():
-                    self.cleanup_asr_temp_parent(cached_video_path)
-                temp_key = run_key or entry_id
-                if cached_video_path:
-                    # Cleanup handled above; the registry entry is done.
-                    if temp_key is not None:
-                        unregister_asr_temp_dir(temp_key)
-                elif temp_key is not None:
-                    # Disconnect/error before the worker reported a video
-                    # path: the executor thread may still be running, so
-                    # hand the registered dir to delayed cleanup.
-                    schedule_asr_temp_cleanup(temp_key)
+                run.close()
 
     def _run_local_asr(
         self,
@@ -1090,10 +1148,8 @@ class AnalysisService:
         background_tasks: BackgroundTasks,
         request: Request | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        async def _ensure_connected() -> None:
-            if request is not None and await request.is_disconnected():
-                raise ClientDisconnected("客户端已断开连接，已中止分析")
-
+        run = _MediaRun()
+        error_code = "extraction_failed"
         started_at = time.monotonic()
         try:
             entry_id = f"local_{digest.hexdigest()}"
@@ -1134,16 +1190,19 @@ class AnalysisService:
                     caps, is_audio_only
                 )
                 if not can_multimodal:
+                    error_code = "asr_disabled"
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
                 yield {
                     "step": 1,
                     "msg": "未开启 ASR，使用多模态模型直接解析本地媒体...",
                     "video": {**asdict(info), "platform": "local"},
                 }
-                await _ensure_connected()
-                media_inputs = await run_in_threadpool(
-                    self._encode_media_inputs, file_path, caps
+                await _ensure_connected(request)
+                error_code = "media_failed"
+                run.worker = media_workers.submit(
+                    "media", partial(self._encode_media_inputs, file_path, caps), upload=file_path,
                 )
+                media_inputs = await asyncio.wrap_future(run.worker)
                 if not media_inputs:
                     raise VideoSummaryError("未能从本地媒体文件提取可用于多模态分析的画面或音频输入")
                 lines = []
@@ -1156,52 +1215,22 @@ class AnalysisService:
                     "msg": "上传完成，启动本地 ASR 转写...",
                     "video": {**asdict(info), "platform": "local"},
                 }
-                await _ensure_connected()
+                await _ensure_connected(request)
 
-                progress = _ASRProgress()
-
-                def progress_cb(current: float, total: float) -> None:
-                    with progress.lock:
-                        progress.current = current
-                        progress.total = total
-
-                loop = asyncio.get_running_loop()
-                future = loop.run_in_executor(
-                    None,
-                    self._run_local_asr,
-                    file_path,
-                    config,
-                    progress_cb,
-                )
-
-                last_pct = -1
-                while not future.done():
-                    if request is not None and await request.is_disconnected():
-                        future.cancel()
-                        raise ClientDisconnected("客户端已断开连接，已中止分析")
-                    await asyncio.sleep(0.3)
-                    _, current, total = progress.snapshot()
-                    if total > 0:
-                        pct = min(current / total, 0.95)
-                        pct_int = int(pct * 100)
-                        if pct_int > last_pct:
-                            last_pct = pct_int
-                            yield {
-                                "step": 1,
-                                "stage": "asr",
-                                "msg": f"ASR 转写中... {pct_int}%",
-                                "asr_progress": pct,
-                            }
-
-                lines = future.result()
+                error_code = "asr_failed"
+                run.start_asr(config, partial(self._run_local_asr, file_path, config, partial(run.set, "asr")), upload=file_path)
+                async for event in run.progress(request):
+                    yield event
+                lines = run.result()
                 if not lines:
                     raise VideoSummaryError("转写结果为空或不可用")
                 source = "asr"
                 yield {"step": 2, "msg": f"获取到 {len(lines)} 条文本内容"}
 
             yield {"step": 3, "msg": "正在生成结构化总结..."}
-            await _ensure_connected()
-            payload = await self._summarize_and_save(
+            await _ensure_connected(request)
+            error_code = "summary_failed"
+            payload = await self.summarize_and_save(
                 info=info,
                 lines=lines,
                 source=source,
@@ -1218,25 +1247,19 @@ class AnalysisService:
             )
             yield {"saved": payload["video"]["id"], "step": 4, "msg": "摘要生成完成"}
 
-            if config.sync_on_complete:
-                from web.sync import sync_analysis
-                sync_req = _sync_request_from_config(config)
-                background_tasks.add_task(
-                    sync_analysis,
-                    entry_id,
-                    sync_req,
-                    self.db_path
-                )
+            self._queue_sync(background_tasks, config, entry_id, self.db_path)
 
             yield {"done": True, "payload": payload}
-        except VideoSummaryError as exc:
-            yield {"error": str(exc)}
-        except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
-            logger.warning("Network/IO error during local analysis: %s", exc)
-            yield {"error": f"网络或 IO 错误: {exc}"}
         except Exception as exc:
-            logger.exception("Local file analysis failed")
-            yield {"error": f"本地解析错误: {exc}"}
+            yield _analysis_error(exc, config, error_code, local=True)
+        finally:
+            run.close()
+
+    def _start_remote_asr(self, run: _MediaRun, content: ContentItem, entry_id: str, config: AnalyzeRequest) -> None:
+        run.start_asr(config, partial(
+            self._invoke_remote_asr, content, entry_id, config,
+            partial(run.set, "asr"), partial(run.set, "download"), temp_key=run.key,
+        ))
 
     def _invoke_remote_asr(
         self,
@@ -1342,7 +1365,7 @@ class AnalysisService:
             progress_callback,
         )
 
-    async def _summarize_and_save(
+    async def summarize_and_save(
         self,
         *,
         info: ContentInfo,
@@ -1353,6 +1376,7 @@ class AnalysisService:
         transcript_extra: dict[str, Any],
         started_at: float | None = None,
         media_inputs: list[dict[str, Any]] | None = None,
+        archive_generation: str | None = None,
     ) -> dict[str, Any]:
         lines_list = list(lines or [])
         if not lines_list and not media_inputs:
@@ -1372,13 +1396,7 @@ class AnalysisService:
             # frontend turns into player seeks; document lines (start=end=0)
             # render identically to plain_text.
             llm_input = transcript_lines_to_prompt_text(lines_list) if lines_list else ""
-            summary = await run_in_threadpool(
-                self._call_summarize_with_llm,
-                info,
-                llm_input,
-                config,
-                media_inputs,
-            )
+            summary = await self._summarize_in_worker(info, llm_input, config, media_inputs)
             mode = "llm"
         else:
             if not lines_list:
@@ -1387,12 +1405,16 @@ class AnalysisService:
             mode = "local"
 
         summary_block = {
-            **summary,
+            **_generated_summary(summary, mode, info.title),
             "mode": mode,
             "llm_model": config.model if mode == "llm" else None,
             "asr_model": config.asr_model if source == "asr" else None,
             "asr_backend": config.asr_backend if source == "asr" else None,
         }
+        if config.key_point_count > 0:
+            summary_block["key_point_count"] = config.key_point_count
+        if mode == "local":
+            summary_block["truncated_input"] = False
         if started_at is not None:
             summary_block["elapsed_seconds"] = round(max(0.0, time.monotonic() - started_at), 2)
 
@@ -1411,8 +1433,12 @@ class AnalysisService:
             },
             "summary": summary_block,
         }
-        await self._save_payload(payload)
+        await self._save_payload(
+            {**payload, "_archive_generation": archive_generation} if archive_generation else payload
+        )
         return payload
+
+    _summarize_and_save = summarize_and_save
 
     def archive_task(
         self,
@@ -1427,21 +1453,41 @@ class AnalysisService:
         content_type: str = "video",
         temp_key: str | None = None,
         media_url: str | None = None,
+        generation: str | None = None,
     ) -> None:
+        from web.library import archive_is_current
+
         try:
             existing_video = Path(existing_video_path) if existing_video_path else None
-            archive_data = archive_content(
-                url,
-                platform,
-                external_id,
-                images,
-                archive_base_dir=self.archive_dir,
-                existing_video=existing_video,
-                content_type=content_type,
-                media_url=media_url,
-            )
-            if archive_data:
-                self.deps.update_archive(entry_id, archive_data, self.db_path)
+            if generation is not None and not archive_is_current(entry_id, generation, self.db_path):
+                return
+            # Never download into a live record directory. A delete or re-import
+            # during a download must invalidate only this worker's staging area.
+            self.archive_dir.mkdir(parents=True, exist_ok=True)
+            folder = safe_archive_id(external_id)
+            destination = self.archive_dir / folder
+            with tempfile.TemporaryDirectory(dir=self.archive_dir, prefix=".pending-") as work:
+                stage = Path(work)
+                archive_data = archive_content(
+                    url, platform, external_id, images,
+                    archive_base_dir=stage, existing_video=existing_video,
+                    content_type=content_type, media_url=media_url, reuse_dir=destination,
+                )
+                if not archive_data:
+                    return
+
+                def publish() -> None:
+                    for path in (stage / folder).iterdir():
+                        if path.is_symlink() or not path.is_file() or path.name.endswith(".part"):
+                            continue
+                        destination.mkdir(exist_ok=True)
+                        target = destination / path.name
+                        if not target.exists():
+                            path.rename(target)
+
+                self.deps.update_archive(
+                    entry_id, archive_data, self.db_path, generation=generation, publish=publish,
+                )
         except Exception:
             logger.exception("Background archiving failed")
         finally:
@@ -1471,14 +1517,8 @@ class AnalysisService:
         request: Request | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         config = config.model_copy(update={"allow_archive": False})
-        cached_video_path: str | None = None
-        entry_id: str | None = None
-        run_key: str | None = None
-
-        async def _ensure_connected() -> None:
-            if request is not None and await request.is_disconnected():
-                raise ClientDisconnected("客户端已断开连接，已中止分析")
-
+        run = _MediaRun()
+        error_code = "extraction_failed"
         try:
             yield {"step": 0, "msg": "正在拉取视频信息..."}
             content = await run_in_threadpool(
@@ -1489,9 +1529,9 @@ class AnalysisService:
             )
             info = content.info
             entry_id = build_entry_id(content.platform, info, content.source_url or config.url)
-            run_key = f"{entry_id}:{uuid.uuid4().hex}"
+            error_code = "empty_content"
             yield {"step": 1, "msg": f"解析成功: {info.title}", "video": asdict(info)}
-            await _ensure_connected()
+            await _ensure_connected(request)
 
             if config.force_asr:
                 content.requires_asr = True
@@ -1500,6 +1540,7 @@ class AnalysisService:
             source = content.transcript_source
             if content.requires_asr:
                 if not config.allow_asr:
+                    error_code = "asr_disabled"
                     raise VideoSummaryError("该内容没有可直接读取的字幕，且本地 ASR 已关闭。")
                 yield {
                     "step": 1,
@@ -1507,54 +1548,11 @@ class AnalysisService:
                     "msg": "未找到字幕，正在下载媒体文件...",
                 }
 
-                progress = _ASRProgress()
-                loop = asyncio.get_running_loop()
-                future = loop.run_in_executor(
-                    None,
-                    partial(
-                        self._invoke_remote_asr,
-                        content,
-                        entry_id,
-                        config,
-                        lambda current, total: progress.set("asr", current, total),
-                        lambda current, total: progress.set("download", current, total),
-                        temp_key=run_key,
-                    ),
-                )
-
-                last_emitted: tuple[str, int] | None = None
-                while not future.done():
-                    if request is not None and await request.is_disconnected():
-                        future.cancel()
-                        raise ClientDisconnected("已中止分析")
-                    await asyncio.sleep(0.3)
-                    stage, current, total = progress.snapshot()
-                    if total <= 0:
-                        continue
-                    # Cap below 100% so a finished sub-phase doesn't read as
-                    # "done" while the next one is still spinning up.
-                    pct = min(current / total, 0.99)
-                    pct_int = int(pct * 100)
-                    if last_emitted == (stage, pct_int):
-                        continue
-                    last_emitted = (stage, pct_int)
-                    if stage == "download":
-                        yield {
-                            "step": 1,
-                            "stage": "download",
-                            "msg": f"正在下载媒体... {pct_int}% "
-                            f"({current / 1024 / 1024:.1f}/{total / 1024 / 1024:.1f} MB)",
-                            "download_progress": pct,
-                        }
-                    else:
-                        yield {
-                            "step": 2,
-                            "stage": "asr",
-                            "msg": f"语音转写中... {pct_int}%",
-                            "asr_progress": pct,
-                        }
-
-                lines, cached_video_path = future.result()
+                error_code = "asr_failed"
+                self._start_remote_asr(run, content, entry_id, config)
+                async for event in run.progress(request, transcript=True):
+                    yield event
+                lines, _ = run.result()
                 source = "asr"
 
             if not lines:
@@ -1575,23 +1573,10 @@ class AnalysisService:
                 "title": info.title,
             }
             yield {"done": True}
-        except VideoSummaryError as exc:
-            yield {"error": str(exc)}
-        except (OSError, asyncio.TimeoutError, ConnectionError) as exc:
-            logger.warning("Network/IO error during transcript extract: %s", exc)
-            yield {"error": f"网络或 IO 错误: {exc}"}
         except Exception as exc:
-            logger.exception("Transcript extract failed")
-            yield {"error": f"系统错误: {exc}"}
+            yield _analysis_error(exc, config, error_code)
         finally:
-            temp_key = run_key or entry_id
-            if cached_video_path:
-                if not config.work_dir.strip():
-                    self.cleanup_asr_temp_parent(cached_video_path)
-                if temp_key is not None:
-                    unregister_asr_temp_dir(temp_key)
-            elif temp_key is not None:
-                schedule_asr_temp_cleanup(temp_key)
+            run.close()
 
 
 def sse_message(event: dict[str, Any]) -> str:

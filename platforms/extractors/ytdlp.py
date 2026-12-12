@@ -21,6 +21,7 @@ from core.net import (
     url_has_domain,
     yt_dlp_command,
 )
+from core.platform_errors import PlatformError
 from core.textproc import parse_json3_subtitles, parse_srt_subtitles, parse_vtt_subtitles
 
 from ..base import ContentInfo, ContentItem
@@ -295,6 +296,13 @@ def extract(url: str) -> ContentItem:
         raise VideoSummaryError("yt-dlp 返回的元数据格式不正确。")
 
     data = _unwrap_playlist_entry(data)
+    # yt-dlp marks SoundCloud snippets on the selected format. A different
+    # available format or a song title containing 'preview' is not a signal.
+    extractor = str(data.get("extractor_key") or data.get("extractor") or "").lower()
+    if data.get("is_preview") is True or (
+        extractor == "soundcloud" and str(data.get("format_id") or "").endswith("_preview")
+    ):
+        raise PlatformError("preview_only")
     content_type = "audio" if _is_audio_only(data) else "video"
     default_title = "未命名音频" if content_type == "audio" else "未命名视频"
     title = data.get("title") or data.get("fulltitle") or default_title

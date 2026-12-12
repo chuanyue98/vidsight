@@ -215,6 +215,19 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get("#wb-reading-col").attributes("style")).toContain("display: none");
   });
 
+  it.each(["thinking", "chapter"])("keeps the %s jump after leaving reading mode", async (tab) => {
+    const wrapper = mountPanel({ videoId: "jump", data: makeData() });
+    const scroller = wrapper.get(tab === "thinking" ? ".col-right" : ".workbench-grid").element;
+    if (tab === "chapter") scroller.style.overflowY = "auto";
+    await wrapper.get('[data-tab="reading"]').trigger("click");
+    const target = wrapper.get(tab === "thinking" ? "#wb-thoughts-list" : "#wb-chapters-list").element;
+    target.scrollIntoView = vi.fn(() => { scroller.scrollTop = 420; });
+    await wrapper.get(`[data-tab="${tab}"]`).trigger("click");
+    await flushPromises();
+    expect(target.scrollIntoView).toHaveBeenCalledOnce();
+    expect(scroller.scrollTop).toBe(420);
+  });
+
   it("styles chapter and thinking as in-page links instead of primary tabs", () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     expect(wrapper.get('[data-tab="chapter"]').classes()).toContain("vs-tab-link");

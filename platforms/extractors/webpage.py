@@ -19,6 +19,7 @@ from core.net import (
 from core.net import (
     SafeRedirectHandler as _SafeRedirectHandler,
 )
+from core.platform_errors import PlatformError
 
 from ..base import ContentInfo, ContentItem
 from ..htmlblocks import html_to_blocks as rich_html_to_blocks
@@ -238,6 +239,25 @@ def _find_jsonld_media(meta: dict[str, Any], soup: BeautifulSoup, page_url: str)
     return None, None
 
 
+_VOLCENGINE_CHECK = re.compile(r"^火山引擎\s*正在进行安全检测(?=[\s.…]|[，,。！!]?请|$)")
+
+
+def _raise_for_volcengine_check(text: str, title: str, html_text: str) -> None:
+    # Extraction can split the brand and prompt between title and body, or drop
+    # one of them entirely. Only match a short notice beginning with both.
+    def is_notice(body: str) -> bool:
+        return len(body) < 400 and bool(
+            _VOLCENGINE_CHECK.match(body) or _VOLCENGINE_CHECK.match(f"{title} {body}".strip())
+        )
+
+    if is_notice(text.strip()):
+        raise PlatformError("verification_required")
+    if len(text) < 400 and "火山引擎" in html_text and "安全检测" in html_text:
+        soup = BeautifulSoup(html_text, "html.parser")
+        if is_notice((soup.body or soup).get_text(" ", strip=True)):
+            raise PlatformError("verification_required")
+
+
 def _is_empty_or_blocked(text: str, html_text: str, meta: dict[str, Any]) -> bool:
     stripped = text.strip()
     if not stripped:
@@ -340,6 +360,7 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
             blocks = fallback_blocks
             body_text = fallback_text
 
+    _raise_for_volcengine_check(body_text, meta.get("title") or "", text_body)
     media_type, media_url = _find_jsonld_media(meta, soup, final_url)
     if media_type and media_url and len(body_text) < 150:
         try:

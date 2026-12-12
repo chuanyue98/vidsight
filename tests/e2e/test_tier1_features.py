@@ -118,7 +118,10 @@ class TestFeature2ASRAutoDeviceResolution:
                 "recommended_compute_type": "float16",
             },
         )
-        with patch("faster_whisper.WhisperModel") as mock_whisper:
+        with (
+            patch("core.asr._ensure_model", return_value=Path("fake-whisper-base")),
+            patch("faster_whisper.WhisperModel") as mock_whisper,
+        ):
             core.asr.get_whisper_model("base")
             assert mock_whisper.called
             _, kwargs = mock_whisper.call_args
@@ -141,7 +144,10 @@ class TestFeature2ASRAutoDeviceResolution:
                 "recommended_compute_type": "int8",
             },
         )
-        with patch("faster_whisper.WhisperModel") as mock_whisper:
+        with (
+            patch("core.asr._ensure_model", return_value=Path("fake-whisper-base")),
+            patch("faster_whisper.WhisperModel") as mock_whisper,
+        ):
             core.asr.get_whisper_model("base")
             assert mock_whisper.called
             _, kwargs = mock_whisper.call_args
@@ -164,7 +170,10 @@ class TestFeature2ASRAutoDeviceResolution:
                 "recommended_compute_type": "float16",
             },
         )
-        with patch("faster_whisper.WhisperModel") as mock_whisper:
+        with (
+            patch("core.asr._ensure_model", return_value=Path("fake-whisper-base")),
+            patch("faster_whisper.WhisperModel") as mock_whisper,
+        ):
             core.asr.get_whisper_model("base")
             assert mock_whisper.called
             _, kwargs = mock_whisper.call_args
@@ -768,7 +777,7 @@ class TestFeature7ConsoleScriptEntryPoint:
         res = subprocess.run(
             [sys.executable, "-m", "cli", "--help"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
         assert res.returncode == 0
@@ -817,9 +826,9 @@ class TestFeature8HybridClientServer:
 
     def test_f8_04_cli_executes_locally_when_server_down(self, run_cli, monkeypatch, e2e_db):
         """When server is not available, CLI commands execute via local Python libraries."""
-        import cli.client as cli_client
+        import cli.list_cmd as list_cmd
 
-        monkeypatch.setattr(cli_client, "is_server_available", lambda *a, **k: False)
+        monkeypatch.setattr(list_cmd, "is_server_available", lambda *a, **k: False)
         # Seed an item into library
         with sqlite3.connect(e2e_db) as conn:
             conn.execute(
@@ -833,11 +842,11 @@ class TestFeature8HybridClientServer:
 
     def test_f8_05_cli_local_only_flag_bypasses_server_check(self, run_cli, monkeypatch):
         """When --local-only flag is provided, server check is bypassed entirely."""
-        import cli.client as cli_client
+        import cli.list_cmd as list_cmd
 
         server_check_called = []
         monkeypatch.setattr(
-            cli_client,
+            list_cmd,
             "is_server_available",
             lambda *a, **k: server_check_called.append(1) or True,
         )

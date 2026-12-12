@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import shutil
 import urllib.parse
 from pathlib import Path
@@ -88,13 +87,8 @@ def _resolve_archive_base_dir(archive_base_dir: Path | None) -> Path:
     """Resolve the archive base dir, falling back to the project's default data dir."""
     if archive_base_dir is not None:
         return archive_base_dir
-    # 默认使用项目根目录下的数据目录；URL 仍保持 /static/archives/...
-    project_root = Path(__file__).resolve().parent.parent
-    configured_dir = os.environ.get("VIDSIGHT_ARCHIVE_DIR")
-    archive_base_dir = Path(configured_dir).expanduser() if configured_dir else project_root / "data" / "archives"
-    if not archive_base_dir.is_absolute():
-        archive_base_dir = project_root / archive_base_dir
-    return archive_base_dir
+    from core.runtime import archive_path
+    return archive_path()
 
 
 def archive_content(
@@ -106,14 +100,16 @@ def archive_content(
     existing_video: Path | None = None,
     content_type: str = "video",
     media_url: str | None = None,
+    reuse_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Archive original content (video, audio, danmaku, images)."""
+    """Write new files to the target only. Previously published files are read-only."""
     url = normalize_url(url)
     safe_id = safe_archive_id(external_id)
     archive_base_dir = _resolve_archive_base_dir(archive_base_dir)
 
     archive_dir = archive_base_dir / safe_id
     archive_dir.mkdir(parents=True, exist_ok=True)
+    published = reuse_dir or archive_dir
     results = {"files": [], "platform": platform}
 
     # 1. 下载媒体或复用已下载的文件
@@ -123,7 +119,7 @@ def archive_content(
 
     if ct == "audio":
         existing_archived = sorted(
-            p for p in archive_dir.glob("audio.*")
+            p for p in published.glob("audio.*")
             if p.is_file() and p.suffix.lower() in _AUDIO_ARCHIVE_SUFFIXES
         )
         if existing_archived:
@@ -158,7 +154,7 @@ def archive_content(
             and (has_video_media or (not images and platform_lower not in _NON_VIDEO_ARCHIVE_PLATFORMS))
         )
         if should_archive_video:
-            video_out = find_archive_video(archive_dir)
+            video_out = find_archive_video(published)
             if video_out is None:
                 if can_copy_video:
                     assert existing_video is not None
@@ -185,7 +181,7 @@ def archive_content(
             if video_out is not None:
                 results["files"].append({"type": "video", "path": f"/static/archives/{safe_id}/{video_out.name}"})
                 # 检查弹幕 (包括首次归档和已归档重入)
-                danmaku_candidates = sorted(archive_dir.glob("*.danmaku.xml")) or sorted(archive_dir.glob("*.xml"))
+                danmaku_candidates = sorted(video_out.parent.glob("*.danmaku.xml")) or sorted(video_out.parent.glob("*.xml"))
                 if danmaku_candidates:
                     results["files"].append(
                         {"type": "danmaku", "path": f"/static/archives/{safe_id}/{danmaku_candidates[0].name}"}
@@ -207,7 +203,7 @@ def archive_content(
             img_name = f"image_{i}{img_ext}"
             img_path = archive_dir / img_name
             local_path = f"/static/archives/{safe_id}/{img_name}"
-            if not img_path.exists():
+            if not (published / img_name).is_file():
                 try:
                     stream_download(
                         img_url, img_path,

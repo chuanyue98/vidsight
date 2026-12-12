@@ -1,11 +1,12 @@
 <script setup>
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from "vue";
 import LibraryCard from "./LibraryCard.vue";
+import LibraryOrganizer from "./LibraryOrganizer.vue";
 import VidsightEmpty from "./VidsightEmpty.vue";
 import {
   CATEGORY_OPTIONS,
 } from "../lib/content.js";
-import { listAnalyses, deleteAnalyses, clearAllAnalyses, exportBatch } from "../lib/api.js";
+import { listAnalyses, deleteAnalyses, clearAllAnalyses, exportBatch, fetchJson } from "../lib/api.js";
 import { notify, confirmDialog } from "../lib/ui.js";
 import { reportError } from "../lib/debug.js";
 import { useAppStore } from "../stores/app.js";
@@ -23,6 +24,15 @@ const query = ref("");
 const platform = ref("");
 const category = ref("");
 const dateRange = ref("");
+const favorite = ref(false);
+const folder = ref("");
+const tag = ref("");
+const organization = ref({ folders: [], tags: [] });
+const editing = ref([]);
+const saving = ref(false);
+const saveError = ref("");
+const optionsFailed = ref(false);
+let optionsSeq = 0;
 const sortOrder = ref("newest");
 const batchMode = ref(false);
 const selectedIds = ref(new Set());
@@ -38,9 +48,14 @@ const loadingMore = ref(false);
 const PAGE_SIZE = 60;
 let requestSeq = 0;
 
-const hasActiveFilter = computed(() => query.value.trim() !== "" || platform.value !== "" || category.value !== "" || dateRange.value !== "");
+const hasActiveFilter = computed(() => Boolean(
+  query.value.trim() || platform.value || category.value || dateRange.value || favorite.value || folder.value || tag.value
+));
 const filters = computed(() => ({
   q: query.value,
+  favorite: favorite.value || undefined,
+  folder: folder.value,
+  tag: tag.value,
   source: platform.value,
   category: category.value,
   date_range: dateRange.value,
@@ -48,6 +63,13 @@ const filters = computed(() => ({
   limit: PAGE_SIZE,
 }));
 const loadedFilters = shallowRef(null);
+
+// Keep a selected filter visible even after moving its last record out of the group.
+function withSelected(options, selected) {
+  return selected && !options.includes(selected) ? [...options, selected] : options;
+}
+const folders = computed(() => withSelected(organization.value.folders, folder.value));
+const tags = computed(() => withSelected(organization.value.tags, tag.value));
 
 async function load() {
   const seq = ++requestSeq;
@@ -93,22 +115,79 @@ async function loadMore() {
   }
 }
 
-watch(() => props.active, (active) => {
-  if (active) load();
-}, { immediate: true });
-watch(() => store.libraryRefreshTick, load);
-watch([platform, category, dateRange], load);
+async function loadOptions() {
+  const seq = ++optionsSeq;
+  try {
+    const options = await fetchJson("/api/organization");
+    if (seq !== optionsSeq) return;
+    organization.value = options;
+    optionsFailed.value = false;
+  } catch (e) {
+    if (seq !== optionsSeq) return;
+    reportError("Load library organization failed:", e);
+    optionsFailed.value = true;
+  }
+}
 
+function refresh() {
+  if (props.active) loadOptions();
+  return load();
+}
+
+watch(() => props.active, (active) => {
+  if (active) refresh();
+  else editing.value = [];
+}, { immediate: true });
+watch(() => store.libraryRefreshTick, refresh);
+
+// Debounce only typing. Changing a select or clearing multiple fields loads once immediately.
 const debouncedLoad = debounce(load, 300);
-// clearFilters() resets all four inputs at once; the platform/category/date
-// watcher fires an immediate load, so skip the debounced query load that
-// would otherwise duplicate the same request ~300ms later.
-let skipNextDebounce = false;
-watch(query, (_newVal, _oldVal, onCleanup) => {
-  if (skipNextDebounce) { skipNextDebounce = false; return; }
+watch(filters, (next, prev, onCleanup) => {
+  if (Object.keys(next).some((key) => key !== "q" && next[key] !== prev[key])) {
+    load();
+    return;
+  }
   debouncedLoad();
   onCleanup(() => debouncedLoad.cancel());
 });
+
+function openOrganizer(records) {
+  editing.value = records;
+  saveError.value = "";
+}
+
+async function saveOrganization(records, changes) {
+  if (saving.value || !records.length) return;
+  const ids = records.map((item) => item.id);
+  const seq = requestSeq;
+  saving.value = true;
+  saveError.value = "";
+  try {
+    await fetchJson("/api/organization", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, ...changes }),
+    }, "保存分类失败");
+    if (editing.value.length) {
+      editing.value = [];
+      notify(`已更新 ${ids.length} 项分类`, "success");
+      loadOptions();
+    }
+    // A favorite toggle outside the favorites view cannot affect ordering or pagination.
+    if (seq === requestSeq && !favorite.value && !batchMode.value &&
+        changes.favorite !== undefined && Object.keys(changes).length === 1) {
+      records[0].favorite = changes.favorite;
+    } else {
+      if (changes.pinned !== undefined) emit("changed", []); // Sidebar refresh, no deleted IDs.
+      await load();
+    }
+  } catch (e) {
+    if (editing.value.length) saveError.value = e.message;
+    else notify("更新失败：" + e.message, "error");
+  } finally {
+    saving.value = false;
+  }
+}
 
 function toggleSelect(id) {
   const next = new Set(selectedIds.value);
@@ -140,17 +219,13 @@ function openDetail(id) {
 }
 
 function clearFilters() {
-  // Only suppress the redundant debounced query load when the three select
-  // filters actually changed (they trigger an immediate load themselves).
-  // If the query was the only active filter, its own debounced load is the
-  // single fetch we want to keep.
-  const queryChanged = query.value !== "";
-  const selectsChanged = platform.value !== "" || category.value !== "" || dateRange.value !== "";
   query.value = "";
   platform.value = "";
   category.value = "";
   dateRange.value = "";
-  if (queryChanged && selectsChanged) skipNextDebounce = true;
+  favorite.value = false;
+  folder.value = "";
+  tag.value = "";
 }
 
 const exporting = ref(false);
@@ -171,7 +246,7 @@ async function deleteSelected() {
     await deleteAnalyses(ids);
     notify("删除成功", "success");
     emit("changed", ids);
-    await load();
+    await refresh();
   } catch (e) {
     reportError("Delete selected failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -191,7 +266,7 @@ async function deleteOne(id) {
     await deleteAnalyses([id]);
     notify("删除成功", "success");
     emit("changed", [id]);
-    await load();
+    await refresh();
   } catch (e) {
     reportError("Delete one failed:", e);
     notify("删除失败: " + e.message, "error");
@@ -209,7 +284,7 @@ async function clearAll() {
     await clearAllAnalyses();
     notify("记录已清空", "success");
     emit("changed", null);
-    await load();
+    await refresh();
   } catch (e) {
     reportError("Clear all failed:", e);
     notify("操作失败: " + e.message, "error");
@@ -258,13 +333,14 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
 
 <template>
   <div class="lib-header">
-    <div>
-      <span class="vs-eyebrow">内容库</span>
-      <h1 style="font-size: 24px; font-weight: 600; margin-top: 4px;">
-        管理你的视频知识。
-      </h1>
-    </div>
-    <div style="display: flex; gap: 8px;">
+    <h1 class="library-title">
+      内容库
+    </h1>
+    <div class="library-actions">
+      <slot
+        v-if="!batchMode"
+        name="knowledge"
+      />
       <button
         class="vs-btn"
         :class="{ primary: batchMode }"
@@ -281,6 +357,16 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       >
         <span class="material-symbols-outlined mi-sm">{{ allLoadedSelected ? "deselect" : "select_all" }}</span>
         {{ allLoadedSelected ? "取消全选" : "全选本页" }}
+      </button>
+      <button
+        v-if="batchMode && selectedIds.size"
+        type="button"
+        class="vs-btn"
+        :disabled="saving || deleting || loadedFilters !== filters"
+        @click="openOrganizer(items.filter((it) => selectedIds.has(it.id)))"
+      >
+        <span class="material-symbols-outlined mi-sm">drive_file_move</span>
+        批量分类 ({{ selectedIds.size }})
       </button>
       <select
         v-if="batchMode && selectedIds.size > 0"
@@ -369,8 +455,9 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
         type="text"
         class="vs-url"
         style="width: 100%; padding: 10px 12px 10px 40px;"
-        :aria-label="'搜索内容库'"
-        placeholder="搜索标题、作者、描述或摘要关键词..."
+        aria-label="搜索内容库"
+        maxlength="256"
+        placeholder="搜索标题、作者、描述、摘要或正文"
       >
     </div>
     <select
@@ -444,7 +531,6 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       v-model="sortOrder"
       class="vs-select"
       aria-label="排序方式"
-      @change="load"
     >
       <option value="newest">
         最新优先
@@ -453,7 +539,76 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
         最早优先
       </option>
     </select>
+    <div class="organization-filters">
+      <button
+        class="vs-btn sm"
+        type="button"
+        :class="{ primary: favorite }"
+        :aria-pressed="favorite"
+        @click="favorite = !favorite"
+      >
+        <span class="material-symbols-outlined mi-sm">star</span>只看收藏
+      </button>
+      <select
+        v-model="folder"
+        class="vs-select"
+        aria-label="筛选文件夹"
+      >
+        <option value="">
+          所有文件夹
+        </option>
+        <option
+          v-for="name in folders"
+          :key="name"
+          :value="name"
+        >
+          {{ name }}
+        </option>
+      </select>
+      <select
+        v-model="tag"
+        class="vs-select"
+        aria-label="筛选标签"
+      >
+        <option value="">
+          所有标签
+        </option>
+        <option
+          v-for="name in tags"
+          :key="name"
+          :value="name"
+        >
+          {{ name }}
+        </option>
+      </select>
+      <button
+        v-if="optionsFailed"
+        class="vs-btn sm"
+        type="button"
+        @click="loadOptions"
+      >
+        重新加载文件夹和标签
+      </button>
+      <button
+        v-if="hasActiveFilter"
+        class="vs-btn ghost sm"
+        type="button"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
+    </div>
   </div>
+  <LibraryOrganizer
+    v-if="editing.length"
+    :items="editing"
+    :batch="batchMode"
+    :options="organization"
+    :saving="saving"
+    :error="saveError"
+    @cancel="editing = []"
+    @save="saveOrganization(editing, $event)"
+  />
 
   <div
     v-if="loading"
@@ -500,9 +655,15 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
         v-for="it in items"
         :key="it.id"
         :item="it"
+        :query="loadedFilters?.q || ''"
+        :saving="saving"
         :batch-mode="batchMode"
         :selected="selectedIds.has(it.id)"
         @open="openDetail(it.id)"
+        @organize="openOrganizer([it])"
+        @update-organization="saveOrganization([it], $event)"
+        @filter-tag="tag = $event"
+        @filter-folder="folder = $event"
         @toggle-select="toggleSelect(it.id)"
         @filter-keyword="query = $event"
         @delete="deleteOne(it.id)"
@@ -554,3 +715,26 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
     </template>
   </VidsightEmpty>
 </template>
+
+<style scoped>
+.lib-header, .lib-filters, .organization-filters, .library-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.library-title { font-size: 24px; font-weight: 600; margin: 0; }
+.lib-header { margin-bottom: 16px; }
+.library-actions { max-width: 100%; }
+.lib-search-wrapper { flex: 1 1 240px; min-width: 0; }
+.lib-filters .vs-url { color: var(--fg); font-size: 13px; }
+.lib-filters .vs-select { font-family: inherit; min-height: 30px; max-width: min(220px, 100%); }
+.organization-filters { flex-basis: 100%; min-width: 0; }
+.vs-recent-grid { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); }
+@media (max-width: 720px) {
+  .lib-header { margin-bottom: 10px; }
+  .library-title { font-size: 20px; }
+  .library-actions { gap: 4px; }
+  .lib-filters { max-height: 35vh; overflow-y: auto; margin-bottom: 10px; gap: 6px; padding: 8px; }
+  .lib-search-wrapper { flex-basis: 100%; }
+  .organization-filters { display: contents; }
+  .lib-filters select { flex: 1 1 100px; min-width: 0; padding: 6px; }
+}
+</style>

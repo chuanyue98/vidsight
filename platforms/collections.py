@@ -4,6 +4,7 @@ from typing import Any
 
 from core import normalize_url
 from core.net import check_url_safety
+from core.platform_errors import platform_error_scope
 
 from .extractors import douyin, podcasts_rss, xiaoyuzhou, zhihu
 
@@ -18,11 +19,12 @@ COLLECTION_EXTRACTORS = [douyin, zhihu, xiaoyuzhou, podcasts_rss]
 def resolve_collection(url: str, raw_cookies: str | None = None) -> list[dict[str, Any]] | None:
     """Return a flat list of {title, url, duration, thumbnail, platform}
     dicts for a collection-listing URL, or None if no extractor claims it."""
-    normalized = normalize_url(url)
-    check_url_safety(normalized)
-    for extractor in COLLECTION_EXTRACTORS:
-        match_fn = getattr(extractor, "match_collection", None)
-        extract_fn = getattr(extractor, "extract_collection", None)
-        if match_fn and extract_fn and match_fn(normalized):
-            return extract_fn(normalized, raw_cookies=raw_cookies)
-    return None
+    with platform_error_scope():
+        normalized = normalize_url(url)
+        check_url_safety(normalized)
+        for extractor in COLLECTION_EXTRACTORS:
+            match_fn = getattr(extractor, "match_collection", None)
+            extract_fn = getattr(extractor, "extract_collection", None)
+            if match_fn and extract_fn and match_fn(normalized):
+                return extract_fn(normalized, raw_cookies=raw_cookies)
+        return None

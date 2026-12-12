@@ -91,7 +91,10 @@ class TestFeature2Boundaries:
 
         monkeypatch.setenv("VIDSIGHT_ASR_DEVICE", "unsupported_accelerator")
         monkeypatch.delenv("VIDSIGHT_ASR_COMPUTE_TYPE", raising=False)
-        with patch("faster_whisper.WhisperModel") as mock_whisper:
+        with (
+            patch("core.asr._ensure_model", return_value=Path("fake-whisper-base")),
+            patch("faster_whisper.WhisperModel") as mock_whisper,
+        ):
             core.asr.get_whisper_model("base")
             assert mock_whisper.called
             _, kwargs = mock_whisper.call_args
@@ -113,7 +116,10 @@ class TestFeature2Boundaries:
                 "recommended_compute_type": "int8",
             },
         )
-        with patch("faster_whisper.WhisperModel") as mock_whisper:
+        with (
+            patch("core.asr._ensure_model", return_value=Path("fake-whisper-base")),
+            patch("faster_whisper.WhisperModel") as mock_whisper,
+        ):
             core.asr.get_whisper_model("base")
             assert mock_whisper.called
             _, kwargs = mock_whisper.call_args
@@ -135,7 +141,10 @@ class TestFeature2Boundaries:
                 "recommended_compute_type": "float16",
             },
         )
-        with patch("faster_whisper.WhisperModel") as mock_whisper:
+        with (
+            patch("core.asr._ensure_model", return_value=Path("fake-whisper-base")),
+            patch("faster_whisper.WhisperModel") as mock_whisper,
+        ):
             core.asr.get_whisper_model("base")
             assert mock_whisper.called
             _, kwargs = mock_whisper.call_args

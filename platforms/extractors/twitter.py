@@ -7,6 +7,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
@@ -107,16 +108,16 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
     article_url = article_url or article_url_from_data(data)
     fxtwitter_item = None
     fxtwitter_checked = False
-    if not data:
+    if not data or article_url:
         fxtwitter_checked = True
         fxtwitter_item = content_item_from_fxtwitter(fetch_fxtwitter_result(url), status_id)
-        if fxtwitter_item:
+        if fxtwitter_item and (
+            not article_url or fxtwitter_item.info.metadata.get("article_id") == article_url.rsplit("/", 1)[-1]
+        ):
             return fxtwitter_item
 
     article_meta = fetch_article_metadata(article_url) if article_url else {}
-    text = clean_text(tweet_text(data) or article_meta.get("description") or article_meta.get("title") or "")
-    if article_url and not text:
-        text = f"该 X Article 无法从公开元数据中提取正文，请打开原文查看：{article_url}"
+    text = clean_text(tweet_text(data) or article_meta.get("description") or "")
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
     author = user.get("name") or user.get("screen_name")
     screen_name = user.get("screen_name")
@@ -148,7 +149,10 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
         description=text or None,
         pic=images[0] if images else None,
         embed_url=source_url,
-        metadata={"screen_name": screen_name, "tweet_id": status_id, "article_url": article_url},
+        metadata={
+            "screen_name": screen_name, "tweet_id": status_id, "article_url": article_url,
+            "preview_only": not video_url and bool(article_url or data.get("article") or data.get("article_results")),
+        },
     )
 
     if video_url:
@@ -165,7 +169,7 @@ def extract_from_public_metadata(url: str, status_id: str, article_url: str | No
             requires_asr=True,
         )
 
-    if not video_url and not text and not images:
+    if not article_url and not video_url and not text and not images:
         if not fxtwitter_checked:
             fxtwitter_item = content_item_from_fxtwitter(fetch_fxtwitter_result(url), status_id)
             if fxtwitter_item:
@@ -285,6 +289,8 @@ def content_item_from_fxtwitter(data: dict[str, Any], status_id: str) -> Content
     raw_source = tweet.get("url")
     source_url = canonical_url(status_id, screen_name)
     if isinstance(raw_source, str) and url_has_domain(raw_source, *TWITTER_HOSTS):
+        if parse_status_id(raw_source) not in (None, status_id):
+            return None
         safe_source = upgrade_https(raw_source, safe_only=True)
         if safe_source:
             source_url = safe_source
@@ -400,6 +406,7 @@ def article_item_from_fxtwitter_article(
             "screen_name": screen_name,
             "tweet_id": status_id,
             "article_id": article_id or None,
+            "preview_only": not any(block["type"] == "text" for block in body_blocks),
             "article_url": article_url,
             "source": "fxtwitter",
             "sections": [{"title": block["text"], "text": ""} for block in body_blocks if block.get("type") == "heading"],
@@ -487,15 +494,13 @@ def fetch_article_metadata(article_url: str | None) -> dict[str, str]:
 
 
 def tweet_text(data: dict[str, Any]) -> str:
-    direct = data.get("text") or data.get("full_text")
-    if isinstance(direct, str) and direct.strip():
-        return direct
-
     note_result = nested_get(data, ("note_tweet", "note_tweet_results", "result"))
-    if isinstance(note_result, dict):
-        note_text = note_result.get("text") or note_result.get("full_text")
-        if isinstance(note_text, str) and note_text.strip():
-            return note_text
+    for source in (note_result, data):
+        if isinstance(source, dict):
+            for field in ("full_text", "text"):
+                value = source.get(field)
+                if isinstance(value, str) and value.strip():
+                    return value
 
     card_text = card_summary(data.get("card"))
     if card_text:
@@ -514,6 +519,15 @@ def article_summary(value: Any) -> str:
     return "\n".join(dict.fromkeys(clean_text(item) for item in candidates if clean_text(item)))
 
 
+def _article_children(value: dict[str, Any]) -> Iterator[Any]:
+    # Syndication and GraphQL may embed a complete, unrelated status here.
+    for key, child in value.items():
+        field = str(key).replace("_", "").lower()
+        if field == "quote" or field.startswith(("quoted", "retweetedstatus", "retweetedtweet")):
+            continue
+        yield child
+
+
 def collect_article_strings(value: Any, candidates: list[str]) -> None:
     if isinstance(value, dict):
         typename = str(value.get("__typename") or value.get("type") or "").lower()
@@ -522,7 +536,7 @@ def collect_article_strings(value: Any, candidates: list[str]) -> None:
             item = value.get(key)
             if looks_like_article and isinstance(item, str) and item.strip():
                 candidates.append(item)
-        for item in value.values():
+        for item in _article_children(value):
             collect_article_strings(item, candidates)
     elif isinstance(value, list):
         for item in value:
@@ -602,7 +616,7 @@ def article_url_from_data(value: Any) -> str | None:
             if match_obj:
                 return match_obj.group(0).replace("http://", "https://", 1)
     elif isinstance(value, dict):
-        for item in value.values():
+        for item in _article_children(value):
             found = article_url_from_data(item)
             if found:
                 return found

@@ -12,6 +12,8 @@ body {
 
 /* Essential layout scaffolding */
 .app-root { width: 100%; height: 100%; display: flex; position: relative; }
+.sandbox-notice { background: var(--accent); color: var(--ink-0); font-size: 12px; font-weight: 600; line-height: 28px; text-align: center; }
+.sandbox-notice + .app-root { height: calc(100% - 28px); }
 .hidden { display: none !important; }
 .vs-screen { 
     width: 100%; height: 100%; display: flex; 

@@ -25,7 +25,6 @@ else:
 from core.models import VideoSummaryError
 
 MANIFEST_FILENAME = "manifest.json"
-_ENV_MODELS_DIR = "VIDSIGHT_MODELS_DIR"
 
 # The HuggingFace Xet transport has been observed to deadlock (threads parked in
 # futex_wait_queue forever) while downloading large model shards, which would
@@ -88,12 +87,8 @@ class ModelSpec:
 
 
 def models_dir() -> Path:
-    env = os.environ.get(_ENV_MODELS_DIR, "").strip()
-    if env:
-        candidate = Path(env).expanduser()
-        root = candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
-    else:
-        root = PROJECT_ROOT / "models"
+    from core.runtime import models_path
+    root = models_path()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -472,6 +467,8 @@ def _download(spec: ModelSpec, dest: Path, progress_cb) -> None:
 
 
 def _hf_cache_root() -> Path:
+    if sandbox := os.getenv("VIDSIGHT_SANDBOX_DIR"):
+        return Path(sandbox) / "huggingface" / "hub"
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 

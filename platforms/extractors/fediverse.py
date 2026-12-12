@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import re
 import urllib.parse
+from collections.abc import Iterator
 from typing import Any
 
 from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import check_url_safety, decode_text_bytes, url_has_domain
 
 from ..base import ContentInfo, ContentItem
+from ..browser_html import fetch_public_browser_html
 from ..htmlblocks import blocks_to_sections, blocks_to_text, html_to_blocks
 from ..media_helpers import (
     detect_html_charset,
@@ -577,45 +579,86 @@ def _meta_content(page_html: str, name: str) -> str | None:
     return (clean_text(val) or None) if val else None
 
 
-def _find_threads_post_in_json(obj: Any) -> dict[str, Any] | None:
+_THREADS_MEDIA_FIELDS = ("caption", "video_versions", "image_versions2", "carousel_media")
+
+
+def _threads_posts(obj: Any, *, wrapped: bool = False) -> Iterator[dict[str, Any]]:
     if isinstance(obj, dict):
-        if "post" in obj and isinstance(obj["post"], dict):
-            p = obj["post"]
-            if any(k in p for k in ("caption", "video_versions", "image_versions2", "carousel_media")):
-                return p
-        if any(k in obj for k in ("caption", "video_versions")) and isinstance(obj.get("user"), dict):
-            return obj
-        for val in obj.values():
-            found = _find_threads_post_in_json(val)
-            if found:
-                return found
+        if (wrapped or isinstance(obj.get("user"), dict) or obj.get("code")) and any(
+            key in obj for key in _THREADS_MEDIA_FIELDS
+        ):
+            yield obj
+        for key, child in obj.items():
+            yield from _threads_posts(child, wrapped=key == "post")
     elif isinstance(obj, list):
-        for item in obj:
-            found = _find_threads_post_in_json(item)
-            if found:
-                return found
-    return None
+        for child in obj:
+            yield from _threads_posts(child)
 
 
-def _extract_threads_json(page_html: str) -> dict[str, Any] | None:
+def _extract_threads_json(page_html: str, code: str, user_hint: str | None = None) -> dict[str, Any] | None:
+    # Always search every level for the exact code. Only the legacy top-level
+    # {"post": ...} wrapper identifies a primary post without one.
+    fallback = None
+    candidates = 0
     for script_m in re.finditer(r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', page_html, re.I | re.S):
         raw = script_m.group(1).strip()
-        if not raw or not any(k in raw for k in ("caption", "thread_items", "video_versions", "image_versions2")):
+        if not raw or not any(k in raw for k in _THREADS_MEDIA_FIELDS):
             continue
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        found = _find_threads_post_in_json(data)
-        if found:
-            return found
-    return None
+        for post in _threads_posts(data):
+            if post.get("code") == code:
+                return post
+            candidates += 1
+            if "code" not in post and isinstance(data, dict) and post is data.get("post"):
+                fallback = post
+    if candidates != 1 or fallback is None:
+        return None
+    user = fallback.get("user")
+    username = user.get("username") if isinstance(user, dict) else None
+    if username and user_hint and str(username).casefold() != user_hint.casefold():
+        return None
+    info = fallback.get("text_post_app_info")
+    for record in (fallback, info):
+        if isinstance(record, dict) and any(record.get(k) for k in ("is_reply", "reply_to_id", "reply_to_author")):
+            return None
+    return fallback
 
 
 def _extract_threads(url: str, user_hint: str | None, code: str) -> ContentItem:
     page_html, final_url = _fetch_text_safe(url)
+    target = _parse_threads(final_url)
+    if target is not None and target[1] == code:
+        item = _threads_item_from_html(page_html, final_url, user_hint or target[0], code)
+        if item is not None:
+            return item
 
-    post_json = _extract_threads_json(page_html) or {}
+    public_path = f"/@{urllib.parse.quote(user_hint, safe='.')}/post/{code}" if user_hint else f"/t/{code}"
+    browser_url = f"https://www.threads.com{public_path}"
+    try:
+        page_html, final_url = fetch_public_browser_html(browser_url, hosts=("www.threads.com", "threads.com"))
+        target = _parse_threads(final_url)
+        if target is not None and target[1] == code:
+            item = _threads_item_from_html(page_html, final_url, user_hint or target[0], code)
+            if item is not None:
+                return item
+        browser_error = "浏览器页面未提供公开帖子内容"
+    except VideoSummaryError as exc:
+        browser_error = str(exc)
+
+    try:
+        item = ytdlp.extract(url)
+        item.platform = "threads"
+        item.info.external_id = code
+        return item
+    except VideoSummaryError as exc:
+        raise VideoSummaryError(f"未能从 Threads 页面提取公开内容: {browser_error}；{exc}") from exc
+
+
+def _threads_item_from_html(page_html: str, final_url: str, user_hint: str | None, code: str) -> ContentItem | None:
+    post_json = _extract_threads_json(page_html, code, user_hint) or {}
     user_obj = post_json.get("user") if isinstance(post_json.get("user"), dict) else {}
     og_title = _meta_content(page_html, "og:title") or ""
     og_desc = _meta_content(page_html, "og:description") or ""
@@ -691,13 +734,7 @@ def _extract_threads(url: str, user_hint: str | None, code: str) -> ContentItem:
         )
 
     if not text and not images:
-        try:
-            item = ytdlp.extract(url)
-            item.platform = "threads"
-            item.info.external_id = code
-            return item
-        except VideoSummaryError as exc:
-            raise VideoSummaryError(f"未能从 Threads 页面提取公开内容: {exc}") from exc
+        return None
 
     blocks: list[dict[str, Any]] = []
     if text:

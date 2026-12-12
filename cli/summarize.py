@@ -13,7 +13,6 @@ import json
 import os
 import sys
 import tempfile
-import textwrap
 from pathlib import Path
 
 import core.asr
@@ -40,40 +39,23 @@ from web.schemas import DEFAULT_MODEL, AnalyzeRequest
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="vidsight summarize",
-        description="Summarize video links or local media files with AI and save to library",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=textwrap.dedent(
-            """\
-            Examples:
-              vidsight summarize 'https://www.bilibili.com/video/BV...'
-              vidsight summarize local_meeting.mp3
-              vidsight summarize --transcript-file transcript.txt
-              vidsight summarize lecture.mp4 -o lecture_summary.md
-            """
-        ),
-    )
-    parser.add_argument("url", nargs="?", help="Supported video URL or local media file path")
-    parser.add_argument("--transcript-file", help="Summarize an existing transcript text file")
-    parser.add_argument("--bullets", type=int, default=6, help="Number of summary bullets")
-    parser.add_argument("--output", "-o", help="Write summary to a markdown file")
-    parser.add_argument("--no-asr", action="store_true", help="Disable speech recognition when subtitles are missing")
-    parser.add_argument("--asr-model", default="base", help="Whisper/ASR model, e.g. tiny/base/small/medium")
-    parser.add_argument("--asr-language", default="Chinese", help="Whisper language name, default: Chinese")
-    parser.add_argument("--asr-backend", default="", help="ASR backend: faster-whisper, funasr, or cloud")
-    parser.add_argument("--asr-api-base", default="", help="Cloud ASR API base URL")
-    parser.add_argument("--asr-api-key", default="", help="Cloud ASR API key")
-    parser.add_argument("--force", action="store_true", help="Bypass server reuse cache and re-analyze")
-    parser.add_argument("--work-dir", help="Directory for downloaded audio and transcript")
-    parser.add_argument("--keep-files", action="store_true", help="Keep temporary ASR files")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"LLM model name (default: {DEFAULT_MODEL})")
-    parser.add_argument("--api-key", default="", help="LLM API key")
-    parser.add_argument("--api-base", default="", help="LLM API base URL")
-    parser.add_argument("--format", default="markdown", choices=["markdown", "json"], help="Output format: markdown or json")
-    parser.add_argument("--db-path", help="Path to SQLite library database")
-    parser.add_argument("--local-only", action="store_true", help="Bypass running server and execute locally")
-    parser.add_argument("--no-server", action="store_true", help="Alias for --local-only")
+    from cli.guide import add_asr_options, add_library_options, command_parser
+
+    parser = command_parser('summarize')
+    parser.add_argument('url', nargs='?', help='公开链接或本地音视频路径，也可改用 --transcript-file')
+    parser.add_argument('--transcript-file', help='直接总结现有文本或字幕文件')
+    parser.add_argument('--bullets', type=int, default=6, help='摘要要点数量，默认 6')
+    parser.add_argument('--output', '-o', help='写入文件，省略时输出到终端')
+    parser.add_argument('--format', default='markdown', choices=['markdown', 'json'], help='输出格式，默认 Markdown')
+    parser.add_argument('--json', dest='format', action='store_const', const='json', help='等同于 --format json，仅返回摘要')
+    parser.add_argument('--model', default=DEFAULT_MODEL, help=f'摘要模型，默认 {DEFAULT_MODEL}')
+    parser.add_argument('--api-key', default='', help='模型密钥，建议改用对应服务的环境变量')
+    parser.add_argument('--api-base', default='', help='模型 API 地址')
+    parser.add_argument('--force', action='store_true', help='跳过服务缓存并重新分析')
+    parser.add_argument('--no-asr', action='store_true', help='缺少字幕时关闭语音转写')
+    parser.add_argument('--keep-files', action='store_true', help='保留转写中间文件')
+    add_asr_options(parser)
+    add_library_options(parser)
     return parser
 
 
@@ -280,7 +262,8 @@ def main(argv: list[str] | None = None) -> int:
         }
 
         # Persist into SQLite library.db
-        db_path = Path(args.db_path or os.environ.get("VIDSIGHT_DB_PATH") or "library.db")
+        from core.runtime import database_path
+        db_path = database_path(args.db_path)
         try:
             db_path.parent.mkdir(parents=True, exist_ok=True)
             web.library.init_db(db_path)

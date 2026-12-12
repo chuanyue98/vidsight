@@ -200,7 +200,11 @@ def test_item_shape_unchanged(db):
         "id", "title", "owner", "owner_pic", "description", "pic", "duration",
         "source_url", "embed_url", "source", "platform", "media_url",
         "images", "content_type", "created_at", "keywords", "overview", "category",
+        "favorite", "pinned", "tags", "folder", "snippet",
     }
+    assert not item["favorite"] and not item["pinned"]
+    assert item["tags"] == [] and item["folder"] == ""
+    assert item["snippet"] == "shape test body"
     assert item["platform"] == "twitter"
     assert item["content_type"] == "article"
     assert item["images"] == ["https://example.com/img.jpg"]

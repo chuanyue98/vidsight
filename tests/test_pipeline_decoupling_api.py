@@ -793,7 +793,7 @@ async def test_analyze_url_allow_asr_false_multimodal_paths(tmp_path: Path):
     assert payload_vid["summary"]["input_modalities"] == ["video"]
     assert captured_vision[-1]["messages"][1]["content"][1]["type"] == "video_url"
     assert bg.add_task.call_count == 1
-    assert bg.add_task.call_args.args[6] == str(fake_video2)
+    assert bg.add_task.call_args.kwargs['existing_video_path'] == str(fake_video2)
 
 
 @pytest.mark.anyio

@@ -24,6 +24,7 @@ vi.mock("../../lib/api.js", async (importOriginal) => {
     PROVIDER_FIELDS: ["api_base", "api_key", "model", "temperature", "model_modality"],
     getConfigBool: actual.getConfigBool,
     getServerConfig: vi.fn(() => Promise.resolve({})),
+    fetchJson: vi.fn(async () => ({ available: true, engine: "chrome", message: "已检测到 Google Chrome。" })),
   };
 });
 import {
@@ -103,10 +104,12 @@ describe("SettingsPanel", () => {
     expect(localStorage.getItem("custom_prompt")).toBeNull();
   });
 
-  it("渲染 7 个分组卡片和对应锚点", () => {
+  it("渲染 9 个分组卡片和对应锚点", () => {
     const wrapper = mountSettingsPanel( { props: { active: true } });
     const anchors = wrapper.findAll(".vs-settings-anchor");
-    expect(anchors).toHaveLength(7);
+    expect(anchors).toHaveLength(9);
+    expect(wrapper.get("#sec-platforms").text()).toContain("平台支持");
+    expect(wrapper.find("#sec-backup").exists()).toBe(true);
     expect(wrapper.find("#sec-appearance").exists()).toBe(true);
     expect(wrapper.find("#sec-llm").exists()).toBe(true);
     expect(wrapper.find("#sec-asr").exists()).toBe(true);

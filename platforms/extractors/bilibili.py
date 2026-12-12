@@ -487,61 +487,92 @@ def _opus_paragraphs_to_blocks(paragraphs: list[Any]) -> list[dict[str, Any]]:
     return blocks
 
 
+def _check_access_prompt(text: str) -> None:
+    if re.match(
+        r"^(?:哔哩哔哩[-_ ]*)?(?:安全验证|访问验证|人机验证|请完成(?:安全)?验证|验证中心|验证码|captcha)(?:$|后|[\s，。！_\-])",
+        text,
+        re.I,
+    ):
+        raise VideoSummaryError("Bilibili 要求安全验证，未取得公开正文。")
+    if re.match(r"^(?:请先登录|登录后(?:才能|可)?(?:查看|阅读)|登录[-_ ]*哔哩哔哩)", text):
+        raise VideoSummaryError("Bilibili 需要登录，未取得公开正文。")
+
+
+def _check_page_access(page_html: str) -> None:
+    if re.search(r"window\._riskdata_\s*=", page_html):
+        raise VideoSummaryError("Bilibili 要求安全验证，未取得公开正文。")
+    title = _TITLE_TAG_RE.search(page_html)
+    if title:
+        _check_access_prompt(clean_text(title.group(1)))
+
+
+def _public_page_state(page_html: str) -> dict:
+    _check_page_access(page_html)
+    state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
+    return state if isinstance(state, dict) else {}
+
+
 def _extract_opus_from_html(
-    page_html: str, state: object | None = None
-) -> tuple[str | None, str | None, str, list[str], list[str], list[dict[str, Any]]]:
-    """Parse Bilibili opus SSR __INITIAL_STATE__ detail/modules or .opus-module-content."""
+    page_html: str, state: dict, expected_id: str | None
+) -> tuple[str | None, str | None, str, list[dict[str, Any]]]:
+    """Only content modules and the rendered body contain the actual post."""
     author: str | None = None
     owner_pic: str | None = None
     title = ""
-    text_parts: list[str] = []
-    images: list[str] = []
-    ordered_blocks: list[dict[str, Any]] = []
+    blocks: list[dict[str, Any]] = []
+    detail = state.get("detail") if isinstance(state.get("detail"), dict) else {}
+    page_id = detail.get("id_str") or detail.get("id")
+    if expected_id and page_id and str(page_id) != expected_id:
+        raise VideoSummaryError("Bilibili Opus 正文与请求的动态 ID 不匹配。")
+    for mod in detail.get("modules") or []:
+        if not isinstance(mod, dict):
+            continue
+        if mod.get("module_type") == "MODULE_TYPE_BLOCKED" or mod.get("module_blocked") is not None:
+            raise VideoSummaryError("Bilibili 拒绝访问，未取得公开正文。")
+        if isinstance(mod.get("module_author"), dict):
+            author = clean_text(str(mod["module_author"].get("name") or "")) or author
+            owner_pic = _upgrade_https(mod["module_author"].get("face")) or owner_pic
+        if isinstance(mod.get("module_title"), dict):
+            title = clean_text(str(mod["module_title"].get("text") or "")) or title
+        if isinstance(mod.get("module_content"), dict):
+            blocks.extend(_opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or []))
 
-    if state is None:
-        state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
-    if isinstance(state, dict):
-        detail = state.get("detail") if isinstance(state.get("detail"), dict) else {}
-        if isinstance(detail.get("modules"), list):
-            for mod in detail["modules"]:
-                if not isinstance(mod, dict):
-                    continue
-                mod_type = mod.get("module_type")
-                if mod_type == "MODULE_TYPE_AUTHOR" and isinstance(mod.get("module_author"), dict):
-                    author = clean_text(str(mod["module_author"].get("name") or "")) or author
-                    owner_pic = _upgrade_https(mod["module_author"].get("face")) or owner_pic
-                elif mod_type == "MODULE_TYPE_TITLE" and isinstance(mod.get("module_title"), dict):
-                    title = clean_text(str(mod["module_title"].get("text") or "")) or title
-                elif mod_type == "MODULE_TYPE_CONTENT" and isinstance(mod.get("module_content"), dict):
-                    new_blocks = _opus_paragraphs_to_blocks(mod["module_content"].get("paragraphs") or [])
-                    ordered_blocks.extend(new_blocks)
-                    for b in new_blocks:
-                        if b["type"] in ("text", "heading"):
-                            text_parts.append(b["text"])
-                        elif b["type"] == "image" and b["src"] not in images:
-                            images.append(b["src"])
-
-    if not text_parts and not images:
+    if not blocks:
         body_html = _extract_element_html(page_html, class_name="opus-module-content")
         if body_html:
-            ordered_blocks = _upgrade_block_images(html_to_blocks(body_html))
-            txt = blocks_to_text(ordered_blocks)
-            if txt:
-                text_parts.append(txt)
-            for img in images_from_blocks(ordered_blocks):
-                if img not in images:
-                    images.append(img)
-        og_title = _meta_content(page_html, "og:title")
-        og_desc = _meta_content(page_html, "og:description")
-        og_img = _upgrade_https(_meta_content(page_html, "og:image"))
-        if og_title and not title:
-            title = clean_text(og_title)
-        if og_desc and not text_parts:
-            text_parts.append(clean_text(og_desc))
-        if og_img and og_img not in images:
-            images.append(og_img)
+            blocks = _upgrade_block_images(html_to_blocks(body_html))
+    _check_access_prompt(blocks_to_text(blocks))
+    return author, owner_pic, title or clean_text(_meta_content(page_html, "og:title") or ""), blocks
 
-    return author, owner_pic, title, text_parts, images, ordered_blocks
+
+def _fetch_opus_body(opus_id: str) -> tuple[str | None, str | None, str, list[dict[str, Any]]]:
+    url = f"https://www.bilibili.com/opus/{opus_id}"
+    page_html, final_url = _safe_fetch_text_with_url(url, referer="https://www.bilibili.com/")
+    state = _public_page_state(page_html)
+    if not _is_bilibili(final_url) or _parse_dynamic_id(final_url) != opus_id:
+        raise VideoSummaryError("Bilibili Opus 跳转目标与请求的动态不匹配。")
+    return _extract_opus_from_html(page_html, state, opus_id)
+
+
+def _column_opus_id(final_url: str, page_html: str, read_info: dict) -> str | None:
+    if opus_id := _parse_dynamic_id(final_url):
+        return opus_id
+    opus = read_info.get("opus") if isinstance(read_info.get("opus"), dict) else {}
+    opus_id = str(read_info.get("opus_id") or opus.get("opus_id") or opus.get("id") or "")
+    if re.fullmatch(r"[1-9][0-9]*", opus_id):
+        return opus_id
+    # Read only the numeric destination of explicit public Opus redirects.
+    redirect = re.search(
+        r'''<script\b[^>]*>\s*(?:window\.)?location(?:(?:\.href)?\s*=|\.replace\s*\()\s*["']([^"']+)''',
+        page_html,
+        re.I,
+    )
+    for target in (_meta_content(page_html, "og:url"), redirect and redirect.group(1)):
+        if target and (match := re.fullmatch(
+            r"(?:(?:https?:)?//(?:www\.)?bilibili\.com)?/opus/([0-9]+)/?(?:[?#].*)?", target, re.I
+        )):
+            return match.group(1)
+    return None
 
 
 def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
@@ -550,10 +581,11 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
         canonical_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies
     )
 
-    state = extract_script_json(page_html, r"window\.__INITIAL_STATE__\s*=\s*")
-    read_info = state.get("readInfo") if isinstance(state, dict) else None
-    if not isinstance(read_info, dict):
-        read_info = {}
+    if not _is_bilibili(final_url):
+        raise VideoSummaryError("Bilibili 专栏跳转目标无效。")
+    state = _public_page_state(page_html)
+    read_info = state.get("readInfo") if isinstance(state.get("readInfo"), dict) else {}
+    opus_id = _column_opus_id(final_url, page_html, read_info)
 
     title = clean_text(str(read_info.get("title") or _meta_content(page_html, "og:title") or ""))
     if not title:
@@ -570,15 +602,36 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
         or _meta_content(page_html, "og:image")
     )
 
+    # A redirected page can contain an unrelated <article> before the Opus body.
     blocks: list[dict[str, Any]] = []
-    content_html = read_info.get("content")
-    if isinstance(content_html, str) and content_html.strip():
-        blocks = _upgrade_block_images(html_to_blocks(content_html))
-    else:
-        opus_paragraphs = (((read_info.get("opus") or {}).get("content") or {}).get("paragraphs")) or []
-        if isinstance(opus_paragraphs, list) and opus_paragraphs:
-            blocks = _opus_paragraphs_to_blocks(opus_paragraphs)
+    if opus_id or state.get("detail") or "opus-module-content" in page_html:
+        op_author, op_pic, op_title, blocks = _extract_opus_from_html(page_html, state, opus_id)
+        author = op_author or author
+        owner_pic = op_pic or owner_pic
+        title = op_title or title
 
+    if not blocks:
+        opus = read_info.get("opus") if isinstance(read_info.get("opus"), dict) else {}
+        content = opus.get("content") if isinstance(opus.get("content"), dict) else {}
+        blocks = _opus_paragraphs_to_blocks(content.get("paragraphs") or [])
+    if not blocks and isinstance(read_info.get("content"), str):
+        blocks = _upgrade_block_images(html_to_blocks(read_info["content"]))
+    if opus_id and (not blocks or blocks_to_text(blocks) == summary):
+        op_author, op_pic, op_title, blocks = _fetch_opus_body(opus_id)
+        final_url = f"https://www.bilibili.com/opus/{opus_id}"
+        author = op_author or author
+        owner_pic = op_pic or owner_pic
+        title = op_title or title
+    if not blocks and opus_id:
+        dyn_item = _extract_dynamic(opus_id, raw_cookies=raw_cookies, from_column=True)
+        if not dyn_item.info.description or dyn_item.info.description == summary:
+            raise VideoSummaryError(f"未能从 Bilibili 专栏 cv{cv_id} 提取到公开全文。")
+        dyn_item.info.content_type = "article"
+        dyn_item.info.external_id = f"cv{cv_id}"
+        # The feed can provide a short caption even when the article page is
+        # empty. Keep it for adapter callers, never publish it as a column body.
+        dyn_item.info.metadata.update(cv_id=cv_id, sections=blocks_to_sections(dyn_item.blocks or []), preview_only=True)
+        return dyn_item
     if not blocks:
         body_html = (
             _extract_element_html(page_html, elem_id="read-article-holder")
@@ -588,36 +641,11 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
         if body_html:
             blocks = _upgrade_block_images(html_to_blocks(body_html))
 
-    # Bilibili increasingly redirects /read/cv... to /opus/{id} whose __INITIAL_STATE__
-    # uses `detail.modules` instead of `readInfo`.
-    if not blocks and (isinstance(state, dict) and isinstance(state.get("detail"), dict) or "/opus/" in final_url):
-        op_author, op_pic, op_title, op_texts, op_imgs, op_blocks = _extract_opus_from_html(page_html, state=state)
-        author = author or op_author
-        owner_pic = owner_pic or op_pic
-        if op_title:
-            title = op_title
-        if op_blocks:
-            blocks = op_blocks
-        else:
-            opus_id = _parse_dynamic_id(final_url)
-            if opus_id:
-                try:
-                    dyn_item = _extract_dynamic(opus_id, raw_cookies=raw_cookies)
-                    dyn_item.info.content_type = "article"
-                    dyn_item.info.external_id = f"cv{cv_id}"
-                    if isinstance(dyn_item.info.metadata, dict):
-                        dyn_item.info.metadata["cv_id"] = cv_id
-                    return dyn_item
-                except VideoSummaryError:
-                    pass
-            if op_texts or op_imgs:
-                for src in op_imgs:
-                    blocks.append({"type": "image", "src": src})
-                for t in op_texts:
-                    blocks.append({"type": "text", "text": t})
-
     images = images_from_blocks(blocks)
     content_text = blocks_to_text(blocks)
+    _check_access_prompt(content_text)
+    if summary and content_text == summary:
+        raise VideoSummaryError(f"未能从 Bilibili 专栏 cv{cv_id} 提取到摘要以外的正文。")
     if not content_text and images:
         ocr_text = _ocr_image_urls(images, referer=final_url)
         if ocr_text:
@@ -655,8 +683,13 @@ def _extract_column(cv_id: str, raw_cookies: str | None = None) -> ContentItem:
     )
 
 
-def _extract_dynamic_item_fields(item: dict[str, Any]) -> tuple[str | None, str | None, str, list[str], list[str]]:
-    """Extract (author, owner_pic, title, text_parts, images) from a Bilibili dynamic item."""
+def _extract_dynamic_item_fields(
+    item: dict[str, Any],
+) -> tuple[str | None, str | None, str, list[str], list[str], list[str] | None]:
+    """Return author, avatar, title, text, images and previews to reject.
+
+    A preview list, even an empty one, requires an independent Opus body.
+    """
     modules = item.get("modules") if isinstance(item.get("modules"), dict) else {}
     author_mod = modules.get("module_author") if isinstance(modules.get("module_author"), dict) else {}
     author = clean_text(str(author_mod.get("name") or "")) or None
@@ -674,10 +707,26 @@ def _extract_dynamic_item_fields(item: dict[str, Any]) -> tuple[str | None, str 
     if desc_text:
         text_parts.append(desc_text)
 
+    needs_body = item.get("type") == "DYNAMIC_TYPE_ARTICLE" or bool(major.get("article"))
+    complete_caption = ""
     opus = major.get("opus") if isinstance(major.get("opus"), dict) else {}
     if opus:
         title = clean_text(str(opus.get("title") or ""))
-        summary_text = clean_text(str(((opus.get("summary") or {}).get("text")) or ""))
+        summary = opus.get("summary") if isinstance(opus.get("summary"), dict) else {}
+        summary_text = clean_text(str(summary.get("text") or ""))
+        if (
+            opus.get("fold_action")
+            or opus.get("is_long")
+            or summary.get("is_truncated")
+            or summary_text.endswith(("…", "...", "展开全文", "查看全文"))
+        ):
+            needs_body = True
+        elif not needs_body and len(summary_text) >= 200:
+            # A 237-character preview can lack fold controls. Require a separate
+            # body even when the API explicitly says this caption is complete.
+            needs_body = True
+            if summary.get("is_truncated") is False:
+                complete_caption = summary_text
         if summary_text and summary_text not in text_parts:
             text_parts.append(summary_text)
         for pic in opus.get("pics") or []:
@@ -712,53 +761,77 @@ def _extract_dynamic_item_fields(item: dict[str, Any]) -> tuple[str | None, str 
                 if upgraded and upgraded not in images:
                     images.append(upgraded)
 
-    return author, owner_pic, title, text_parts, images
+    previews = [part for part in text_parts if part != complete_caption] if needs_body else None
+    return author, owner_pic, title, text_parts, images, previews
 
 
-def _extract_dynamic(dyn_id: str, raw_cookies: str | None = None) -> ContentItem:
+def _extract_dynamic(
+    dyn_id: str, raw_cookies: str | None = None, *, from_column: bool = False
+) -> ContentItem:
     canonical_url = f"https://www.bilibili.com/opus/{dyn_id}"
     api_url = (
         "https://api.bilibili.com/x/polymer/web-dynamic/v1/detail?"
         + urllib.parse.urlencode({"id": dyn_id, "features": "itemOpusStyle"})
     )
 
-    item_data: dict[str, Any] = {}
     try:
         payload = _fetch_json(api_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies)
-        if payload.get("code") == 0 and isinstance((payload.get("data") or {}).get("item"), dict):
-            item_data = payload["data"]["item"]
-    except VideoSummaryError:
+    except VideoSummaryError as exc:
+        if isinstance(exc.__cause__, json.JSONDecodeError):
+            _check_page_access(exc.__cause__.doc)
+        if isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code in (401, 403, 412, 429):
+            raise
+        payload = {}
+    if payload.get("code") in (-352, -412):
+        raise VideoSummaryError("Bilibili 要求安全验证，未取得公开正文。")
+    if payload.get("code") == -101:
+        raise VideoSummaryError("Bilibili 需要登录，未取得公开正文。")
+    data = payload.get("data")
+    item_data = data.get("item") if payload.get("code") == 0 and isinstance(data, dict) else None
+    if not isinstance(item_data, dict):
         item_data = {}
+    if item_data.get("id_str") and str(item_data["id_str"]) != dyn_id:
+        raise VideoSummaryError("Bilibili 接口返回的动态 ID 不匹配。")
 
-    author: str | None = None
-    owner_pic: str | None = None
-    title = ""
-    text_parts: list[str] = []
-    images: list[str] = []
+    author, owner_pic, title, text_parts, images, previews = _extract_dynamic_item_fields(item_data)
     ordered_blocks: list[dict[str, Any]] = []
+    if not item_data or previews is not None:
+        # A column shell has already tried the public Opus page once.
+        if from_column:
+            raise VideoSummaryError(f"未能从 Bilibili Opus {dyn_id} 提取到公开全文。")
+        op_author, op_pic, op_title, ordered_blocks = _fetch_opus_body(dyn_id)
+        page_text = [b["text"] for b in ordered_blocks if b.get("text")]
+        if previews is not None and (not page_text or blocks_to_text(ordered_blocks) in previews):
+            raise VideoSummaryError(f"未能从 Bilibili Opus {dyn_id} 提取到公开全文。")
+        author = op_author or author
+        owner_pic = op_pic or owner_pic
+        title = op_title or title
+        text_parts = page_text
+        page_images = images_from_blocks(ordered_blocks)
+        images = page_images + [src for src in images if src not in page_images]
 
-    if item_data:
-        author, owner_pic, title, text_parts, images = _extract_dynamic_item_fields(item_data)
-        orig = item_data.get("orig")
-        if isinstance(orig, dict):
-            orig_author, _, orig_title, orig_texts, orig_images = _extract_dynamic_item_fields(orig)
-            if orig_title and not title:
-                title = orig_title
-            if orig_texts:
-                prefix = f"转发 @{orig_author}: " if orig_author else "转发内容: "
-                text_parts.append(prefix + "\n".join(orig_texts))
-            for src in orig_images:
-                if src not in images:
-                    images.append(src)
-    else:
-        page_html = _fetch_text_optional_cookies(
-            canonical_url, referer="https://www.bilibili.com/", raw_cookies=raw_cookies
-        )
-        author, owner_pic, title, text_parts, images, ordered_blocks = _extract_opus_from_html(page_html)
+    orig = item_data.get("orig")
+    if isinstance(orig, dict):
+        orig_author, _, orig_title, orig_texts, orig_images, _ = _extract_dynamic_item_fields(orig)
+        if orig_title and not title:
+            title = orig_title
+        if orig_texts:
+            prefix = f"转发 @{orig_author}: " if orig_author else "转发内容: "
+            forwarded = prefix + "\n".join(orig_texts)
+            text_parts.append(forwarded)
+            if ordered_blocks:
+                ordered_blocks.append({"type": "text", "text": forwarded})
+        for src in orig_images:
+            if src not in images:
+                images.append(src)
 
     raw_text = "\n\n".join(part for part in text_parts if part).strip()
+    if not ordered_blocks:
+        _check_access_prompt(raw_text)
     if ordered_blocks:
         blocks = ordered_blocks
+        existing_images = set(images_from_blocks(blocks))
+        blocks.extend({"type": "image", "src": src} for src in images if src not in existing_images)
     else:
         blocks = []
         for src in images:
@@ -769,7 +842,7 @@ def _extract_dynamic(dyn_id: str, raw_cookies: str | None = None) -> ContentItem
                 blocks.append({"type": "text", "text": cleaned})
 
     ocr_text = ""
-    if images and (len(raw_text) < 120 or len(images) > 1 or not raw_text):
+    if not from_column and images and (len(raw_text) < 120 or len(images) > 1 or not raw_text):
         ocr_text = _ocr_image_urls(images, referer=canonical_url)
         if ocr_text:
             blocks.append({"type": "ocr_text", "text": ocr_text})

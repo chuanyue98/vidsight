@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
-from pathlib import Path
 
 from cli.client import delegate_api_call, is_server_available, resolve_cli_api_key
 from core.models import VideoSummaryError
@@ -15,18 +13,15 @@ from web.summarization import answer_question
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="vidsight ask",
-        description="Ask contextual questions about a stored video/audio analysis",
-    )
-    parser.add_argument("id", help="Analysis ID from library.db")
-    parser.add_argument("question", help="Question to ask about the video transcript")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"LLM model name (default: {DEFAULT_MODEL})")
-    parser.add_argument("--api-key", default="", help="LLM API key")
-    parser.add_argument("--api-base", default="", help="LLM API base URL")
-    parser.add_argument("--db-path", help="Path to SQLite library database")
-    parser.add_argument("--local-only", action="store_true", help="Bypass running server and execute locally")
-    parser.add_argument("--no-server", action="store_true", help="Alias for --local-only")
+    from cli.guide import add_library_options, command_parser
+
+    parser = command_parser('ask')
+    parser.add_argument('id', help='内容库记录 ID')
+    parser.add_argument('question', help='基于原文回答的问题，整句作为一个参数传入')
+    parser.add_argument('--model', default=DEFAULT_MODEL, help=f'问答模型，默认 {DEFAULT_MODEL}')
+    parser.add_argument('--api-key', default='', help='模型密钥，建议改用对应服务的环境变量')
+    parser.add_argument('--api-base', default='', help='模型 API 地址')
+    add_library_options(parser)
     return parser
 
 
@@ -44,7 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         if code is not None:
             return code
 
-    db_path = Path(args.db_path or os.environ.get("VIDSIGHT_DB_PATH") or "library.db")
+    from core.runtime import database_path
+    db_path = database_path(args.db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     init_db(db_path)
 

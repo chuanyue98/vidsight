@@ -17,6 +17,10 @@ const ChatDrawer = defineAsyncComponent(() => import("./components/ChatDrawer.vu
 const RewriteModal = defineAsyncComponent(() => import("./components/RewriteModal.vue"));
 const TranscriptPanel = defineAsyncComponent(() => import("./components/TranscriptPanel.vue"));
 const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
+const JobCenter = defineAsyncComponent(() => import("./components/JobCenter.vue"));
+const KnowledgeSearch = defineAsyncComponent(() => import("./components/KnowledgeSearch.vue"));
+const jobsOpen = ref(false);
+const submitting = ref(null);
 
 const store = useAppStore();
 
@@ -221,23 +225,31 @@ function onLibraryChanged(ids) {
   loadLibrary();
 }
 
-async function onReanalyze(id) {
-  try {
-    const { job_id } = await reanalyzeAnalysis(id);
-    onProcessingStart();
-    processingPanelRef.value?.startJob(job_id, id, () => onReanalyze(id));
-  } catch (e) {
-    notify("重新解析失败: " + (e?.message ?? String(e)), "error");
+async function trackJob(jobId, label, retry = null) {
+  jobsOpen.value = false;
+  if (store.activeScreen !== "processing") {
+    const failure = await router.push({ name: "processing" });
+    if (failure || !mounted || router.currentRoute.value.name !== "processing") return;
   }
+  runPanelAction((panel) => panel.startJob(jobId, label, retry));
 }
 
-async function onRetranscribe(id) {
+async function submitRerun(id, transcribe = false, retry = false) {
+  if (submitting.value || !id) return;
+  submitting.value = transcribe ? "retranscribe" : "reanalyze";
   try {
-    const { job_id } = await retranscribeAnalysis(id);
-    onProcessingStart();
-    processingPanelRef.value?.startJob(job_id, id, () => onRetranscribe(id));
+    const { job_id } = await (transcribe ? retranscribeAnalysis(id) : reanalyzeAnalysis(id));
+    if (!mounted) return;
+    const expectedScreen = retry ? "processing" : "workbench";
+    if (store.activeScreen !== expectedScreen || store.currentVideoId !== id || store.isProofreading) {
+      notify("已提交，可在任务中心查看进度", "info");
+      return;
+    }
+    await trackJob(job_id, id, () => submitRerun(id, transcribe, true));
   } catch (e) {
-    notify("重新 ASR 失败: " + (e?.message ?? String(e)), "error");
+    notify((transcribe ? "重新 ASR" : "重新解析") + "失败: " + (e?.message ?? String(e)), "error");
+  } finally {
+    submitting.value = null;
   }
 }
 
@@ -256,7 +268,9 @@ onMounted(async () => {
   if (!mounted) return;
   if (router.currentRoute.value.name !== "settings") {
     getServerConfig().then((config) => {
-      if (mounted && config && "has_env_api_key" in config) store.hasEnvApiKey = Boolean(config.has_env_api_key);
+      if (!mounted) return;
+      store.sandbox = config?.sandbox === true;
+      if (config && "has_env_api_key" in config) store.hasEnvApiKey = Boolean(config.has_env_api_key);
     }).catch(() => {});
   }
   stopRouteSync = router.afterEach((to, _from, failure) => {
@@ -310,6 +324,13 @@ defineExpose({
 </script>
 
 <template>
+  <div
+    v-if="store.sandbox"
+    class="sandbox-notice"
+    role="status"
+  >
+    临时测试库 · 停止测试服务后清除
+  </div>
   <div class="app-root">
     <aside
       id="sidebar"
@@ -356,6 +377,15 @@ defineExpose({
         >
           <span class="material-symbols-outlined mi-sm">add</span>
           新建解析
+        </button>
+        <button
+          id="btn-sidebar-jobs"
+          type="button"
+          class="vs-btn ghost"
+          style="width: 100%; justify-content: center; margin-top: 6px;"
+          @click="jobsOpen = true"
+        >
+          <span class="material-symbols-outlined mi-sm">checklist</span>任务中心
         </button>
       </div>
 
@@ -410,11 +440,11 @@ defineExpose({
         </div>
       </div>
 
-      <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
+      <div style="padding: 10px 14px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
         <label
           class="vs-side-ai-toggle"
           title="启用 LLM 智能总结"
-          style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11px; color:var(--fg-subtle);"
+          style="display:flex; align-items:center; gap:6px; cursor:pointer; font-size:11px; color:var(--fg-subtle); white-space:nowrap;"
         >
           <input
             id="sidebar-ai-toggle"
@@ -460,12 +490,6 @@ defineExpose({
           <span class="material-symbols-outlined mi-md">settings</span>
         </button>
         <div style="flex: 1;" />
-        <div
-          class="vs-mono"
-          style="font-size: 10px; color: var(--fg-disabled);"
-        >
-          V2.4.2
-        </div>
       </div>
     </aside>
 
@@ -515,7 +539,14 @@ defineExpose({
           :active="store.activeScreen === 'library'"
           @open="viewDetail"
           @changed="onLibraryChanged"
-        />
+        >
+          <template #knowledge>
+            <KnowledgeSearch
+              v-if="store.activeScreen === 'library'"
+              @open="viewDetail"
+            />
+          </template>
+        </LibraryPanel>
       </section>
 
       <section
@@ -549,12 +580,13 @@ defineExpose({
           ref="workbenchPanelRef"
           :video-id="store.currentVideoId"
           :data="store.workbenchData"
+          :submitting="submitting"
           @open-chat="store.chatOpen = true"
           @open-rewrite="store.rewriteOpen = true"
           @refresh="onWorkbenchRefresh"
           @deleted="onWorkbenchDeleted"
-          @reanalyze="onReanalyze"
-          @retranscribe="onRetranscribe"
+          @reanalyze="submitRerun($event)"
+          @retranscribe="submitRerun($event, true)"
         />
       </section>
 
@@ -576,6 +608,13 @@ defineExpose({
         <SettingsPanel :active="store.activeScreen === 'settings'" />
       </section>
     </div>
+
+    <JobCenter
+      v-if="jobsOpen"
+      @close="jobsOpen = false"
+      @open-record="jobsOpen = false; viewDetail($event)"
+      @track="trackJob"
+    />
 
     <ChatDrawer
       :video-id="store.currentVideoId"
@@ -693,6 +732,15 @@ defineExpose({
       >
         <span class="material-symbols-outlined">settings</span>
         设置
+      </button>
+      <button
+        type="button"
+        aria-label="任务中心"
+        class="vs-mobile-nav-btn"
+        @click="jobsOpen = true"
+      >
+        <span class="material-symbols-outlined">checklist</span>
+        任务
       </button>
     </nav>
   </div>

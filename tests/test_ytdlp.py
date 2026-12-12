@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from core import VideoSummaryError
+from core.platform_errors import PlatformError
 from platforms.extractors import ytdlp
 
 
@@ -38,6 +39,22 @@ def _patch_run(monkeypatch, *, stdout=None, exc=None):
         return _FakeCompleted(stdout)
 
     monkeypatch.setattr(ytdlp.subprocess, "run", fake_run)
+
+
+@pytest.mark.parametrize("marker", [{"format_id": "hls_aac_96k_preview"}, {"is_preview": True}])
+def test_selected_preview_is_not_an_asr_source(monkeypatch, marker):
+    _patch_run(monkeypatch, stdout=json.dumps({"extractor_key": "Soundcloud", **marker}))
+    with pytest.raises(PlatformError) as error:
+        ytdlp.extract("https://soundcloud.com/example/song")
+    assert error.value.code == "preview_only"
+
+
+def test_unselected_preview_does_not_block_public_audio(monkeypatch):
+    _patch_run(monkeypatch, stdout=json.dumps({
+        "extractor": "soundcloud", "format_id": "hls_aac_96k", "title": "Preview",
+        "formats": [{"format_id": "hls_aac_96k_preview"}, {"format_id": "hls_aac_96k"}],
+    }))
+    assert ytdlp.extract("https://soundcloud.com/example/song").requires_asr
 
 
 def test_extract_maps_metadata(monkeypatch):

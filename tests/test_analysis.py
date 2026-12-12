@@ -41,8 +41,8 @@ pytestmark = [pytest.mark.anyio]
 def deps():
     return AnalysisDependencies(
         resolve_content=MagicMock(),
-        summarize_with_llm=MagicMock(),
-        summarize_locally=MagicMock(),
+        summarize_with_llm=MagicMock(return_value={"overview": "Summary"}),
+        summarize_locally=MagicMock(return_value={"overview": "Local summary"}),
         save_analysis=MagicMock(),
         update_archive=MagicMock(),
         update_analysis_pic=MagicMock(),
@@ -50,10 +50,10 @@ def deps():
 
 
 @pytest.fixture
-def service(deps):
+def service(deps, tmp_path):
     return AnalysisService(
-        db_path=Path("/tmp/test_db.json"),
-        archive_dir=Path("/tmp/test_archive"),
+        db_path=tmp_path / "test.db",
+        archive_dir=tmp_path / "test_archive",
         dependencies=deps,
     )
 
@@ -356,10 +356,13 @@ class TestAnalyzeUrl:
         content = self._make_content(info=info, lines=lines)
         deps.resolve_content.return_value = content
         deps.summarize_with_llm.return_value = {"summary": "t"}
-        with patch.object(service, "cleanup_asr_temp_parent") as mock_cleanup:
-            async for _ in service.analyze_url(config, MagicMock()):
-                pass
-            mock_cleanup.assert_called_once_with(None)
+        # Only registered temporary directories belong to the run. Never infer
+        # ownership from a user-supplied filename (or a missing media path).
+        with patch('web.analysis.schedule_asr_temp_cleanup') as release:
+            events = [event async for event in service.analyze_url(config, MagicMock())]
+            assert events[-1]['done']
+            release.assert_called_once()
+            assert release.call_args.args[0] and release.call_args.kwargs['delay'] == 0
 
 
 class TestAnalyzeLocalFile:

@@ -3,15 +3,20 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from
 import { formatDate, formatDuration, isDocument } from "../lib/content.js";
 import { debugLog } from "../lib/debug.js";
 import { notify, copyToClipboard, confirmDialog, openUrl, notifyImageLoadFailed } from "../lib/ui.js";
-import { syncAnalysis, getAnalysisConfig, deleteAnalyses, summarizeAnalysis, ocrAnalysis } from "../lib/api.js";
+import { deleteAnalyses, summarizeAnalysis, ocrAnalysis } from "../lib/api.js";
+import { useNoteSync } from "../composables/useNoteSync.js";
+import { useRecordProgress } from "../composables/useRecordProgress.js";
+import SummaryVersions from "./SummaryVersions.vue";
+import WorkbenchPlayer from "./WorkbenchPlayer.vue";
 import { useAppStore } from "../stores/app.js";
+import ReadingPanel from "./ReadingPanel.vue";
 
 const store = useAppStore();
-import ReadingPanel from "./ReadingPanel.vue";
 
 const props = defineProps({
   videoId: { type: [String, Number], default: null },
   data: { type: Object, default: null },
+  submitting: { type: String, default: null },
 });
 const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted", "reanalyze", "retranscribe"]);
 
@@ -66,6 +71,8 @@ function switchTab(tabId) {
 
 const showSummaryCol = computed(() => ["summary", "chapter", "thinking"].includes(activeTab.value));
 const showReadingCol = computed(() => ["reading", "subs"].includes(activeTab.value));
+const { column, grid, rememberReading, rememberPlayback, restorePlayback } =
+  useRecordProgress(() => props.videoId, showReadingCol);
 
 // 只在切换到另一条记录时回到「总结」；同一条记录的数据刷新（校对、改写等后
 // App 会重新拉取 data）保持用户当前所在的标签页。所有标签页都始终渲染（仅通过
@@ -77,50 +84,17 @@ watch(() => props.videoId, () => {
 }, { immediate: true });
 watch(() => props.videoId, (id) => { store.readingVideoId = id; }, { immediate: true });
 
-// --- Player ---
-const playerRef = ref(null);
-const localVideoRef = ref(null);
-const embedSrc = ref("about:blank");
-
+const player = ref(null);
 function seekTo(seconds) {
-  if (!Number.isFinite(seconds) || seconds < 0) return;
-  const iframe = playerRef.value;
-  const localVideo = localVideoRef.value;
-
-  debugLog("[Player] Seeking to:", seconds);
-
-  if (localVideo) {
-    localVideo.currentTime = seconds;
-    localVideo.play().catch(() => {});
-    return;
-  }
-
-  if (!iframe || !iframe.src || iframe.src === "about:blank") return;
-
-  // Derive the exact origin of the embedded iframe so postMessage only
-  // targets the intended frame instead of broadcasting to any origin.
-  const playerUrl = new URL(iframe.src);
-  if (playerUrl.hostname === "player.bilibili.com") {
-    iframe.contentWindow?.postMessage({ type: "seek", data: seconds }, playerUrl.origin);
-  } else if (YOUTUBE_EMBED_HOSTS.has(playerUrl.hostname)) {
-    iframe.contentWindow?.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [seconds, true] }), playerUrl.origin);
-  }
+  player.value?.seekTo(seconds);
 }
 
-
-
 function handlePlayerMessage(event) {
-  const iframe = playerRef.value;
-  if (!iframe || event.source !== iframe.contentWindow) return;
-  try {
-    if (event.origin !== new URL(iframe.src, window.location.href).origin) return;
-    const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
-    const time = data?.event === "infoDelivery"
-      ? data.info?.currentTime : data?.type === "timeupdate" ? data.data : null;
-    if (typeof time === "number" && Number.isFinite(time)) {
-      readingPanelRef.value?.updatePlaybackTime?.(time);
-    }
-  } catch { /* Ignore malformed player messages. */ }
+  player.value?.handlePlayerMessage(event);
+}
+
+function updatePlaybackTime(time) {
+  readingPanelRef.value?.updatePlaybackTime?.(time);
 }
 
 function parseTimestamp(ts) {
@@ -131,211 +105,19 @@ function parseTimestamp(ts) {
   return parts[0] || 0;
 }
 
-function onLocalVideoTimeUpdate(e) {
-  readingPanelRef.value?.updatePlaybackTime?.(e.target.currentTime);
-}
-
-const DIRECT_VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
-const DIRECT_AUDIO_EXT_RE = /\.(?:mp3|m4a|aac|wav|ogg|opus|flac)(?:$|[?#])/i;
-const YOUTUBE_EMBED_HOSTS = new Set(["www.youtube.com", "youtube.com", "www.youtube-nocookie.com", "youtube-nocookie.com"]);
-const EMBEDDABLE_IFRAME_RULES = [
-  { host: "player.bilibili.com", pathPrefix: "/" },
-  ...Array.from(YOUTUBE_EMBED_HOSTS, (host) => ({ host, pathPrefix: "/embed/" })),
-  { host: "player.vimeo.com", pathPrefix: "/video/" },
-  { host: "music.163.com", pathPrefix: "/outchain/" },
-  { host: "player.twitch.tv", pathPrefix: "/" },
-  { host: "clips.twitch.tv", pathPrefix: "/embed" },
-  { host: "www.dailymotion.com", pathPrefix: "/embed/" },
-  { host: "dailymotion.com", pathPrefix: "/embed/" },
-  { host: "geo.dailymotion.com", pathPrefix: "/player" },
-  { host: "embed.ted.com", pathPrefix: "/" },
-  { host: "w.soundcloud.com", pathPrefix: "/player/" },
-  { host: "bandcamp.com", pathPrefix: "/EmbeddedPlayer" },
-];
-
-function isSafeMediaUrl(url) {
-  return !!url && (/^https?:\/\//i.test(url) || (url.startsWith("/") && !url.startsWith("//")));
-}
-
-function isDirectVideoUrl(url) {
-  return isSafeMediaUrl(url) && DIRECT_VIDEO_EXT_RE.test(url);
-}
-
-function isDirectAudioUrl(url) {
-  return isSafeMediaUrl(url) && DIRECT_AUDIO_EXT_RE.test(url);
-}
-
-function isEmbeddableIframeUrl(url) {
-  if (!url) return false;
-  try {
-    const parsed = new URL(String(url), window.location.origin);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    const host = parsed.hostname.toLowerCase();
-    const path = parsed.pathname;
-    return EMBEDDABLE_IFRAME_RULES.some(
-      (rule) => host === rule.host && path.startsWith(rule.pathPrefix)
-    );
-  } catch {
-    return false;
-  }
-}
-
-// 代理播放失败（如抖音播放地址已失效）时回退到“开启归档”提示。
-const proxyFailed = ref(false);
-const playerCoverError = ref(false);
-function onLocalVideoError() {
-  if (playerKind.value === "douyin-proxy") proxyFailed.value = true;
-}
-
-watch(
-  () => props.data,
-  () => {
-    proxyFailed.value = false;
-    playerCoverError.value = false;
-  },
-  { immediate: true }
-);
-
-const archiveVideoPath = computed(() => archive.value?.files?.find((f) => f.type === "video")?.path || "");
-const archiveAudioPath = computed(() => archive.value?.files?.find((f) => f.type === "audio")?.path || "");
-const audioSrc = computed(() => {
-  if (archiveAudioPath.value) return archiveAudioPath.value;
-  const media = video.value?.media_url || "";
-  if (!isSafeMediaUrl(media)) return "";
-  if (isDirectAudioUrl(media)) return media;
-  if (
-    video.value?.content_type === "audio" &&
-    media !== video.value?.source_url &&
-    !isEmbeddableIframeUrl(video.value?.embed_url)
-  ) {
-    return media;
-  }
-  return "";
-});
-
-const safeDirectVideoSrc = computed(() => {
-  const media = video.value?.media_url || "";
-  return isSafeMediaUrl(media) ? media : "";
-});
-
-const playerKind = computed(() => {
-  if (!video.value) return "iframe";
-  if (docMode.value) return "none";
-  if (video.value.content_type === "audio" || archiveAudioPath.value) {
-    if (audioSrc.value) return "audio";
-    if (isEmbeddableIframeUrl(video.value.embed_url)) return "iframe";
-    return "external-video";
-  }
-  if (archiveVideoPath.value) return "archive-video";
-  if (video.value.platform === "xiaohongshu") return isSafeMediaUrl(video.value.media_url) ? "xhs-video" : "xhs-blocked";
-  if (video.value.platform === "douyin") {
-    // 抖音禁止第三方网页直链播放：优先走同源流代理（无需开归档/重解析），
-    // 代理失败或缺 external_id 时回退到提示开启本地归档。
-    if (proxyFailed.value) return "douyin-blocked";
-    return video.value.external_id ? "douyin-proxy" : "douyin-blocked";
-  }
-  if (isDirectVideoUrl(video.value.media_url)) return "direct-video";
-  const embed = video.value.embed_url || "";
-  if (embed && (embed === video.value.source_url || !isEmbeddableIframeUrl(embed))) {
-    return "external-video";
-  }
-  return "iframe";
-});
-
-const douyinProxySrc = computed(() =>
-  video.value?.external_id
-    ? `/api/media-proxy?platform=douyin&id=${encodeURIComponent(video.value.external_id)}`
-    : ""
-);
-
-watch([playerKind, () => video.value?.embed_url], ([kind]) => {
-  if (kind !== "iframe") {
-    embedSrc.value = "about:blank";
-    return;
-  }
-  let url = video.value?.embed_url || "about:blank";
-  if (url !== "about:blank") {
-    try {
-      const parsed = new URL(url, window.location.origin);
-      if (!["http:", "https:"].includes(parsed.protocol)) {
-        url = "about:blank";
-      } else if (YOUTUBE_EMBED_HOSTS.has(parsed.hostname) && !parsed.searchParams.has("enablejsapi")) {
-        parsed.searchParams.set("enablejsapi", "1");
-        url = parsed.toString();
-      }
-    } catch {
-      url = "about:blank";
-    }
-  }
-  embedSrc.value = url;
-}, { immediate: true });
-
-// --- Sync status badge ---
-function computeBadge(status, error, platforms) {
-  if (!status) return { visible: false };
-  if (status === "syncing") return { visible: true, spinning: true, cls: "syncing", text: "同步中...", title: "" };
-  if (status === "success") {
-    const platLabels = platforms
-      ? platforms.split(",").map((p) => (p === "notion" ? "Notion" : p === "obsidian" ? "Obsidian" : p === "feishu" ? "飞书" : p)).join("/")
-      : "笔记";
-    return { visible: true, spinning: false, cls: "success", icon: "check_circle", text: `已同步 ${platLabels}`, title: "" };
-  }
-  if (status === "failed") {
-    return { visible: true, spinning: false, cls: "failed", icon: "error", text: "同步失败 (悬停看详情)", title: error || "未知错误" };
-  }
-  return { visible: false };
-}
-
-const syncBadge = ref({ visible: false });
-watch(() => video.value, (v) => {
-  syncBadge.value = v ? computeBadge(v.sync_status, v.sync_error, v.sync_platforms) : { visible: false };
-}, { immediate: true });
-
-const syncing = ref(false);
-async function onSync() {
-  if (!props.videoId) return;
+const { sync, syncBadge, syncing } = useNoteSync(video);
+function onSync() {
   moreMenuOpen.value = false;
-  syncing.value = true;
-  syncBadge.value = computeBadge("syncing");
-  try {
-    const config = getAnalysisConfig();
-    const results = await syncAnalysis(props.videoId, {
-      notion_api_key: config.notion_api_key,
-      notion_parent_id: config.notion_parent_id,
-      obsidian_vault_path: config.obsidian_vault_path,
-      feishu_app_id: config.feishu_app_id,
-      feishu_app_secret: config.feishu_app_secret,
-      feishu_folder_token: config.feishu_folder_token,
-    });
-
-    let successMsgs = [];
-    const syncedPlats = [];
-    if (results.notion) { successMsgs.push("Notion 同步成功"); syncedPlats.push("notion"); }
-    if (results.obsidian) { successMsgs.push("Obsidian 同步成功"); syncedPlats.push("obsidian"); }
-    if (results.feishu) { successMsgs.push("飞书同步成功"); syncedPlats.push("feishu"); }
-
-    syncBadge.value = computeBadge(results.errors ? "failed" : "success", results.errors || null, syncedPlats.join(",") || null);
-
-    if (results.errors) {
-      notify(`部分同步失败: ${results.errors}`, "error");
-    } else if (successMsgs.length > 0) {
-      notify(successMsgs.join(" / "), "success");
-    } else {
-      notify("同步完成，但未检测到有效的配置", "info");
-    }
-  } catch (err) {
-    syncBadge.value = computeBadge("failed", err.message);
-    notify(`同步失败: ${err.message}`, "error");
-  } finally {
-    syncing.value = false;
-  }
+  sync(props.videoId);
 }
 
 // --- Export / more menu ---
 const moreMenuOpen = ref(false);
 const actionMenuRef = ref(null);
-const reanalyzing = ref(false);
-const retranscribing = ref(false);
+const reanalyzing = computed(() => props.submitting === 'reanalyze');
+const retranscribing = computed(() => props.submitting === 'retranscribe');
+const versionsOpen = ref(false);
+watch(() => props.videoId, () => { versionsOpen.value = false; });
 
 async function onRunSummarize() {
   const id = props.videoId;
@@ -392,7 +174,8 @@ onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
 onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
 
 async function onReanalyze() {
-  if (reanalyzing.value) return;
+  const id = props.videoId;
+  if (props.submitting || !id) return;
   moreMenuOpen.value = false;
   const confirmed = await confirmDialog({
     title: "重新解析",
@@ -400,13 +183,11 @@ async function onReanalyze() {
     okText: "重新解析",
     danger: true,
   });
-  if (!confirmed) return;
-  reanalyzing.value = true;
-  emit("reanalyze", props.data?.video?.id || props.videoId);
-  setTimeout(() => { reanalyzing.value = false; }, 1500);
+  if (confirmed && id === props.videoId) emit("reanalyze", id);
 }
 async function onRetranscribe() {
-  if (retranscribing.value) return;
+  const id = props.videoId;
+  if (props.submitting || !id) return;
   moreMenuOpen.value = false;
   const confirmed = await confirmDialog({
     title: "重新 ASR 转写",
@@ -414,10 +195,7 @@ async function onRetranscribe() {
     okText: "重新 ASR",
     danger: true,
   });
-  if (!confirmed) return;
-  retranscribing.value = true;
-  emit("retranscribe", props.data?.video?.id || props.videoId);
-  setTimeout(() => { retranscribing.value = false; }, 1500);
+  if (confirmed && id === props.videoId) emit("retranscribe", id);
 }
 
 function wbExport(format) {
@@ -548,7 +326,7 @@ defineExpose({
   switchTab,
   handlePlayerMessage,
   requestProofread: () => readingPanelRef.value?.requestProofread(),
-  updatePlaybackTime: (t) => readingPanelRef.value?.updatePlaybackTime(t),
+  updatePlaybackTime,
   get isProofreading() { return readingPanelRef.value?.isProofreading ?? false; },
   get proofreadingVideoId() { return readingPanelRef.value?.proofreadingVideoId ?? null; },
 });
@@ -752,7 +530,7 @@ defineExpose({
               v-if="video?.platform !== 'local'"
               id="btn-wb-reanalyze"
               type="button"
-              :disabled="reanalyzing"
+              :disabled="!!submitting"
               @click="onReanalyze"
             >
               <span class="material-symbols-outlined mi-sm">refresh</span>{{ reanalyzing ? '重新解析中...' : '重新解析' }}
@@ -761,7 +539,7 @@ defineExpose({
               v-if="video?.platform !== 'local'"
               id="btn-wb-retranscribe"
               type="button"
-              :disabled="retranscribing"
+              :disabled="!!submitting"
               @click="onRetranscribe"
             >
               <span class="material-symbols-outlined mi-sm">mic</span>{{ retranscribing ? '重新 ASR 中...' : '重新 ASR' }}
@@ -776,6 +554,13 @@ defineExpose({
               <span class="material-symbols-outlined mi-sm">block</span>本地文件不支持重新解析
             </button>
             <div style="height: 1px; background: var(--line); margin: 4px 0;" />
+            <button
+              id="btn-wb-history"
+              type="button"
+              @click="moreMenuOpen = false; versionsOpen = true"
+            >
+              <span class="material-symbols-outlined mi-sm">history</span>摘要历史
+            </button>
             <button
               id="btn-wb-rewrite-menu"
               type="button"
@@ -804,153 +589,28 @@ defineExpose({
       </div>
     </div>
 
-    <div class="workbench-grid">
+    <SummaryVersions
+      v-if="versionsOpen && videoId"
+      :record-id="videoId"
+      @close="versionsOpen = false"
+      @restored="emit('refresh', $event); store.refreshLibrary()"
+    />
+    <div
+      ref="grid"
+      class="workbench-grid"
+      @scroll.passive="rememberReading"
+    >
       <div class="col-scroll">
-        <div
-          v-show="!docMode"
-          id="wb-player-wrap"
-          class="vs-player"
-          :class="{ 'is-audio': playerKind === 'audio' }"
-        >
-          <iframe
-            v-if="playerKind === 'iframe'"
-            id="wb-player"
-            ref="playerRef"
-            style="position:absolute; inset:0; width:100%; height:100%; border:0;"
-            :src="embedSrc"
-            :title="video?.title ? `视频播放器：${video.title}` : '视频播放器'"
-            allowfullscreen
-          />
-          <div
-            v-else-if="playerKind === 'audio'"
-            id="wb-audio-player-container"
-            class="vs-audio-card"
-          >
-            <div class="vs-audio-meta">
-              <img
-                v-if="video?.pic && !playerCoverError"
-                :src="video.pic"
-                alt=""
-                class="vs-audio-cover"
-                referrerpolicy="no-referrer"
-                @error="playerCoverError = true"
-              >
-              <div
-                v-else
-                class="vs-audio-cover vs-audio-cover-fallback"
-              >
-                <span class="material-symbols-outlined mi-md">podcasts</span>
-              </div>
-              <div class="vs-audio-info">
-                <div class="vs-audio-title">
-                  {{ video?.title || '音频播放' }}
-                </div>
-                <div class="vs-audio-owner">
-                  {{ video?.owner || video?.author || '音频播客' }}
-                </div>
-              </div>
-            </div>
-            <audio
-              id="local-audio"
-              ref="localVideoRef"
-              controls
-              class="vs-audio-player"
-              :src="audioSrc"
-              @timeupdate="onLocalVideoTimeUpdate"
-            />
-          </div>
-          <div
-            v-else-if="playerKind === 'archive-video' || playerKind === 'xhs-video' || playerKind === 'douyin-proxy' || playerKind === 'direct-video'"
-            id="wb-local-player-container"
-            style="width:100%; height:100%;"
-          >
-            <video
-              id="local-video"
-              ref="localVideoRef"
-              controls
-              :src="playerKind === 'archive-video' ? archiveVideoPath : playerKind === 'douyin-proxy' ? douyinProxySrc : safeDirectVideoSrc"
-              style="width:100%; height:100%; border-radius:8px; background:#000;"
-              @timeupdate="onLocalVideoTimeUpdate"
-              @error="onLocalVideoError"
-            />
-          </div>
-          <div
-            v-else-if="playerKind === 'external-video'"
-            id="wb-external-player-container"
-            class="vs-external-preview"
-          >
-            <img
-              v-if="video?.pic && !playerCoverError"
-              :src="video.pic"
-              alt=""
-              class="vs-external-cover"
-              referrerpolicy="no-referrer"
-              @error="playerCoverError = true"
-            >
-            <div class="vs-external-overlay">
-              <span
-                class="material-symbols-outlined mi-lg"
-                style="color: var(--fg-muted); margin-bottom: 8px;"
-              >smart_display</span>
-              <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 82%;">
-                该平台暂不支持第三方内嵌播放。<br>
-                <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-                  可在原网站观看，或开启 <strong>“本地归档”</strong> 后重新解析以本地播放。
-                </span>
-              </div>
-              <button
-                id="btn-wb-open-external"
-                type="button"
-                class="vs-btn sm primary"
-                style="margin-top: 12px;"
-                @click="onOpenSource"
-              >
-                <span class="material-symbols-outlined mi-sm">open_in_new</span>{{ video?.content_type === 'audio' ? '打开原音频链接' : '打开原视频链接' }}
-              </button>
-            </div>
-          </div>
-          <div
-            v-else-if="playerKind === 'xhs-blocked'"
-            id="wb-local-player-container"
-            style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line); height:100%;"
-          >
-            <span
-              class="material-symbols-outlined mi-lg"
-              style="color: var(--fg-muted); margin-bottom: 12px;"
-            >videocam_off</span>
-            <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
-              小红书视频链接已过期或不可直接播放。<br>
-              <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-                请在左侧设置中开启 <strong>“本地归档”</strong> 后重新解析，即可在 Vidsight 内永久观看。
-              </span>
-            </div>
-          </div>
-          <div
-            v-else-if="playerKind === 'douyin-blocked'"
-            id="wb-local-player-container"
-            style="display:flex; align-items:center; justify-content:center; flex-direction:column; background:var(--ink-2); border-radius:8px; border:1px solid var(--line);"
-          >
-            <span
-              class="material-symbols-outlined mi-lg"
-              style="color: var(--fg-muted); margin-bottom: 12px;"
-            >videocam_off</span>
-            <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
-              抖音已限制第三方网页直接播放。<br>
-              <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-                若需在 Vidsight 内直接观看此视频，请在左侧设置中开启 <strong>“本地归档”</strong>，然后重新解析。
-              </span>
-            </div>
-          </div>
-          <iframe
-            v-else
-            id="wb-player"
-            ref="playerRef"
-            title="视频播放器"
-            style="position:absolute; inset:0; width:100%; height:100%; border:0;"
-            src="about:blank"
-            allowfullscreen
-          />
-        </div>
+        <WorkbenchPlayer
+          ref="player"
+          :video-id="videoId"
+          :data="data"
+          :doc-mode="docMode"
+          @open-source="onOpenSource"
+          @restore="restorePlayback"
+          @playback="rememberPlayback"
+          @time-change="updatePlaybackTime"
+        />
         <div
           class="vs-card"
           style="padding: 16px; display: flex; flex-direction: column; gap: 12px; margin-top: 14px;"
@@ -1062,7 +722,11 @@ defineExpose({
           </div>
         </div>
       </div>
-      <div class="col-scroll col-right">
+      <div
+        ref="column"
+        class="col-scroll col-right"
+        @scroll.passive="rememberReading"
+      >
         <div
           v-show="showSummaryCol"
           id="wb-summary-col"
@@ -1127,7 +791,8 @@ defineExpose({
                   id="btn-wb-run-asr"
                   type="button"
                   class="vs-btn sm"
-                  @click="emit('retranscribe', props.data?.video?.id || props.videoId)"
+                  :disabled="!!submitting"
+                  @click="emit('retranscribe', videoId)"
                 >
                   启动语音转写 (ASR)
                 </button>
@@ -1177,6 +842,16 @@ defineExpose({
                 <p id="wb-overview">
                   {{ summary?.overview || '无摘要内容' }}
                 </p>
+                <details
+                  v-if="summary?.llm_stats"
+                  style="margin-top:10px; color:var(--fg-muted); font-size:12px;"
+                >
+                  <summary style="cursor:pointer;">
+                    查看模型用量
+                  </summary>
+                  内容分为 {{ summary.llm_stats.chunks }} 段，调用 {{ summary.llm_stats.calls }} 次，复用 {{ summary.llm_stats.cache_hits }} 段，耗时 {{ summary.llm_stats.elapsed_seconds }} 秒。
+                  <span v-if="summary.llm_stats.total_tokens != null">服务商报告 {{ summary.llm_stats.total_tokens }} Token（{{ summary.llm_stats.usage_calls }} 次响应）。</span>
+                </details>
               </section>
               <section
                 class="vs-block"

@@ -8,6 +8,7 @@ from typing import Any
 
 from core import VideoSummaryError, clean_text
 from core.net import MAX_TEXT_FETCH_BYTES, check_url_safety, url_has_domain
+from core.platform_errors import PlatformError
 
 from ..base import ContentInfo, ContentItem
 from ..media_helpers import (
@@ -311,15 +312,28 @@ def _run_gallery_dl_job(url: str) -> tuple[list[str], list[dict[str, Any]]]:
     return safe_urls, meta_dicts
 
 
+def _is_pixiv_decoration(url: str) -> bool:
+    if not url_has_domain(url, "pixiv.net", "pximg.net"):
+        return False
+    path = urllib.parse.unquote(urllib.parse.urlparse(url).path).lower()
+    return path == "/decorate.php" or path.startswith(
+        ("/www/images/", "/common/images/", "/user-profile/", "/user-cover/")
+    )
+
+
 def _fallback_from_webpage_metadata(url: str, platform: str) -> ContentItem:
     html_text, final_url = fetch_html_page(url)
     meta = extract_page_metadata(html_text, final_url)
-    img = meta.get("image") or ""
-    images = [img] if _is_safe_image_url(img) else []
+    # A site logo can precede a real Twitter Card or JSON-LD artwork image.
+    images = []
+    for img in meta.get("images") or [meta.get("image")]:
+        if _is_safe_image_url(img) and not _is_pixiv_decoration(img):
+            images.append(img)
+            break
     caption = clean_text(meta.get("description") or "")
     title = meta.get("title") or f"{platform} 图集"
     if not images and not caption:
-        raise VideoSummaryError("未能从该图集页面提取到公开图片或说明文本。")
+        raise PlatformError("empty_content", "未能从该图集页面提取到公开图片或说明文本。")
 
     blocks: list[dict[str, Any]] = []
     if caption:
@@ -336,6 +350,7 @@ def _fallback_from_webpage_metadata(url: str, platform: str) -> ContentItem:
         description=caption or None,
         pic=images[0] if images else None,
         embed_url=final_url,
+        metadata={"image_count": len(images), "category": platform, "description_only": not images},
     )
     return build_document_item(
         platform,
@@ -361,10 +376,14 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
         raise
     except Exception as exc:
         logger.debug("gallery-dl failed for %s (%s), falling back to OG metadata", url, exc)
-        return _fallback_from_webpage_metadata(url, platform)
+        images, meta_dicts = [], []
 
+    images = [img for img in images if not _is_pixiv_decoration(img)]
     if not images:
-        return _fallback_from_webpage_metadata(url, platform)
+        fallback = _fallback_from_webpage_metadata(url, platform)
+        if not fallback.images:
+            raise PlatformError("empty_content", "图集仅有说明，未取得公开作品图片。")
+        return fallback
 
     caption = _pick_meta_str(meta_dicts, "description", "caption", "content", "summary", "comment", "text")
     author = _pick_meta_str(meta_dicts, "author", "artist", "user", "uploader", "username", "blogger") or None

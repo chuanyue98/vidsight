@@ -13,6 +13,7 @@ vi.mock("../lib/ui.js", () => ({
 vi.mock("../lib/api.js", async (importOriginal) => {
   const actual = await importOriginal();
   return {
+    fetchJson: vi.fn(() => Promise.resolve({ folders: [], tags: [] })),
     proofreadSubtitles: vi.fn(() => Promise.resolve({ status: "ok" })),
     listAnalyses: vi.fn(() => Promise.resolve({ items: [], total: 0 })),
     deleteAnalyses: vi.fn(() => Promise.resolve({})),
@@ -21,6 +22,8 @@ vi.mock("../lib/api.js", async (importOriginal) => {
     submitAgentAnalysis: vi.fn(() => Promise.resolve({ job_id: "job-1" })),
     getAgentJobStatus: vi.fn(() => Promise.resolve({ status: "running" })),
     getAnalysisDetail: vi.fn(),
+    reanalyzeAnalysis: vi.fn(),
+    retranscribeAnalysis: vi.fn(),
     syncAnalysis: vi.fn(),
     getAnalysisConfig: vi.fn(() => ({})),
     rewriteSummary: vi.fn(),
@@ -45,7 +48,7 @@ import WorkbenchPanel from "../components/WorkbenchPanel.vue";
 import RewriteModal from "../components/RewriteModal.vue";
 import SettingsPanel from "../components/SettingsPanel.vue";
 import { confirmDialog, notify } from "../lib/ui.js";
-import { proofreadSubtitles, listAnalyses, createAnalyzePayload, submitAgentAnalysis, getAnalysisDetail, getServerConfig } from "../lib/api.js";
+import { reanalyzeAnalysis, retranscribeAnalysis, proofreadSubtitles, listAnalyses, createAnalyzePayload, submitAgentAnalysis, getAnalysisDetail, getServerConfig } from "../lib/api.js";
 
 const DETAIL_FIXTURE = {
   video: { id: "vid-1", title: "示例标题", owner: "up主", platform: "bilibili", duration: 10 },
@@ -89,9 +92,20 @@ describe("App.vue", () => {
     expect(wrapper.find("#home-config-banner").exists()).toBe(false);
   });
 
+  it("only labels disposable test libraries, including after navigation", async () => {
+    getServerConfig.mockResolvedValueOnce({ sandbox: true });
+    const wrapper = mountApp();
+    await flushPromises();
+    expect(wrapper.get(".sandbox-notice").text()).toContain("临时测试库");
+    await wrapper.get("#btn-sidebar-lib").trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".sandbox-notice").isVisible()).toBe(true);
+  });
+
   it("mounts with the router and shows the home screen by default", async () => {
     const wrapper = mountApp();
     await flushPromises();
+    expect(wrapper.find(".sandbox-notice").exists()).toBe(false);
     expect(wrapper.vm.$route).toBeDefined();
     expect(wrapper.find("#screen-home").isVisible()).toBe(true);
     expect(wrapper.find("#screen-home").findComponent(HomeScreen).exists()).toBe(true);
@@ -137,6 +151,27 @@ describe("App.vue", () => {
     expect(wrapper.vm.currentVideoId).toBe("vid-1");
     expect(wrapper.find("#screen-workbench").isVisible()).toBe(true);
     expect(wrapper.get("#wb-title").text()).toBe("示例标题");
+  });
+
+  it("blocks duplicate reruns while submitting and leaves a newer route alone", async () => {
+    const wrapper = mountApp();
+    await wrapper.vm.viewDetail("vid-1");
+    await flushPromises();
+    let finish;
+    reanalyzeAnalysis.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const panel = wrapper.findComponent(WorkbenchPanel);
+    panel.vm.$emit("reanalyze", "vid-1");
+    panel.vm.$emit("retranscribe", "vid-1");
+    await flushPromises();
+    expect(panel.props("submitting")).toBe("reanalyze");
+    expect(reanalyzeAnalysis).toHaveBeenCalledTimes(1);
+    expect(retranscribeAnalysis).not.toHaveBeenCalled();
+    await router.push({ name: "library" });
+    finish({ job_id: "late" });
+    await flushPromises();
+    expect(panel.props("submitting")).toBeNull();
+    expect(useAppStore().activeScreen).toBe("library");
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("任务中心"), "info");
   });
 
   it("HomeScreen's open event delegates to viewDetail", async () => {
@@ -420,14 +455,15 @@ describe("App.vue", () => {
   });
 
   describe("mobile bottom navigation", () => {
-    it("渲染五个移动端导航按钮", async () => {
+    it("渲染六个移动端导航按钮，包含任务中心", async () => {
       const wrapper = mountApp();
       await flushPromises();
       const nav = wrapper.find(".vs-mobile-nav");
       expect(nav.exists()).toBe(true);
       const buttons = nav.findAll(".vs-mobile-nav-btn");
-      expect(buttons).toHaveLength(5);
-      // 新建 / 内容库 / 文案 / AI / 设置
+      expect(buttons).toHaveLength(6);
+      expect(buttons[5].attributes("aria-label")).toBe("任务中心");
+      expect(wrapper.find("#btn-sidebar-jobs").exists()).toBe(true);
       const labels = buttons.map((b) => b.text());
       expect(labels[0]).toContain("新建");
       expect(labels[1]).toContain("内容库");

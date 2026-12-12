@@ -5,6 +5,23 @@ from typing import Any
 
 _BLANK_LINES_RE = re.compile(r"\n(?:[^\S\n]*\n)+")
 
+# Canonical formats shared by CLI, single downloads and ZIP export.
+EXPORT_FORMATS = {
+    'markdown': ('md', 'text/markdown'),
+    'text': ('txt', 'text/plain'),
+    'srt': ('srt', 'text/plain'),
+    'vtt': ('vtt', 'text/vtt'),
+}
+
+
+def render_export(data: dict[str, Any], fmt: str) -> str:
+    if fmt == 'markdown':
+        return to_markdown(data)
+    if fmt == 'text':
+        return to_text(data)
+    lines = (data.get('transcript') or {}).get('lines') or []
+    return {'srt': to_srt, 'vtt': to_vtt}[fmt](lines)
+
 
 def _clean_cue_text(raw: Any) -> str:
     text = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()

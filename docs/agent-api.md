@@ -181,7 +181,7 @@ Retrieves the current state and progress messages of a job, whether it is queued
 - **Body Structure**:
   ```json
   {
-    "status": "queued" | "running" | "done" | "cancelled" | "error",
+    "status": "queued" | "paused" | "running" | "done" | "cancelled" | "error",
     "message": "Current progress description string",
     "step": 0,
     "stage": "asr",
@@ -203,12 +203,14 @@ Retrieves the current state and progress messages of a job, whether it is queued
   - `video`: Metadata of the content (`title`, `owner`, `duration`, `platform`, and so on), or `null` until it has been resolved. For a reused job it holds the stored record's `id`, `title`, `owner`, `platform`, `source`, and `duration`.
   - `created_at`: Unix timestamp (seconds) when the job was created.
   - `elapsed_seconds`: Seconds from creation to completion, or to now while the job is still active.
-  - `reused`: `true` when the job returned an existing record without analyzing. It is reported while the job is held in memory; after the one-hour retention window the job is read back from SQLite without this flag, so rely on `record_id` instead.
-  - `record_id`: Present only when `status` is `done`.
-  - `error`: Present only when `status` is `error`.
+  - `reused` stays available in SQLite and indicates reuse of a completed analysis. Concurrent identical submissions can share a job ID before any record exists.
+  - `record_id` identifies the result. Wait for `done` before fetching it.
+  - `error` and `error_code` describe a failure. Platform codes include `login_required`, `session_required` (a session is required but login was not specified), `verification_required`, `preview_only` (the source supplied only a preview or metadata), `rate_limited`, `not_found`, `timeout` and `network_error`.
+  - `queue_position` counts from one. Use `can_pause`, `can_resume`, `can_cancel` and `can_retry` to determine available actions.
 
 - **States**:
   - `queued`: The job has been submitted and is waiting for an execution slot.
+  - `paused` keeps its waiting slot until resumed or cancelled.
   - `running`: The job is active (downloading, transcribing, or summarizing).
   - `done`: The job completed successfully. Use the `record_id` to fetch the result. This includes a job that was cancelled after its record was already saved (its message then reads "记录已保存；取消请求只中止了收尾任务").
   - `cancelled`: The job was cancelled before a result was saved.
@@ -249,14 +251,27 @@ Note: `record_id` is namespaced as `{platform}:{external_id}` (bilibili multi-pa
 
 #### Error Statuses
 - `401 Unauthorized`: Token verification failed.
-- `404 Not Found`: Job ID does not exist or has expired. Completed jobs are retained for **1 hour** before garbage collection. Jobs are persisted in SQLite; jobs interrupted by a restart are retained as `error` with a retryable interruption message.
+- `404 Not Found` means the job ID is unknown or expired. Completed job metadata stays in SQLite for about seven days. In-memory retry information expires after about one hour or when the process exits.
+
+#### History and queue controls
+
+`GET /api/agent/jobs?limit=50&offset=0` returns `{ "items": [...], "total": n }`. Active tasks come first. The maximum page size is 200. Each entry includes its `id`, status, progress, display label and available actions.
+
+| Request | Effect |
+| --- | --- |
+| `POST /api/agent/jobs/{job_id}/pause` | Keep a queued task in a waiting slot without starting it. |
+| `POST /api/agent/jobs/{job_id}/resume` | Return a paused task to the end of the queue. |
+| `POST /api/agent/jobs/{job_id}/retry` | Return HTTP 202 and a `job_id` for an eligible failed or cancelled URL request. |
+
+A state conflict returns HTTP 409. Check `can_retry` before retrying. The server discards uploads and omits credentials from persisted job history. Resubmit the original request if the current process cannot safely reconstruct it.
+
 
 ---
 
 ### 4. Cancel Job
 `DELETE /api/agent/jobs/{job_id}`
 
-Requests cancellation of a queued or running job. Cancellation prevents later LLM, save, and archive stages from running; a currently executing ASR worker may take a short time to release because local model threads cannot be force-killed safely.
+Requests cancellation of a queued, paused or running job. Cancellation stops subsequent summary chunks, retries and merge calls. Requests already sent to a provider can still complete and incur charges. An ASR worker or a database write already in progress may also finish before its resources are released.
 
 #### Response
 - **Status Code**: `202 Accepted`, returned whether or not the cancellation changed anything.
@@ -268,7 +283,7 @@ Requests cancellation of a queued or running job. Cancellation prevents later LL
   }
   ```
 - **Outcomes**:
-  - A queued or running job with no saved record becomes `cancelled`.
+  - A queued, paused or running job with no saved record becomes `cancelled`.
   - If the record was already saved when the cancel arrived, the job becomes `done` with the message `记录已保存；取消请求只中止了收尾任务`. The result is kept, so poll for `record_id` as usual instead of resubmitting. Re-parsing would spend LLM tokens again on a record that exists.
   - A job that has already finished (`done`, `error`, or `cancelled`) is returned unchanged, and its status is not overwritten.
 - **Errors**: `404 Not Found` if the job ID is unknown or has expired.
@@ -352,15 +367,7 @@ Use this mode to leverage Vidsight's built-in summarizing pipeline.
 
 ## Bulk and Concurrent Submissions
 
-Autonomous agents often need to process lists of URLs concurrently. The Agent API manages concurrent workloads safely on the server side:
-
-- **Concurrency Limits**: The server uses a semaphore to restrict active transcriptions, preventing local CPU/GPU exhaustion (particularly during Whisper ASR execution).
-- **Queue Behavior**:
-  - The maximum number of concurrent running jobs is governed by `VIDSIGHT_AGENT_MAX_JOBS` (defaults to `2`).
-  - If an agent submits 10 jobs at once, all 10 are accepted immediately with a `202 Accepted` and assigned `job_id`s.
-  - The first 2 jobs will enter `status: "running"`, while the remaining 8 will show `status: "queued"`.
-  - As running jobs complete, queued jobs are automatically dequeued and scheduled.
-- **Recommendation for Agents**: Submit all jobs in bulk, then poll their statuses concurrently or sequentially in a loop.
+Run one server worker. Each process schedules up to `VIDSIGHT_AGENT_MAX_JOBS` active jobs (default 2) and `VIDSIGHT_AGENT_MAX_QUEUE` waiting jobs (default 20, including paused jobs). A queue size of 0 allows immediate execution only. Identical in-flight inputs with the same configuration share an ID. Limit outstanding submissions, retain accepted IDs, and back off on HTTP 429 before retrying the remaining inputs.
 
 ---
 
@@ -371,7 +378,7 @@ Autonomous agents often need to process lists of URLs concurrently. The Agent AP
    - Instead of immediately fetching the full raw transcript, agents should first call `GET /api/analyses/{record_id}` and inspect the metadata, `chapters`, and `overview`.
    - Based on this overview, the agent can decide whether it needs to fetch the full raw transcript (`/export/text`) or if the high-level summary is sufficient.
 2. **Handle Job Expiration and Restarts**:
-   - A restart marks queued/running jobs as interrupted because request credentials are never persisted.
+   - A restart marks queued, paused and unfinished running jobs as `error` with `error_code` set to `interrupted`. A running job whose saved record still exists becomes `done`, even when final cleanup was interrupted.
    - Re-submit an interrupted job to retry it; if polling returns `404`, the retained status has expired.
    - Submitting a URL that is already in the library returns `reused: true` straight away with the existing `record_id`. Send `"force": true` only when a fresh analysis is really wanted (for example, with a different `custom_prompt`).
 3. **Respect Throttling**:

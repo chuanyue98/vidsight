@@ -19,6 +19,7 @@ export const useAppStore = defineStore("app", () => {
   const proofreadingTargetId = ref(null);
   const settingsDirty = ref(false);
   const hasEnvApiKey = ref(false);
+  const sandbox = ref(false);
   const configVersion = ref(0);
 
   function refreshLibrary() { libraryRefreshTick.value++; }
@@ -42,7 +43,7 @@ export const useAppStore = defineStore("app", () => {
     currentlyLoadingId, libraryRefreshTick,
     readingVideoId,
     isProofreading, proofreadingTargetId, settingsDirty,
-    hasEnvApiKey, configVersion,
+    hasEnvApiKey, sandbox, configVersion,
     refreshLibrary, loadLibrary,
   };
 });

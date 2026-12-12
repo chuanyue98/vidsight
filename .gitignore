@@ -10,6 +10,12 @@ video-summarizer-work/
 vidsight-work/
 *.tmp
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.pre-v*-to-v*-*.sqlite3*
+*.pre-v*-to-v*-*.partial*
+*.archives/
 *.png
 .DS_Store
 

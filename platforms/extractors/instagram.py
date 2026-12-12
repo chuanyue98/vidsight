@@ -9,6 +9,7 @@ from core import SubtitleLine, VideoSummaryError, clean_text
 from core.net import SafeRedirectHandler, check_url_safety, url_has_domain
 
 from ..base import ContentInfo, ContentItem
+from ..browser_html import fetch_public_browser_html
 from ..htmlblocks import blocks_to_sections
 from ..media_helpers import (
     extract_meta_content,
@@ -175,10 +176,15 @@ def _extract_from_embed(canonical_url: str, kind: str, code: str, raw_cookies: s
     embed_url = f"https://www.instagram.com/p/{code}/embed/captioned/"
     page_html, _ = _fetch_embed_html(embed_url, raw_cookies)
 
-    additional = _extract_additional_data(page_html)
-    media = _find_shortcode_media(additional)
+    media = _find_shortcode_media(_extract_additional_data(page_html))
+    return _extract_from_html(page_html, media, canonical_url, kind, code, tried_ytdlp=tried_ytdlp)
 
-    owner_obj = media.get("owner") if isinstance(media.get("owner"), dict) else {}
+
+def _extract_from_html(
+    page_html: str, media: dict[str, Any], canonical_url: str, kind: str, code: str, *, tried_ytdlp: bool
+) -> ContentItem:
+    owner = media.get("owner") or media.get("user")
+    owner_obj = owner if isinstance(owner, dict) else {}
     author = str(owner_obj.get("username") or owner_obj.get("full_name") or "").strip() or None
     if not author:
         user_m = re.search(r'<span[^>]*class="[^"]*UsernameText[^"]*"[^>]*>(.*?)</span>', page_html, re.I | re.S)
@@ -356,4 +362,19 @@ def extract(url: str, raw_cookies: str | None = None) -> ContentItem:
                     f"无法解析该 Instagram 视频链接。yt-dlp 错误: {ytdlp_err}; embed 错误: {embed_err}"
                 ) from embed_err
 
-    return _extract_from_embed(canonical_url, kind, code, raw_cookies, tried_ytdlp=False)
+    try:
+        return _extract_from_embed(canonical_url, kind, code, raw_cookies, tried_ytdlp=False)
+    except VideoSummaryError as embed_err:
+        try:
+            page_html, final_url = fetch_public_browser_html(canonical_url, hosts=("www.instagram.com", "instagram.com"))
+            if _parse_ig_url(final_url) != (kind, code):
+                raise VideoSummaryError("浏览器没有返回指定帖子页面。")
+            post = extract_script_json(page_html, r'"xig_polaris_media"\s*:\s*')
+            public_media = post.get("if_not_gated_logged_out") if isinstance(post, dict) else None
+            if not isinstance(public_media, dict) or public_media.get("code") != code:
+                raise VideoSummaryError("浏览器页面未提供公开帖子内容。")
+            return _extract_from_html(page_html, public_media, canonical_url, kind, code, tried_ytdlp=True)
+        except VideoSummaryError as browser_err:
+            raise VideoSummaryError(
+                f"未能从 Instagram 页面提取公开内容: {embed_err}；浏览器回退: {browser_err}"
+            ) from browser_err

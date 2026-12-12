@@ -280,7 +280,7 @@ class TestSyncToFeishu:
         create_body = json.loads(create_req.data)
         assert len(create_body["title"]) == 800
 
-    def test_children_limited_to_50_blocks(self):
+    def test_children_batched_at_50_blocks(self):
         data = {
             "video": {"title": "T"},
             "summary": {
@@ -299,10 +299,10 @@ class TestSyncToFeishu:
         append_resp = _mock_response({"code": 0})
 
         with patch("urllib.request.urlopen") as mock_urlopen:
-            mock_urlopen.side_effect = [token_resp, create_resp, append_resp]
+            mock_urlopen.side_effect = [token_resp, create_resp, append_resp, append_resp]
             sync_to_feishu(data, "appid", "secret")
 
-        append_body = json.loads(
-            mock_urlopen.call_args_list[2][0][0].data
-        )
-        assert len(append_body["children"]) == 50
+        batches = [json.loads(call.args[0].data) for call in mock_urlopen.call_args_list[2:]]
+        assert [len(batch["children"]) for batch in batches] == [50, 35]
+        assert all(batch["index"] == -1 for batch in batches)
+        assert batches[-1]["children"][-1]["todo"]["elements"][0]["text_run"]["content"] == "a19"
