@@ -86,7 +86,8 @@ def test_sync_to_obsidian_forbidden_mnt_path():
     sys.platform == "win32",
     reason="Windows 盘符到 /mnt 的转换在 Windows 上不成立",
 )
-def test_sync_to_obsidian_wsl_path():
+@pytest.mark.parametrize('vault_path', [r'D:\example-vault\inbox', 'D:/example-vault/inbox'])
+def test_sync_to_obsidian_wsl_path(vault_path):
     data = {
         "video": {
             "title": "Obsidian WSL Test Video",
@@ -95,15 +96,17 @@ def test_sync_to_obsidian_wsl_path():
             "overview": "Test Overview",
         }
     }
-    with patch.object(Path, "exists", return_value=True), \
-         patch("builtins.open", MagicMock()):
-        # Windows backslash
-        result_backslash = sync_to_obsidian(data, r"D:\example-vault\inbox")
-        assert result_backslash.startswith("/mnt/d/example-vault/inbox")
+    expected = Path('/mnt/d/example-vault/inbox/Obsidian WSL Test Video.md')
+    with (
+        patch.object(Path, 'exists', return_value=True),
+        patch.object(Path, 'open', autospec=True) as open_mock,
+    ):
+        result = sync_to_obsidian(data, vault_path)
 
-        # Windows forward slash
-        result_forwardslash = sync_to_obsidian(data, "D:/example-vault/inbox")
-        assert result_forwardslash.startswith("/mnt/d/example-vault/inbox")
+    assert result == str(expected)
+    open_mock.assert_called_once_with(expected, 'x', encoding='utf-8')
+    written = open_mock.return_value.write.call_args.args[0]
+    assert 'Test Overview' in written
 
 
 @patch("urllib.request.urlopen")
