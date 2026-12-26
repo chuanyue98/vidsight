@@ -25,9 +25,9 @@ def test_resolve_song_id_missing_raises():
 
 
 def test_parse_lrc_timed_lines():
-    lrc = "[00:25.23]左手握大地\n[00:31.58]右手握着天\n[00:37.32]"
+    lrc = "[00:25.23]第一段模拟文本\n[00:31.58]第二段模拟文本\n[00:37.32]"
     lines = netease.parse_lrc(lrc)
-    assert [l.text for l in lines] == ["左手握大地", "右手握着天"]
+    assert [l.text for l in lines] == ["第一段模拟文本", "第二段模拟文本"]
     assert lines[0].start == pytest.approx(25.23)
     # end of a cue is the start of the next timestamp (incl. trailing empty one)
     assert lines[0].end == pytest.approx(31.58)
@@ -44,27 +44,27 @@ def test_extract_builds_lyric_transcript(monkeypatch):
         netease,
         "fetch_song_detail",
         lambda song_id: {
-            "name": "左手指月",
-            "artists": [{"name": "萨顶顶"}],
-            "album": {"name": "香蜜沉沉烬如霜", "picUrl": "https://p.music.126.net/cover.jpg"},
+            "name": "合成歌词测试",
+            "artists": [{"name": "示例作者"}],
+            "album": {"name": "示例专辑", "picUrl": "https://p.music.126.net/cover.jpg"},
             "duration": 230487,
         },
     )
     monkeypatch.setattr(
         netease,
         "fetch_lyric_lines",
-        lambda song_id: [netease.SubtitleLine(start=0, end=1, text="左手握大地")],
+        lambda song_id: [netease.SubtitleLine(start=0, end=1, text="第一段模拟文本")],
     )
 
     item = netease.extract("https://music.163.com/song?id=536096151&uct2=x")
 
     assert item.platform == "netease"
-    assert item.info.title == "左手指月"
-    assert item.info.author == "萨顶顶"
+    assert item.info.title == "合成歌词测试"
+    assert item.info.author == "示例作者"
     assert item.info.duration == 230
     assert item.requires_asr is False
     assert item.transcript_source == "lyric"
-    assert item.transcript[0].text == "左手握大地"
+    assert item.transcript[0].text == "第一段模拟文本"
     assert "outchain/player" in item.info.embed_url
 
 

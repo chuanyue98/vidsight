@@ -40,7 +40,7 @@ COPY core/ ./core/
 COPY platforms/ ./platforms/
 COPY web/ ./web/
 COPY models/manifest.json ./models/manifest.json
-COPY README.md serve vidsight ./
+COPY LICENSE THIRD_PARTY_NOTICES.md README.md serve vidsight ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 

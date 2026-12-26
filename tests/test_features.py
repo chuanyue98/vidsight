@@ -98,12 +98,12 @@ def test_sync_to_obsidian_wsl_path():
     with patch.object(Path, "exists", return_value=True), \
          patch("builtins.open", MagicMock()):
         # Windows backslash
-        result_backslash = sync_to_obsidian(data, r"E:\me\inbox")
-        assert result_backslash.startswith("/mnt/e/me/inbox")
-        
+        result_backslash = sync_to_obsidian(data, r"D:\example-vault\inbox")
+        assert result_backslash.startswith("/mnt/d/example-vault/inbox")
+
         # Windows forward slash
-        result_forwardslash = sync_to_obsidian(data, "E:/me/inbox")
-        assert result_forwardslash.startswith("/mnt/e/me/inbox")
+        result_forwardslash = sync_to_obsidian(data, "D:/example-vault/inbox")
+        assert result_forwardslash.startswith("/mnt/d/example-vault/inbox")
 
 
 @patch("urllib.request.urlopen")

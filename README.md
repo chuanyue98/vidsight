@@ -2,7 +2,20 @@
 
 Vidsight 是一个本地运行的多平台内容获取、转写和总结工具。它提供 Web 工作台和 CLI 两个入口，适合把公开视频、音频/播客、图文笔记、长篇文章、技术社区讨论与公开网页整理成可检索的知识记录。
 
-## 快速上手（AI 助手 / 开发者）
+## 从源码运行
+
+请准备 Python 3.12、Node.js 24（含 npm）、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和 FFmpeg（含 `ffprobe`）。在项目根目录运行；Windows PowerShell、macOS 和 Linux 可用同一组命令：
+
+```text
+uv sync --locked --python 3.12 --group playwright
+npm ci
+npm run build
+uv run --no-sync uvicorn web.app:app --host 127.0.0.1 --port 8527
+```
+
+打开 `http://127.0.0.1:8527`。不填 API Key 也可提取内容、使用本地转写和抽取式摘要；转写模型首次使用时可能下载。CLI 可用 `uv run --no-sync vidsight --help`。Vidsight 面向本机单用户，不要直接对公网开放。[安全边界](SECURITY.md) · [许可证](LICENSE) · [第三方资源](THIRD_PARTY_NOTICES.md)
+
+## 开发与调试
 
 ### 项目概览
 
