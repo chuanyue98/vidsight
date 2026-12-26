@@ -376,6 +376,11 @@
     margin-bottom: 24px;
 }
 
+.library-screen { flex-direction: column; padding: 24px 32px; }
+@media (max-width: 720px) {
+    .library-screen { padding: 16px; }
+}
+
 .lib-filters {
     display: flex;
     gap: 12px;
@@ -735,18 +740,30 @@
     width: min(356px, 42vw) !important;
   }
   .workbench-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }
   .workbench-grid .col-scroll {
+    min-width: 0;
     overflow: visible;
   }
+  /* Keep actions and the absolutely positioned menu outside the scrollport. */
   .vs-top {
     gap: 10px;
-    overflow-x: auto;
+    padding-inline: 10px;
   }
-  .vs-tabs {
+  .vs-top .vs-tabs {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .vs-top .vs-tab, .vs-top .vs-tabs + div {
     flex-shrink: 0;
+  }
+  .vs-top .vs-sync-badge {
+    max-width: 18vw;
+    overflow: hidden;
+    white-space: nowrap;
   }
 }
 
@@ -810,6 +827,7 @@
   .vs-home {
     padding: 32px 16px;
   }
+  .workbench-grid .col-scroll { padding-inline: 16px; }
   .vs-url-lg {
     align-items: stretch;
     flex-wrap: wrap;

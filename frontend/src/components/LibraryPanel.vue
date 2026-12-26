@@ -438,6 +438,34 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
     </div>
   </div>
 
+  <div
+    class="library-index"
+    aria-label="快捷筛选"
+  >
+    <button
+      type="button"
+      class="vs-btn ghost sm"
+      :aria-pressed="category === '待读链接'"
+      @click="category = category === '待读链接' ? '' : '待读链接'"
+    >
+      待读链接
+    </button>
+    <button
+      class="vs-btn ghost sm"
+      type="button"
+      :aria-pressed="favorite"
+      @click="favorite = !favorite"
+    >
+      <span
+        class="material-symbols-outlined mi-sm"
+        aria-hidden="true"
+      >star</span>只看收藏
+    </button>
+    <span
+      v-if="!loading && !loadFailed"
+      role="status"
+    >{{ total }} 条{{ hasActiveFilter ? '匹配记录' : '记录' }}</span>
+  </div>
   <div class="lib-filters">
     <div class="lib-search-wrapper">
       <span
@@ -463,6 +491,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
     <select
       v-model="platform"
       class="vs-url lib-select"
+      aria-label="筛选平台"
     >
       <option value="">
         所有平台
@@ -488,6 +517,24 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       <option value="weixin">
         微信
       </option>
+      <option value="xiaoyuzhou">
+        小宇宙
+      </option>
+      <option value="apple_podcasts">
+        Apple 播客
+      </option>
+      <option value="rss">
+        RSS
+      </option>
+      <option value="github">
+        GitHub
+      </option>
+      <option value="threads">
+        Threads
+      </option>
+      <option value="instagram">
+        Instagram
+      </option>
       <option value="netease">
         网易云音乐
       </option>
@@ -498,6 +545,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
     <select
       v-model="category"
       class="vs-url lib-select"
+      aria-label="筛选分类"
     >
       <option
         v-for="opt in CATEGORY_OPTIONS"
@@ -510,6 +558,7 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
     <select
       v-model="dateRange"
       class="vs-url lib-select"
+      aria-label="筛选时间"
     >
       <option value="">
         所有时间
@@ -540,15 +589,6 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
       </option>
     </select>
     <div class="organization-filters">
-      <button
-        class="vs-btn sm"
-        type="button"
-        :class="{ primary: favorite }"
-        :aria-pressed="favorite"
-        @click="favorite = !favorite"
-      >
-        <span class="material-symbols-outlined mi-sm">star</span>只看收藏
-      </button>
       <select
         v-model="folder"
         class="vs-select"
@@ -723,6 +763,9 @@ onUnmounted(() => document.removeEventListener('click', onLibraryDocumentClick))
 .library-title { font-size: 24px; font-weight: 600; margin: 0; }
 .lib-header { margin-bottom: 16px; }
 .library-actions { max-width: 100%; }
+.library-index { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.library-index [aria-pressed=true] { background: var(--accent-tint); color: var(--accent-hi); }
+.library-index [role=status] { margin-left: auto; color: var(--fg-muted); font-size: 12px; }
 .lib-search-wrapper { flex: 1 1 240px; min-width: 0; }
 .lib-filters .vs-url { color: var(--fg); font-size: 13px; }
 .lib-filters .vs-select { font-family: inherit; min-height: 30px; max-width: min(220px, 100%); }

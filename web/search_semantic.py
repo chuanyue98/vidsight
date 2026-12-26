@@ -85,7 +85,8 @@ def _shortlist(
     source_sql, params = library._source_filter("a", source)
     category_sql, category_params = library._category_filter("a", category)
     params.extend(category_params)
-    filters = [source_sql, category_sql, library._date_range_filter("a", date_range)]
+    filters = [source_sql, category_sql, library._date_range_filter("a", date_range),
+               "a.content_type IS NOT 'bookmark'"]
     if ids is not None:
         if not ids:
             return []

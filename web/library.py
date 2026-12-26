@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
@@ -12,7 +13,7 @@ from typing import Any
 from core.archive import safe_archive_id
 from platforms.metadata import PLATFORM_DOMAINS, infer_platform
 from platforms.metadata import platform_label_for as _platform_label_for
-from web import migrations
+from web import media_archive, migrations
 from web.library_query import fetch_page
 from web.organization import init_organization
 from web.search import init_search
@@ -473,6 +474,8 @@ def _compute_category(platform: str | None, content_type: str | None, source: st
     key = platform or source or "unknown"
     platform_label = _platform_label_for(key)
     ct = (content_type or "video").lower()
+    if ct == 'bookmark':
+        return '待读链接'
     if (platform or "").lower() == "netease" and ct in ("video", "audio"):
         return "网易云音乐"
     if ct == "video":
@@ -506,7 +509,49 @@ def _backfill_categories(conn: sqlite3.Connection) -> None:
     """)
 
 
-def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: bool = False) -> bool:
+def _bookmark_id(url: str) -> str:
+    return 'bookmark:' + hashlib.sha256(url.encode()).hexdigest()
+
+
+def save_bookmark(url: str, db_path: Path) -> dict[str, Any]:
+    """Store only a link. No resolver, DNS lookup, cover, model or task."""
+    parsed = urllib.parse.urlsplit(url)
+    rid = _bookmark_id(url)
+    with _connect(db_path, immediate=True) as conn:
+        existing = conn.execute('SELECT id FROM analyses WHERE source_url=? ORDER BY created_at DESC LIMIT 1',
+                                (url,)).fetchone()
+        if existing:
+            rid = existing[0]
+        else:
+            title = (parsed.hostname + parsed.path)[:180]
+            conn.execute('''INSERT INTO analyses
+                (id, title, owner, description, source_url, source, platform, content_type, category,
+                 plain_text, timestamped_text, lines_json, summary)
+                VALUES (?, ?, '', '', ?, 'bookmark', ?, 'bookmark', '待读链接', '', '', '[]', ?)''',
+                         (rid, title, url, infer_platform(url) or parsed.hostname, json.dumps({'mode': 'bookmark'})))
+        conn.execute('''INSERT INTO analysis_organization (analysis_id, favorite) VALUES (?, 1)
+                        ON CONFLICT(analysis_id) DO UPDATE SET favorite=1''', (rid,))
+        return {'record_id': rid, 'reused': bool(existing)}
+
+
+def _promote_bookmark(conn, rid, url):
+    if not url or not url.startswith(('http://', 'https://')):
+        return
+    marker = _bookmark_id(url)
+    if marker == rid or not conn.execute(
+        "SELECT 1 FROM analyses WHERE id=? AND source_url=? AND content_type='bookmark'", (marker, url)
+    ).fetchone():
+        return
+    # If the destination already has its own organization, keep both instead
+    # of silently losing either set of user tags or a folder assignment.
+    if conn.execute('SELECT 1 FROM analysis_organization WHERE analysis_id=?', (rid,)).fetchone():
+        return
+    conn.execute('UPDATE analysis_organization SET analysis_id=? WHERE analysis_id=?', (rid, marker))
+    conn.execute('DELETE FROM analyses WHERE id=?', (marker,))
+
+
+def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: bool = False,
+                  insert_only: bool = False, original_url: str | None = None) -> bool:
     """Save a record and report whether the insert or update was applied."""
     from web.summary_runtime import check_summary_cancelled
 
@@ -548,8 +593,8 @@ def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: b
                 content_type=excluded.content_type,
                 category=excluded.category,
                 created_at=CURRENT_TIMESTAMP
-            WHERE NOT ? OR CASE WHEN json_valid(analyses.summary)
-                THEN json_extract(analyses.summary, '$.mode') = 'raw' ELSE 0 END
+            WHERE NOT ? AND (NOT ? OR CASE WHEN json_valid(analyses.summary)
+                THEN json_extract(analyses.summary, '$.mode') = 'raw' ELSE 0 END)
         """, (
             video.get("id") or video.get("bvid"),
             video["title"],
@@ -574,8 +619,13 @@ def save_analysis(payload: dict[str, Any], db_path: Path, *, replace_raw_only: b
             video.get("content_type"),
             _compute_category(category_platform, video.get("content_type"), video.get("source")),
             payload.get("_archive_generation"),
-            replace_raw_only,
+            insert_only, replace_raw_only,
         ))
+        if cursor.rowcount and video.get('content_type') != 'bookmark':
+            rid = video.get('id') or video.get('bvid')
+            _promote_bookmark(conn, rid, video['source_url'])
+            if original_url and original_url != video['source_url']:
+                _promote_bookmark(conn, rid, original_url)
         # The thread can outlive its cancelled waiter while waiting for a write
         # lock. Roll back this transaction (including history) before commit.
         check_summary_cancelled()
@@ -607,14 +657,20 @@ def update_archive(
 
         previous = _loads_json(row[2], None)
         if isinstance(previous, dict):
-            # Incomplete archive runs still need the record's existing media and cover links.
+            # A media-only refresh must not drop images, covers or sidecars.
+            files = archive_data.get('files')
+            if files and generation and generation.startswith(media_archive.PENDING):
+                kinds = {f['type'] for f in files}
+                archive_data['files'] = files + [f for f in previous.get('files') or []
+                                                 if isinstance(f, dict) and f.get('type') not in kinds]
             archive_data = {**archive_data, **{
-                key: previous[key] for key in ("files", "images", "cover")
+                key: previous[key] for key in ("files", "images", "cover", "image_map")
                 if previous.get(key) and not archive_data.get(key)
             }}
         conn.execute(
-            "UPDATE analyses SET archive_json = ? WHERE id = ?",
-            (json.dumps(archive_data, ensure_ascii=False), entry_id),
+            "UPDATE analyses SET archive_json = ?, "
+            "archive_generation = CASE WHEN archive_generation = ? THEN NULL ELSE archive_generation END WHERE id = ?",
+            (json.dumps(archive_data, ensure_ascii=False), generation, entry_id),
         )
         image_map = archive_data.get("image_map") or {}
         if not image_map:
@@ -1146,6 +1202,7 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
             },
             "summary": summary_data,
             "archive": archive_data,
+            "media_archive": media_archive.status(row, archive_dir) if archive_dir else None,
         }
 
 

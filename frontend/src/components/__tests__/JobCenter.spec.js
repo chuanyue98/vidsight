@@ -9,7 +9,7 @@ vi.mock("../../lib/ui.js", () => ({ confirmDialog: vi.fn(), notify: vi.fn() }));
 
 const items = [
   { id: "one", status: "running", label: "上传文件", can_cancel: true },
-  { id: "two", status: "done", video: { title: "已保存" }, record_id: "rec" },
+  { id: "two", status: "done", video: { title: "已保存" }, record_id: "rec", media_status: "failed" },
   { id: "three", status: "queued", queue_position: 2, can_pause: true, can_cancel: false },
   { id: "four", status: "paused", can_resume: true },
   { id: "five/a", status: "error", error: "没有字幕", label: "提取示例", can_retry: true, extract_only: true },
@@ -34,6 +34,8 @@ describe("任务中心", () => {
   it("按能力展示操作，并向外发送打开记录和跟踪任务事件", async () => {
     expect(fetchJson.mock.calls[0][0]).toBe("/api/agent/jobs?limit=20&offset=0");
     const rows = wrapper.findAll("article");
+    expect(rows[1].text()).toContain("已完成");
+    expect(rows[1].text()).toContain("归档失败");
     expect(rows[2].text()).toContain("第 2 位");
     expect(rows[2].text()).not.toContain("取消");
     expect(rows[4].text()).toContain("没有字幕");

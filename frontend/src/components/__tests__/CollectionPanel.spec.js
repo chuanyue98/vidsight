@@ -130,6 +130,19 @@ describe("CollectionPanel", () => {
     expect(wrapper.emitted("back")).toBeTruthy();
   });
 
+  it("retries the same list after a transient error without importing a record", async () => {
+    resolvePlaylist.mockRejectedValueOnce(new Error("超时")).mockResolvedValueOnce({ items: ITEMS, platform: "zhihu" });
+    const url = "https://www.zhihu.com/collection/999";
+    const wrapper = mount(CollectionPanel, { props: { url } });
+    await flushPromises();
+    await wrapper.get(".collection-recovery .primary").trigger("click");
+    await flushPromises();
+    expect(resolvePlaylist.mock.calls).toEqual([[url], [url]]);
+    expect(wrapper.findAll(".lib-card")).toHaveLength(ITEMS.length);
+    expect(wrapper.get("#btn-collection-batch-parse").element.disabled).toBe(true);
+    expect(wrapper.emitted("parse-batch")).toBeUndefined();
+  });
+
   it("url 变化时重新解析", async () => {
     const wrapper = await mountResolved();
     resolvePlaylist.mockResolvedValue({ items: [ITEMS[0]], platform: "zhihu" });

@@ -19,6 +19,8 @@ const TranscriptPanel = defineAsyncComponent(() => import("./components/Transcri
 const SettingsPanel = defineAsyncComponent(() => import("./components/SettingsPanel.vue"));
 const JobCenter = defineAsyncComponent(() => import("./components/JobCenter.vue"));
 const KnowledgeSearch = defineAsyncComponent(() => import("./components/KnowledgeSearch.vue"));
+const QuickPreview = defineAsyncComponent(() => import("./components/QuickPreview.vue"));
+const previewInput = ref("");
 const jobsOpen = ref(false);
 const submitting = ref(null);
 
@@ -84,6 +86,14 @@ async function loadLibrary() {
   if (!result.ok) {
     notify("无法加载内容库: " + result.error, "error");
   }
+}
+
+function onPreviewSaved({ record_id: id, reused }) {
+  previewInput.value = "";
+  notify(reused ? "已有记录，已保留原有内容，未写入本次速览" : "已保存原文和摘要，未归档媒体", "success");
+  store.refreshLibrary();
+  loadLibrary();
+  viewDetail(id);
 }
 
 function onProcessingStart() {
@@ -509,6 +519,8 @@ defineExpose({
           @upload="processingPanelRef?.handleFileUpload($event)"
           @resolve-list="onResolveList"
           @extract-raw="onExtractRaw"
+          @preview="previewInput = $event"
+          @bookmarked="store.refreshLibrary(); loadLibrary()"
           @open="viewDetail"
           @open-settings="showScreen('settings')"
           @browse-library="loadLibrary(); showScreen('library')"
@@ -518,8 +530,7 @@ defineExpose({
       <section
         v-if="store.activeScreen === 'collection'"
         id="screen-collection"
-        class="vs-screen"
-        style="flex-direction: column; padding: 24px 32px;"
+        class="vs-screen library-screen"
       >
         <CollectionPanel
           :url="collectionUrl"
@@ -532,8 +543,7 @@ defineExpose({
       <section
         v-show="store.activeScreen === 'library'"
         id="screen-library"
-        class="vs-screen"
-        style="flex-direction: column; padding: 24px 32px;"
+        class="vs-screen library-screen"
       >
         <LibraryPanel
           :active="store.activeScreen === 'library'"
@@ -581,6 +591,7 @@ defineExpose({
           :video-id="store.currentVideoId"
           :data="store.workbenchData"
           :submitting="submitting"
+          @preview="previewInput = $event"
           @open-chat="store.chatOpen = true"
           @open-rewrite="store.rewriteOpen = true"
           @refresh="onWorkbenchRefresh"
@@ -616,6 +627,12 @@ defineExpose({
       @track="trackJob"
     />
 
+    <QuickPreview
+      v-if="previewInput"
+      :input="previewInput"
+      @close="previewInput = ''"
+      @saved="onPreviewSaved"
+    />
     <ChatDrawer
       :video-id="store.currentVideoId"
       :open="store.chatOpen"

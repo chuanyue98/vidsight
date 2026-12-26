@@ -184,6 +184,8 @@ async def test_only_current_record_can_publish_archive(tmp_path, monkeypatch, wh
         assert release.wait(5)
         return {"files": [{"type": "video", "path": f"/static/archives/{folder}/video.mp4"}]}
 
+    # This race fixture uses sentinel bytes, not a decodable media container.
+    monkeypatch.setattr(analysis.media_archive, 'verify_file', lambda *_: None)
     monkeypatch.setattr(analysis, "archive_content", download)
     if when == "queued":
         library.delete_analysis(rid, db, archives)

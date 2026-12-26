@@ -35,6 +35,29 @@ it("原生音频支持跳转，同步转发含 currentTarget 的播放进度与�
   expect(wrapper.emitted("time-change")).toEqual([[12.5]]);
 });
 
+it("does not show an empty iframe for local uploads or online records without a player", async () => {
+  const wrapper = mount(WorkbenchPlayer, { props: { data: { video: { platform: 'local', source_url: 'lecture.mp4' } } } });
+  expect(wrapper.find('iframe').exists()).toBe(false);
+  expect(wrapper.text()).toContain('未保留');
+  expect(wrapper.find('#btn-wb-open-external').exists()).toBe(false);
+  await wrapper.setProps({ data: { video: { source_url: 'https://example.org/lecture' } } });
+  await wrapper.get('#btn-wb-open-external').trigger('click');
+  expect(wrapper.emitted('open-source')).toHaveLength(1);
+});
+
+it("offers the safe embedded player when a remote video link fails, without discarding the record", async () => {
+  const video = { platform: 'bilibili', source_url: 'https://www.bilibili.com/video/BV123',
+    media_url: 'https://example.org/clip.mp4', embed_url: 'https://player.bilibili.com/player.html?bvid=BV123' };
+  const wrapper = mount(WorkbenchPlayer, { props: { data: { video } } });
+  await wrapper.get('video').trigger('error');
+  expect(wrapper.find('iframe').exists()).toBe(false);
+  await wrapper.get('#btn-wb-embed').trigger('click');
+  expect(wrapper.get('iframe').attributes('src')).toBe(video.embed_url);
+  await wrapper.setProps({ data: { video: { ...video, embed_url: 'https://other.example.org/player' } } });
+  await wrapper.get('video').trigger('error');
+  expect(wrapper.find('#btn-wb-embed').exists()).toBe(false);
+});
+
 it("只转发当前嵌入播放器给出的有效时间", async () => {
   const video = { embed_url: "https://player.bilibili.com/player.html?test=1" };
   const wrapper = mount(WorkbenchPlayer, { props: { data: { video } } });

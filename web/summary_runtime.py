@@ -116,6 +116,8 @@ class SummaryRun:
         return {**self.counters, "elapsed_seconds": round(time.monotonic() - self._start, 3)}
 
     def resume(self, key: bytes) -> dict[str, Any] | None:
+        if private_summary.get():
+            return None
         with _cache_lock:
             entry = _retry_cache.pop(key, None)
         if entry is None or entry[0] <= time.monotonic():
@@ -126,6 +128,8 @@ class SummaryRun:
         return json.loads(entry[1])
 
     def remember(self, key: bytes, result: dict) -> None:
+        if private_summary.get():
+            return
         data = json.dumps(result, ensure_ascii=False)
         if len(data) <= _MAX_PARTIAL_CHARS:
             with self._lock:
@@ -165,6 +169,8 @@ def partial_key(
     return digest.digest()
 
 
+# One-off previews must neither consume nor leave retry fragments in the shared cache.
+private_summary: ContextVar[bool] = ContextVar('private_summary', default=False)
 current_run: ContextVar[SummaryRun | None] = ContextVar("summary_run", default=None)
 
 

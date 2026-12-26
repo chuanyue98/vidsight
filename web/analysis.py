@@ -51,6 +51,7 @@ from core.perception import (
 from core.platform_errors import PlatformError
 from platforms.base import ContentInfo, ContentItem
 from platforms.options import ocr_scope
+from web import media_archive
 from web.job_inputs import public_text
 from web.media_workers import ManagedBackgroundTasks, media_workers
 from web.schemas import AnalyzeRequest, ExtractRequest, OcrRecordRequest, SyncRequest
@@ -203,6 +204,11 @@ class _MediaRun:
         self.current = 0.0
         self.total = 0.0
         self.lock = threading.Lock()
+
+    def generation(self, content: ContentItem) -> str:
+        if content.info.content_type == 'audio' or (content.info.content_type == 'video' and content.platform != 'netease'):
+            return media_archive.PENDING + self.key
+        return self.key
 
     def set(self, stage: str, current: float, total: float) -> None:
         with self.lock:
@@ -527,16 +533,24 @@ class AnalysisService:
         run: _MediaRun | None = None, cached_video_path: str | None = None,
     ) -> None:
         run = run or _MediaRun()
+        generation = run.generation(content)
+        db = self.db_path
+
+        def release():
+            if not run.closed:
+                run.close()
+                media_archive.fail(db, entry_id, generation)
+
         if isinstance(tasks, ManagedBackgroundTasks):
-            tasks.resources.callback(run.close)
+            tasks.resources.callback(release)
         else:
             # Starlette may abandon a response without invoking its background
             # callbacks. Do not keep the response (or its other tasks) alive.
-            weakref.finalize(tasks, run.close)
+            weakref.finalize(tasks, release)
         tasks.add_task(
             self._archive_in_worker, run=run, url=content.source_url, platform=content.platform,
             external_id=entry_id, images=content.images, entry_id=entry_id,
-            existing_video_path=cached_video_path, cleanup_temp=False, generation=run.key,
+            existing_video_path=cached_video_path, cleanup_temp=False, generation=generation,
             content_type=content.info.content_type, media_url=content.media_url,
         )
 
@@ -546,6 +560,9 @@ class AnalysisService:
         try:
             run.worker = media_workers.submit("archive", partial(self.archive_task, **kwargs))
             await asyncio.wrap_future(run.worker)
+        except BaseException:
+            media_archive.fail(self.db_path, kwargs['entry_id'], kwargs['generation'])
+            raise
         finally:
             run.close()
 
@@ -609,7 +626,7 @@ class AnalysisService:
 
         payload = build_raw_payload(content, entry_id)
         run = _MediaRun() if req.allow_archive and background_tasks is not None else None
-        protected_record = await self._save_raw_payload(payload, entry_id, run.key if run else None)
+        protected_record = await self._save_raw_payload(payload, entry_id, run.generation(content) if run else None)
         if protected_record is not None:
             return {
                 "extracted": raw_data,
@@ -920,7 +937,15 @@ class AnalysisService:
         request: Request | None = None,
         *,
         reuse_check: Callable[[dict[str, Any]], bool] | None = None,
+        preview: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
+        if preview:
+            # Preview never goes through the raw-save branch, job manager or post-save hooks.
+            config = config.model_copy(update={
+                'force': True, 'extract_only': False, 'allow_archive': False, 'sync_on_complete': False,
+                'work_dir': '', 'keep_files': False,
+            })
+            background_tasks = None
         started_at = time.monotonic()
         cached_video_path: str | None = None
         archive_scheduled = False
@@ -988,7 +1013,7 @@ class AnalysisService:
                     yield {"done": True, "payload": cached}
                     return
 
-            if info.pic and info.pic.startswith(("http://", "https://")):
+            if not preview and info.pic and info.pic.startswith(("http://", "https://")):
                 local = await run_in_threadpool(
                     archive_cover, info.pic, entry_id, content.source_url, self.archive_dir
                 )
@@ -1009,7 +1034,7 @@ class AnalysisService:
                 yield {"step": 2, "msg": f"提取完成（共 {len(raw_lines)} 条原生文本）"}
                 await _ensure_connected(request)
                 protected_record = await self._save_raw_payload(
-                    payload, entry_id, run.key if config.allow_archive and background_tasks is not None else None
+                    payload, entry_id, run.generation(content) if config.allow_archive and background_tasks is not None else None
                 )
                 if protected_record is not None:
                     yield {"saved": entry_id, "step": 4, "msg": "原文提取完成，已保留现有摘要", "reused": True}
@@ -1100,8 +1125,12 @@ class AnalysisService:
                 transcript_extra={"blocks": content.blocks or []},
                 started_at=started_at,
                 media_inputs=media_inputs or None,
-                archive_generation=run.key if config.allow_archive and background_tasks is not None else None,
+                archive_generation=run.generation(content) if config.allow_archive and background_tasks is not None else None,
+                persist=not preview,
             )
+            if preview:
+                yield {'done': True, 'payload': payload}
+                return
             # Signal the record id the moment it is persisted: the job layer
             # uses it to keep a cancel that lands during post-save work
             # (archive/sync) from marking an already-saved record cancelled.
@@ -1119,6 +1148,10 @@ class AnalysisService:
         finally:
             if not (archive_scheduled and stream_completed):
                 run.close()
+                # A cancelled consumer can stop at the 'saved' event before
+                # the archive worker gets attached to the background queue.
+                if entry_id and config.allow_archive and background_tasks is not None:
+                    media_archive.fail(self.db_path, entry_id, media_archive.PENDING + run.key)
 
     def _run_local_asr(
         self,
@@ -1145,9 +1178,12 @@ class AnalysisService:
         filename: str,
         config: AnalyzeRequest,
         digest: Any,
-        background_tasks: BackgroundTasks,
+        background_tasks: BackgroundTasks | None,
         request: Request | None = None,
+        preview: bool = False,
     ) -> AsyncIterator[dict[str, Any]]:
+        if preview:
+            config = config.model_copy(update={'force': True, 'work_dir': '', 'keep_files': False})
         run = _MediaRun()
         error_code = "extraction_failed"
         started_at = time.monotonic()
@@ -1244,7 +1280,11 @@ class AnalysisService:
                 transcript_extra={},
                 started_at=started_at,
                 media_inputs=media_inputs or None,
+                persist=not preview,
             )
+            if preview:
+                yield {'done': True, 'payload': payload}
+                return
             yield {"saved": payload["video"]["id"], "step": 4, "msg": "摘要生成完成"}
 
             self._queue_sync(background_tasks, config, entry_id, self.db_path)
@@ -1377,6 +1417,7 @@ class AnalysisService:
         started_at: float | None = None,
         media_inputs: list[dict[str, Any]] | None = None,
         archive_generation: str | None = None,
+        persist: bool = True,
     ) -> dict[str, Any]:
         lines_list = list(lines or [])
         if not lines_list and not media_inputs:
@@ -1433,9 +1474,10 @@ class AnalysisService:
             },
             "summary": summary_block,
         }
-        await self._save_payload(
-            {**payload, "_archive_generation": archive_generation} if archive_generation else payload
-        )
+        if persist:
+            await self._save_payload(
+                {**payload, "_archive_generation": archive_generation} if archive_generation else payload
+            )
         return payload
 
     _summarize_and_save = summarize_and_save
@@ -1473,6 +1515,8 @@ class AnalysisService:
                     archive_base_dir=stage, existing_video=existing_video,
                     content_type=content_type, media_url=media_url, reuse_dir=destination,
                 )
+                if generation and generation.startswith(media_archive.PENDING):
+                    media_archive.verify_result(archive_data, content_type, entry_id, stage, self.archive_dir)
                 if not archive_data:
                     return
 
@@ -1490,6 +1534,7 @@ class AnalysisService:
                 )
         except Exception:
             logger.exception("Background archiving failed")
+            media_archive.fail(self.db_path, entry_id, generation)
         finally:
             if cleanup_temp:
                 self.cleanup_asr_temp_parent(existing_video_path)

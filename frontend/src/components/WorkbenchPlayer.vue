@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from "vue";
 import { debugLog } from "../lib/debug.js";
+import MediaArchiveBar from "./MediaArchiveBar.vue";
 import { useWorkbenchMedia, YOUTUBE_EMBED_HOSTS } from "../composables/useWorkbenchMedia.js";
 
 const props = defineProps({
@@ -8,9 +9,12 @@ const props = defineProps({
   data: { type: Object, default: null },
   docMode: Boolean,
 });
-const emit = defineEmits(["open-source", "restore", "playback", "time-change"]);
+const emit = defineEmits(["open-source", "restore", "playback", "time-change", "refresh"]);
 const video = computed(() => props.data?.video);
-const { player, playerCoverError, onLocalVideoError } = useWorkbenchMedia(props);
+const { player, playerCoverError, onLocalVideoError, playbackError, onlineOnly, switchOnline,
+  fallbackEmbed, switchEmbed } = useWorkbenchMedia(props);
+const hasOriginal = computed(() => /^https?:\/\//i.test(video.value?.source_url || video.value?.embed_url || ""));
+const online = computed(() => onlineOnly.value || !(props.data?.archive?.files || []).some(f => ['audio', 'video'].includes(f.type)));
 const playerRef = ref(null);
 const mediaRef = ref(null);
 
@@ -66,10 +70,22 @@ defineExpose({ seekTo, handlePlayerMessage });
     v-show="!docMode"
     id="wb-player-wrap"
     class="vs-player"
-    :class="{ 'is-audio': player.kind === 'audio' }"
+    :class="{ 'is-audio': player.kind === 'audio', 'is-text-only': player.kind === 'local-text' }"
   >
+    <div
+      v-if="player.kind === 'local-text'"
+      class="media-unavailable"
+    >
+      本地原文件未保留。仍可查看已保存的转写和摘要。
+    </div>
+    <div
+      v-else-if="player.kind === 'missing'"
+      class="media-unavailable"
+    >
+      找不到本地{{ video?.content_type === 'audio' ? '音频' : '视频' }}文件。已保存的文字内容不受影响。
+    </div>
     <iframe
-      v-if="player.kind === 'iframe'"
+      v-else-if="player.kind === 'iframe'"
       id="wb-player"
       ref="playerRef"
       style="position:absolute; inset:0; width:100%; height:100%; border:0;"
@@ -113,6 +129,7 @@ defineExpose({ seekTo, handlePlayerMessage });
         controls
         class="vs-audio-player"
         :src="player.src"
+        @error="onLocalVideoError"
         @loadedmetadata="emit('restore', $event)"
         @timeupdate="onTimeUpdate"
         @pause="emit('playback', $event)"
@@ -157,12 +174,13 @@ defineExpose({ seekTo, handlePlayerMessage });
           style="color: var(--fg-muted); margin-bottom: 8px;"
         >smart_display</span>
         <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 82%;">
-          该平台暂不支持第三方内嵌播放。<br>
+          这条记录没有可用的网页播放器。<br>
           <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-            可在原网站观看，或开启 <strong>“本地归档”</strong> 后重新解析以本地播放。
+            可打开原网站观看。支持本地归档的记录可在下方单独保存。
           </span>
         </div>
         <button
+          v-if="hasOriginal"
           id="btn-wb-open-external"
           type="button"
           class="vs-btn sm primary"
@@ -185,7 +203,7 @@ defineExpose({ seekTo, handlePlayerMessage });
       <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
         小红书视频链接已过期或不可直接播放。<br>
         <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-          请在左侧设置中开启 <strong>“本地归档”</strong> 后重新解析，即可在 Vidsight 内永久观看。
+          可以尝试本地归档，无需重新总结。
         </span>
       </div>
     </div>
@@ -201,7 +219,7 @@ defineExpose({ seekTo, handlePlayerMessage });
       <div style="color: var(--fg-2); font-size: 13px; text-align: center; max-width: 80%;">
         抖音已限制第三方网页直接播放。<br>
         <span style="color: var(--fg-muted); font-size: 12px; margin-top: 6px; display: inline-block;">
-          若需在 Vidsight 内直接观看此视频，请在左侧设置中开启 <strong>“本地归档”</strong>，然后重新解析。
+          可尝试本地归档，或前往原站播放。
         </span>
       </div>
     </div>
@@ -215,4 +233,50 @@ defineExpose({ seekTo, handlePlayerMessage });
       allowfullscreen
     />
   </div>
+  <div
+    v-if="!docMode && (playbackError || ['douyin-blocked', 'xhs-blocked'].includes(player.kind))"
+    class="media-error"
+  >
+    <p
+      v-if="playbackError"
+      role="alert"
+    >
+      {{ online ? '在线媒体加载失败。原文和摘要仍可阅读。' : '本地副本无法播放，请检查文件是否存在或浏览器是否支持该格式。' }}
+    </p>
+    <button
+      v-if="playbackError && fallbackEmbed"
+      id="btn-wb-embed"
+      type="button"
+      class="vs-btn sm"
+      @click="switchEmbed"
+    >
+      切换为平台播放器
+    </button>
+    <button
+      v-if="hasOriginal && (!data?.media_archive || !playbackError)"
+      type="button"
+      class="vs-btn sm ghost"
+      @click="emit('open-source')"
+    >
+      打开原网页
+    </button>
+  </div>
+  <MediaArchiveBar
+    v-if="!docMode && data?.media_archive && videoId"
+    :key="videoId"
+    :record-id="videoId"
+    :initial="data.media_archive"
+    :online="online"
+    :playback-error="playbackError"
+    @online="switchOnline"
+    @open-source="emit('open-source')"
+    @refresh="emit('refresh', $event)"
+  />
 </template>
+
+<style scoped>
+.media-unavailable { display: grid; place-items: center; height: 100%; padding: 18px; color: var(--fg-2); background: var(--ink-2); font-size: 13px; }
+.is-text-only { aspect-ratio: auto; }
+.media-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; color: var(--warn); font-size: 13px; }
+.media-error p { width: 100%; }
+</style>

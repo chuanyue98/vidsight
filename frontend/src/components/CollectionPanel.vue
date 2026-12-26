@@ -121,8 +121,8 @@ function submit() {
 </script>
 
 <template>
-  <div class="lib-header">
-    <div style="display: flex; align-items: center; gap: 12px;">
+  <div class="lib-header collection-header">
+    <div class="collection-title">
       <button
         class="vs-btn sm"
         @click="emit('back')"
@@ -132,19 +132,19 @@ function submit() {
       </button>
       <div>
         <span class="vs-eyebrow">批量导入</span>
-        <h1 style="font-size: 20px; font-weight: 600; margin-top: 4px;">
-          {{ platformName ? platformLabel({ platform: platformName }) : '解析列表' }}
-          <span
-            v-if="items.length > 0"
-            class="vs-mono"
-            style="font-size: 13px; color: var(--fg-muted); font-weight: 400;"
-          >· 共 {{ items.length }} 条 · 已选 {{ selected.size }}</span>
-        </h1>
+        <h1>{{ platformName ? platformLabel({ platform: platformName }) : '解析列表' }}</h1>
+        <p
+          v-if="items.length > 0"
+          class="collection-count"
+          role="status"
+        >
+          共 {{ items.length }} 条 · 已选 {{ selected.size }}
+        </p>
       </div>
     </div>
     <div
       v-if="items.length > 0"
-      style="display: flex; align-items: center; gap: 8px;"
+      class="collection-actions"
     >
       <button
         class="vs-btn"
@@ -187,7 +187,7 @@ function submit() {
     <span class="vs-spin" />
     <span>正在解析列表… 已等待 {{ elapsed }} 秒</span>
     <span style="font-size: 11px; max-width: 420px; text-align: center; line-height: 1.6;">
-      抖音用户主页需要在无头浏览器中解析，首次可能需要十几秒到一分钟；小红书主页直接读取页面数据，通常很快。请耐心等待。
+      现在只读取列表。勾选条目并开始处理后，才会下载、转写或保存。
     </span>
   </div>
   <div
@@ -201,12 +201,20 @@ function submit() {
     <p style="color: var(--err); max-width: 480px; text-align: center;">
       {{ error }}
     </p>
-    <button
-      class="vs-btn"
-      @click="emit('back')"
-    >
-      返回首页
-    </button>
+    <div class="collection-recovery">
+      <button
+        class="vs-btn primary"
+        @click="resolve(props.url)"
+      >
+        重试读取列表
+      </button>
+      <button
+        class="vs-btn"
+        @click="emit('back')"
+      >
+        返回首页
+      </button>
+    </div>
   </div>
   <div
     v-else-if="filteredItems.length === 0"
@@ -275,3 +283,16 @@ function submit() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.collection-header { flex-wrap: wrap; gap: 12px; }
+.collection-title, .collection-actions, .collection-recovery { display: flex; align-items: center; gap: 8px; }
+.collection-title h1 { font-size: 20px; font-weight: 600; margin: 4px 0 2px; }
+.collection-count { color: var(--fg-muted); font-size: 12px; }
+.collection-actions { flex-wrap: wrap; }
+.collection-recovery { justify-content: center; flex-wrap: wrap; }
+@media (max-width: 520px) {
+  .collection-actions { width: 100%; }
+  .collection-actions button { flex: 1; justify-content: center; }
+}
+</style>

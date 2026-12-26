@@ -127,6 +127,17 @@ describe("LibraryPanel", () => {
     expect(listAnalyses).toHaveBeenCalledWith(expect.objectContaining({ source: "bilibili" }));
   });
 
+  it("exposes unread links as a reversible shortcut for the actual category filter", async () => {
+    const wrapper = await mountWithItems([item("a")]);
+    const unread = wrapper.findAll(".library-index button").find(button => button.text() === "待读链接");
+    await unread.trigger("click");
+    await flushPromises();
+    expect(unread.attributes("aria-pressed")).toBe("true");
+    expect(listAnalyses).toHaveBeenLastCalledWith(expect.objectContaining({ category: "待读链接" }));
+    await unread.trigger("click");
+    expect(listAnalyses).toHaveBeenLastCalledWith(expect.objectContaining({ category: "" }));
+  });
+
   it("calls deleteAnalyses and notifies after confirmation", async () => {
     const wrapper = await mountWithItems([item("a")]);
     await wrapper.find(".vs-btn.danger.ghost").trigger("click");

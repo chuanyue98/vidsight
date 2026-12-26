@@ -46,6 +46,7 @@ from platforms.browser_html import close_browser_pool
 from platforms.browser_runtime import browser_status
 from platforms.cookies import cookie_header
 from platforms.extractors.douyin import MOBILE_UA, fresh_play_url
+from web import media_archive
 from web.agent import (
     UploadTooLargeError,
     cleanup_upload,
@@ -119,6 +120,7 @@ from web.library import (
 )
 from web.migrations import UnsupportedDatabaseVersion
 from web.organization import create_router as create_organization_router
+from web.preview import create_preview_router
 from web.schemas import (
     DEFAULT_API_BASE,
     DEFAULT_ASR_API_BASE,
@@ -174,6 +176,7 @@ _HTTPX_CLIENT: httpx.AsyncClient | None = None
 async def lifespan(_: FastAPI):
     await run_in_threadpool(init_db)
     await run_in_threadpool(prepare_archive_dir)
+    await run_in_threadpool(media_archive.recover, DB_PATH)
     # Remove ASR temp dirs leaked by past crashes/kills (disconnect-path
     # leaks are handled by schedule_asr_temp_cleanup at runtime).
     if not _SANDBOX_DIR:
@@ -902,6 +905,24 @@ async def get_analysis_detail(id: str) -> dict[str, Any]:
     return await run_in_threadpool(load_analysis_detail, id)
 
 
+@app.get('/api/media-archive/{id:path}')
+def get_media_archive(id: str):
+    return media_archive.read_state(DB_PATH, ARCHIVE_DIR, id)
+
+
+@app.post('/api/media-archive/{id:path}', status_code=202)
+def save_media_archive(id: str):
+    return media_archive.start(build_analysis_service(), id)
+
+
+@app.delete('/api/media-archive/{id:path}')
+def remove_media_archive(id: str):
+    try:
+        return media_archive.remove(DB_PATH, ARCHIVE_DIR, id)
+    except OSError:
+        raise HTTPException(409, '无法移除副本，请检查文件占用和目录权限')
+
+
 @app.delete("/api/analyses/{id}")
 async def delete_analysis(id: str) -> dict[str, str]:
     try:
@@ -1162,6 +1183,7 @@ app.include_router(create_backup_router(lambda: DB_PATH, lambda: ARCHIVE_DIR))
 app.include_router(create_organization_router(lambda: DB_PATH))
 app.include_router(create_versions_router(lambda: DB_PATH))
 app.include_router(create_search_router(lambda: DB_PATH))
+app.include_router(create_preview_router(lambda: build_analysis_service(), lambda: DB_PATH))
 
 
 @app.api_route("/static/archives/{file_path:path}", methods=["GET", "HEAD"], name="archives")

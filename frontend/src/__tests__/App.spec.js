@@ -352,6 +352,8 @@ describe("App.vue", () => {
   });
 
   it("postMessage youtube progress events update the workbench's playback time", async () => {
+    getAnalysisDetail.mockResolvedValueOnce({ ...DETAIL_FIXTURE, video: { ...DETAIL_FIXTURE.video,
+      platform: "youtube", embed_url: "https://www.youtube.com/embed/fixture" } });
     const wrapper = mountApp();
     await wrapper.vm.viewDetail("vid-1");
     await flushPromises();

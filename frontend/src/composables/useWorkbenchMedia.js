@@ -48,6 +48,7 @@ function selectPlayer({ video, archive }, proxyFailed) {
 
   const media = isSafeMediaUrl(video.media_url) ? video.media_url : "";
   if (video.content_type === "audio") {
+    if (video.platform === "local" && !media) return { kind: "local-text" };
     const embed = embedSource(video.embed_url);
     // 部分播客使用无扩展名的音频地址，平台页面则优先使用可嵌入的播放器。
     if (media && (DIRECT_AUDIO_EXT_RE.test(media) || (media !== video.source_url && !embed))) {
@@ -58,6 +59,7 @@ function selectPlayer({ video, archive }, proxyFailed) {
 
   const archived = archive?.files?.find((file) => file.type === "video")?.path;
   if (archived) return { kind: "video", src: archived };
+  if (video.platform === "local") return { kind: "local-text" };
   if (video.platform === "xiaohongshu") {
     return media ? { kind: "video", src: media } : { kind: "xhs-blocked" };
   }
@@ -70,7 +72,7 @@ function selectPlayer({ video, archive }, proxyFailed) {
     };
   }
   if (DIRECT_VIDEO_EXT_RE.test(media)) return { kind: "video", src: media };
-  if (!video.embed_url) return { kind: "iframe", src: "about:blank" };
+  if (!video.embed_url) return { kind: "external-video" };
   const embed = video.embed_url !== video.source_url && embedSource(video.embed_url);
   return embed ? { kind: "iframe", src: embed } : { kind: "external-video" };
 }
@@ -78,17 +80,47 @@ function selectPlayer({ video, archive }, proxyFailed) {
 export function useWorkbenchMedia(props) {
   const proxyFailed = ref(false);
   const playerCoverError = ref(false);
-  const player = computed(() => props.docMode
-    ? { kind: "none" }
-    : selectPlayer(props.data || {}, proxyFailed.value));
+  const onlineOnly = ref(false);
+  const playbackError = ref(false);
+  const embedded = ref(false);
+  const fallbackEmbed = computed(() => {
+    const { video, archive } = props.data || {};
+    if (!video || video.embed_url === video.source_url || (!onlineOnly.value && archive?.files?.some(file =>
+      ["audio", "video"].includes(file.type)))) return "";
+    return embedSource(video.embed_url);
+  });
+  function switchEmbed() {
+    if (!fallbackEmbed.value) return;
+    embedded.value = true;
+    playbackError.value = false;
+  }
+  const player = computed(() => {
+    if (props.docMode) return { kind: "none" };
+    const data = props.data || {};
+    if (embedded.value && fallbackEmbed.value) return { kind: "iframe", src: fallbackEmbed.value };
+    if (onlineOnly.value) return selectPlayer({ video: data.video }, proxyFailed.value);
+    if (data.media_archive?.status === "missing" ||
+      (data.media_archive && !data.media_archive.size_bytes && data.archive?.files?.some(f => f.type === data.media_archive.kind))) {
+      return { kind: "missing" };
+    }
+    return selectPlayer(data, proxyFailed.value);
+  });
+  function switchOnline() {
+    onlineOnly.value = true;
+    playbackError.value = false;
+  }
 
   function onLocalVideoError() {
     if (player.value.proxy) proxyFailed.value = true;
+    else playbackError.value = true;
   }
 
   watch(() => props.data, () => {
     proxyFailed.value = false;
     playerCoverError.value = false;
+    playbackError.value = false;
+    onlineOnly.value = false;
+    embedded.value = false;
   });
-  return { player, playerCoverError, onLocalVideoError };
+  return { player, playerCoverError, onLocalVideoError, playbackError, onlineOnly, switchOnline, fallbackEmbed, switchEmbed };
 }

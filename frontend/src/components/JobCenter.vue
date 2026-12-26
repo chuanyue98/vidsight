@@ -6,6 +6,7 @@ import { confirmDialog, notify } from "../lib/ui.js";
 
 const emit = defineEmits(["close", "open-record", "track"]);
 const states = { queued: "排队中", running: "处理中", paused: "已暂停", done: "已完成", cancelled: "已取消", error: "失败" };
+const mediaLabels = { pending: "正在保存媒体", failed: "归档失败，可打开记录重试", saved: "已存本地副本", missing: "本地副本缺失", idle: "未存本地副本" };
 const actions = {
   pause: { label: "暂停", request: pauseAgentJob },
   resume: { label: "继续", request: resumeAgentJob },
@@ -188,6 +189,10 @@ onBeforeUnmount(() => {
             >{{ states[job.status] || '状态未知' }}</span>
             <span v-if="job.status === 'queued' && job.queue_position">第 {{ job.queue_position }} 位</span>
             <span v-if="job.extract_only">仅提取原文</span>
+            <span
+              v-if="mediaLabels[job.media_status]"
+              :class="{ 'job-error': ['missing', 'failed'].includes(job.media_status) }"
+            >{{ mediaLabels[job.media_status] }}</span>
             <time v-if="job.created_at">{{ createdTime(job.created_at) }}</time>
           </div>
           <h3 :title="title(job)">

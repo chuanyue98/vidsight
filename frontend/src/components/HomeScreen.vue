@@ -1,8 +1,8 @@
 <script setup>
 import { reactive, ref, computed } from "vue";
-import { contentTypeLabel, displayTitle, extractFirstUrl, firstImage, formatDate, formatDuration, isCollectionUrl, isDocumentItem, platformLabel } from "../lib/content.js";
-import { getActiveProvider } from "../lib/api.js";
-import { notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
+import { contentTypeLabel, displayTitle, extractFirstUrl, firstImage, formatDate, formatDuration, identifyLink, isCollectionUrl, isDocumentItem, platformLabel } from "../lib/content.js";
+import { fetchJson, getActiveProvider } from "../lib/api.js";
+import { notify, notifyImageLoadFailed, vLazyImg } from "../lib/ui.js";
 import { useAppStore } from "../stores/app.js";
 import VidsightEmpty from "./VidsightEmpty.vue";
 import PlatformSupport from "./PlatformSupport.vue";
@@ -15,7 +15,9 @@ const props = defineProps({
   total: { type: Number, default: 0 },
   extracting: { type: Boolean, default: false },
 });
-const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings", "browse-library", "extract-raw"]);
+const emit = defineEmits(["parse", "upload", "open", "resolve-list", "open-settings", "browse-library", "extract-raw", "preview", "bookmarked"]);
+const bookmarking = ref(false);
+const previewUpload = ref(false);
 
 // 新用户引导：若当前 provider 没填 API Key，解析时 LLM 总结会失败。
 // 在首页顶部展示一条温和的 banner，引导用户前往设置。用户可关闭，
@@ -35,6 +37,7 @@ function dismissConfigBanner() {
 }
 
 const url = ref("");
+const link = computed(() => identifyLink(extractFirstUrl(url.value)));
 const urlError = ref("");
 const urlFocused = ref(false);
 const dropHover = ref(false);
@@ -64,13 +67,7 @@ function validateUrl(val) {
   if (!val || !val.trim()) return "请输入链接";
   const found = extractFirstUrl(val);
   if (!found) return "链接格式不正确";
-  try {
-    const parsed = new URL(found);
-    if (!["http:", "https:"].includes(parsed.protocol)) return "仅支持 http/https 链接";
-    return null;
-  } catch {
-    return "链接格式不正确";
-  }
+  return identifyLink(found) ? null : "请输入有效的链接，不要在网址中附带账号密码";
 }
 
 function onParseClick() {
@@ -89,6 +86,36 @@ function onParseClick() {
     return;
   }
   emit("parse", clean);
+}
+
+async function onQuickAction(action) {
+  if (bookmarking.value) return;
+  urlError.value = validateUrl(url.value) || "";
+  if (urlError.value) return;
+  const input = url.value;
+  const clean = extractFirstUrl(input);
+  if (isCollectionUrl(clean)) {
+    urlError.value = "请粘贴单条内容链接。合集可用「解析」选择要导入的条目。";
+    return;
+  }
+  if (action === "preview") {
+    url.value = "";
+    emit("preview", clean);
+    return;
+  }
+  bookmarking.value = true;
+  try {
+    const result = await fetchJson("/api/bookmarks", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: clean }),
+    }, "链接收藏失败");
+    if (url.value === input) url.value = "";
+    emit("bookmarked");
+    notify(result.reused ? "已收藏已有记录，未重新解析" : "已加入内容库 · 待读链接", "success");
+  } catch (e) {
+    if (url.value === input) urlError.value = e.message;
+  } finally {
+    bookmarking.value = false;
+  }
 }
 
 function onUrlKeydown(e) {
@@ -119,7 +146,7 @@ function onChipClick(chipUrl) {
 
 function onDrop(e) {
   dropHover.value = false;
-  if (e.dataTransfer.files.length) emit("upload", e.dataTransfer.files[0]);
+  if (e.dataTransfer.files.length) emit(previewUpload.value ? "preview" : "upload", e.dataTransfer.files[0]);
 }
 
 function onDropKeydown(e) {
@@ -130,7 +157,7 @@ function onDropKeydown(e) {
 }
 
 function onFileChange() {
-  if (fileInputRef.value.files.length) emit("upload", fileInputRef.value.files[0]);
+  if (fileInputRef.value.files.length) emit(previewUpload.value ? "preview" : "upload", fileInputRef.value.files[0]);
   fileInputRef.value.value = "";
 }
 </script>
@@ -196,7 +223,10 @@ function onFileChange() {
         ref="urlInputRef"
         v-model="url"
         type="text"
-        placeholder="粘贴视频、播客、文章或社媒链接；用户主页 / 收藏夹 / 播客主页 / RSS 自动识别为列表"
+        placeholder="粘贴链接或分享文字"
+        aria-label="链接或分享文字"
+        aria-describedby="home-link-intent"
+        :aria-invalid="Boolean(urlError)"
         spellcheck="false"
         @focus="urlFocused = true"
         @blur="urlFocused = false"
@@ -208,9 +238,10 @@ function onFileChange() {
         class="vs-btn primary lg"
         @click="onParseClick"
       >
-        解析
+        {{ link?.collection ? '查看列表' : '解析并保存' }}
         <span
           class="material-symbols-outlined mi-sm"
+          aria-hidden="true"
           style="margin-left: 4px;"
         >arrow_forward</span>
       </button>
@@ -231,8 +262,43 @@ function onFileChange() {
       </button>
     </div>
 
+    <div class="quick-actions">
+      <button
+        id="btn-home-preview"
+        type="button"
+        class="vs-btn ghost sm"
+        :disabled="bookmarking"
+        @click="onQuickAction('preview')"
+      >
+        <span
+          class="material-symbols-outlined mi-sm"
+          aria-hidden="true"
+        >visibility</span>临时速览
+      </button>
+      <button
+        id="btn-home-bookmark"
+        type="button"
+        class="vs-btn ghost sm"
+        :disabled="bookmarking"
+        @click="onQuickAction('bookmark')"
+      >
+        <span
+          class="material-symbols-outlined mi-sm"
+          aria-hidden="true"
+        >bookmark_add</span>{{ bookmarking ? '收藏中…' : '仅收藏链接' }}
+      </button>
+    </div>
+    <p
+      id="home-link-intent"
+      class="link-intent"
+      aria-live="polite"
+    >
+      <strong v-if="link">{{ link.label }}{{ link.collection ? '列表' : link.short ? '分享链接' : '' }}</strong>
+      {{ link?.collection ? '先列出条目，勾选后才会导入。' : link?.short ? '提交后识别原内容。速览不自动保存。' : '解析和提取会入库；速览不自动保存。' }}
+    </p>
     <div
       v-if="urlError"
+      role="alert"
       style="color: var(--err); font-size: 11px; margin-top: 4px;"
     >
       {{ urlError }}
@@ -294,6 +360,14 @@ function onFileChange() {
         @change="onFileChange"
       >
     </div>
+
+    <label class="preview-upload">
+      <input
+        v-model="previewUpload"
+        type="checkbox"
+      >
+      本地文件也用临时速览，先不入库
+    </label>
 
     <div class="vs-recent">
       <div style="display: flex; align-items: center; gap: 8px;">
@@ -361,3 +435,15 @@ function onFileChange() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.preview-upload { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--fg-3); cursor: pointer; }
+.quick-actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
+.link-intent { min-height: 20px; margin: 4px 4px 0; color: var(--fg-muted); font-size: 12px; line-height: 1.55; }
+.link-intent strong { color: var(--fg-2); font-weight: 600; margin-right: 8px; }
+@media (max-width: 540px) {
+  .inner h1 { font-size: clamp(22px, 8vw, 32px); line-height: 1.22; }
+  .link-intent { margin-inline: 8px; }
+  .quick-actions button { min-height: 42px; }
+}
+</style>

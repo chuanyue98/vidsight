@@ -1,4 +1,4 @@
-export const DOCUMENT_TYPES = ["article", "answer", "note", "post", "profile"];
+export const DOCUMENT_TYPES = ["article", "answer", "note", "post", "profile", "bookmark"];
 
 export const PLATFORM_LABELS = {
   bilibili: "B站",
@@ -87,6 +87,7 @@ function lookupPlatformLabel(key) {
 }
 
 export const CONTENT_TYPE_LABELS = {
+  bookmark: "待读链接",
   article: "文章",
   answer: "回答",
   note: "笔记",
@@ -98,6 +99,7 @@ export const CONTENT_TYPE_LABELS = {
 
 export const CATEGORY_OPTIONS = [
   "",
+  "待读链接",
   "B站视频",
   "B站图文",
   "B站音频",
@@ -143,6 +145,7 @@ export function computeCategory(platform, contentType, source) {
   const ct = (contentType || "video").toLowerCase();
   const platLower = (platform || "").toLowerCase();
   if (platLower === "netease" && (ct === "video" || ct === "audio")) return "网易云音乐";
+  if (ct === "bookmark") return "待读链接";
   if (ct === "video") return `${label}视频`;
   if (ct === "audio") return `${label}音频`;
   if (ct === "note") return `${label}图文`;

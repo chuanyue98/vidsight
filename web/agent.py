@@ -930,7 +930,17 @@ async def list_jobs_endpoint(
     offset: int = Query(0, ge=0, le=2**63 - 1),
     _=Depends(verify_agent_token),
 ):
-    return await job_manager.list_jobs(limit, offset)
+    result = await job_manager.list_jobs(limit, offset)
+    await _add_media_status(result['items'])
+    return result
+
+
+async def _add_media_status(jobs):
+    from core.runtime import archive_path
+    from web.media_archive import annotate_jobs
+
+    if any(job.get('record_id') for job in jobs):
+        await run_in_threadpool(annotate_jobs, _lookup_db(), archive_path(), jobs)
 
 
 @router.post("/jobs/{job_id}/pause", summary="暂停排队")
@@ -960,7 +970,9 @@ async def get_job_status_endpoint(
     job = await job_manager.aget_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="未找到该任务")
-    return job_manager.describe_job(job_id, job)
+    result = job_manager.describe_job(job_id, job)
+    await _add_media_status([result])
+    return result
 
 
 @router.delete(

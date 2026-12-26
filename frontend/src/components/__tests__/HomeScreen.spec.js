@@ -210,6 +210,21 @@ describe("HomeScreen auto-detection of collection links", () => {
     expect(wrapper.emitted("resolve-list")).toBeUndefined();
   });
 
+  it("shows what will happen before sending a YouTube playlist or feed", async () => {
+    const wrapper = mount(HomeScreen);
+    const input = wrapper.get("#home-url-input");
+    const playlist = "https://www.youtube.com/playlist?list=PLabc";
+    await input.setValue(playlist);
+    expect(wrapper.get("#home-link-intent").text()).toContain("YouTube列表");
+    expect(wrapper.get("#btn-home-parse").text()).toContain("查看列表");
+    expect(wrapper.emitted("resolve-list")).toBeUndefined();
+    await wrapper.get("#btn-home-parse").trigger("click");
+    await input.setValue("feed://example.org/channel");
+    await wrapper.get("#btn-home-parse").trigger("click");
+    expect(wrapper.emitted("resolve-list")).toEqual([[playlist], ["feed://example.org/channel"]]);
+    expect(wrapper.emitted("parse")).toBeUndefined();
+  });
+
   it("普通视频链接仍走单条解析", async () => {
     const wrapper = mount(HomeScreen, { props: { items: [], total: 0 } });
     const url = "https://www.bilibili.com/video/BV1xx411c7mD";

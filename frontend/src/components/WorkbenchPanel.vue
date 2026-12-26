@@ -18,7 +18,7 @@ const props = defineProps({
   data: { type: Object, default: null },
   submitting: { type: String, default: null },
 });
-const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted", "reanalyze", "retranscribe"]);
+const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted", "reanalyze", "retranscribe", "preview"]);
 
 const activeTab = ref("summary");
 const readingPanelRef = ref(null);
@@ -168,7 +168,10 @@ onMounted(() => document.addEventListener("click", onDocClick));
 onUnmounted(() => document.removeEventListener("click", onDocClick));
 
 function onMoreMenuEscape(e) {
-  if (e.key === "Escape") moreMenuOpen.value = false;
+  if (e.key === "Escape" && moreMenuOpen.value) {
+    moreMenuOpen.value = false;
+    actionMenuRef.value?.querySelector("#btn-wb-more")?.focus();
+  }
 }
 onMounted(() => window.addEventListener("keydown", onMoreMenuEscape));
 onUnmounted(() => window.removeEventListener("keydown", onMoreMenuEscape));
@@ -333,7 +336,42 @@ defineExpose({
 </script>
 
 <template>
-  <div style="display:flex; flex-direction:column; height:100%;">
+  <section
+    v-if="video?.content_type === 'bookmark'"
+    class="saved-link"
+  >
+    <span class="vs-eyebrow">待读链接</span>
+    <h2>{{ video.title }}</h2>
+    <p>只收藏了原链接，尚未提取正文或下载媒体。</p>
+    <p class="link-text">
+      {{ video.source_url }}
+    </p>
+    <div>
+      <button
+        class="vs-btn primary"
+        @click="emit('preview', video.source_url)"
+      >
+        临时速览
+      </button>
+      <button
+        class="vs-btn"
+        @click="onOpenSource"
+      >
+        打开原网页
+      </button>
+      <button
+        class="vs-btn ghost"
+        @click="onDeleteRecord"
+      >
+        删除链接
+      </button>
+    </div>
+    <p>速览后可将原文和摘要保存到内容库。</p>
+  </section>
+  <div
+    v-else
+    style="display:flex; flex-direction:column; height:100%;"
+  >
     <div class="vs-top">
       <div
         id="workbench-tabs"
@@ -607,6 +645,7 @@ defineExpose({
           :data="data"
           :doc-mode="docMode"
           @open-source="onOpenSource"
+          @refresh="emit('refresh', $event)"
           @restore="restorePlayback"
           @playback="rememberPlayback"
           @time-change="updatePlaybackTime"
@@ -985,3 +1024,11 @@ defineExpose({
     </div>
   </div>
 </template>
+
+<style scoped>
+.saved-link { width: min(620px, 100%); margin: auto; padding: 28px; overflow: auto; overflow-wrap: anywhere; }
+.saved-link h2 { margin: 10px 0; }
+.saved-link p { color: var(--fg-3); font-size: 14px; line-height: 1.6; }
+.saved-link .link-text { font-family: var(--font-mono); margin: 20px 0; }
+.saved-link > div { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+</style>

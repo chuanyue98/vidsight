@@ -31,7 +31,11 @@ function onImgError() {
   imgError.value = true;
   notifyImageLoadFailed();
 }
-const sourceLabel = computed(() => platformLabel(props.item));
+const isBookmark = computed(() => props.item.content_type === "bookmark");
+const sourceLabel = computed(() => {
+  if (isBookmark.value && props.item.platform === "unknown") return "网页链接";
+  return platformLabel(props.item);
+});
 const ownerLabel = computed(() => props.item.owner || platformLabel(props.item));
 const pillLabel = computed(() => {
   if (isDocumentItem(props.item)) return categoryLabel(props.item);
@@ -140,6 +144,7 @@ function openExport(format) {
           >open_in_new</span>
         </button>
         <button
+          v-if="item.content_type !== 'bookmark'"
           class="lib-action-btn"
           title="导出 Markdown"
           aria-label="导出 Markdown"
@@ -151,6 +156,7 @@ function openExport(format) {
           >description</span>
         </button>
         <button
+          v-if="item.content_type !== 'bookmark'"
           class="lib-action-btn"
           title="导出字幕"
           aria-label="导出字幕"
@@ -162,6 +168,7 @@ function openExport(format) {
           >subtitles</span>
         </button>
         <button
+          v-if="item.content_type !== 'bookmark'"
           class="lib-action-btn"
           title="导出文本"
           aria-label="导出文本"
@@ -277,7 +284,9 @@ function openExport(format) {
       ><span class="hash">#</span><Highlight :text="k" /></span>
     </div>
     <div class="rm">
-      {{ formatDate(item.created_at) }} · {{ sourceLabel }} · @<Highlight :text="ownerLabel" />
+      {{ formatDate(item.created_at) }} · {{ sourceLabel }}<template v-if="!isBookmark">
+        · @<Highlight :text="ownerLabel" />
+      </template>
     </div>
   </div>
 </template>
@@ -286,6 +295,10 @@ function openExport(format) {
 .lib-card { min-width: 0; overflow-wrap: anywhere; }
 .lib-card :deep(mark) { background: var(--signal-8); color: var(--signal-0); border-radius: 2px; }
 .lib-card:focus-within .lib-card-actions { opacity: 1; }
+@media (hover: none) {
+  .lib-card .lib-card-actions { opacity: 1; top: 8px; bottom: auto; }
+  .lib-card .lib-action-btn { width: 40px; height: 40px; }
+}
 .organize-row, .user-labels { display: flex; align-items: center; gap: 4px; }
 .organize-row { margin-block: -4px; }
 .rct { flex: 1; font-size: 11px; color: var(--fg-muted); }
