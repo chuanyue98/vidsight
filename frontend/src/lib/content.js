@@ -210,13 +210,19 @@ export const firstImage = (item) =>
 
 export const displayTitle = (item) => item?.title || item?.description || "未命名记录";
 
-const URL_PATTERN = /https?:\/\/[^\s"'<>\u4e00-\u9fff]+/i;
+const URL_PATTERN = /(?:feed:(?:https?:)?|https?:)\/\/[^\s"'<>\u4e00-\u9fff]+/i;
 const TRAILING_PUNCT = /[。、！!？?，,；;：:」』「『~～…\s\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+$/;
 
 export function extractFirstUrl(text) {
   const m = (text || "").trim().match(URL_PATTERN);
   if (!m) return null;
   let cleaned = m[0];
+  // Apple embeds a localized show title in the path, before the numeric ID.
+  // Keep that path intact without swallowing share copy after other URLs.
+  if (/^https?:\/\/podcasts\.apple\.com\//i.test(cleaned)) {
+    const apple = text.trim().slice(m.index).match(/^https?:\/\/podcasts\.apple\.com\/(?:[^\s"'<>/?#]+\/)*id\d+\/?(?:[?#][^\s"'<>\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]*)?/i);
+    if (apple) cleaned = new URL(apple[0]).href;
+  }
   while (true) {
     let next = cleaned.replace(TRAILING_PUNCT, "");
     const closeCount = (next.match(/\)/g) || []).length;
@@ -268,7 +274,11 @@ export function isCollectionUrl(url) {
     return /^\/podcast\/[^/]+\/?$/.test(path);
   }
   if (host === "podcasts.apple.com") {
-    return /\/id\d+/.test(path) && !parsed.searchParams.has("i");
+    return /\/id\d+\/?$/.test(path) && !parsed.searchParams.has("i");
+  }
+  if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") {
+    // watch?v=...&list=... is a share of one video, not a batch import.
+    return /^\/playlist\/?$/.test(path) && !!parsed.searchParams.get("list") && host !== "youtu.be";
   }
   if ((host === "github.com" || host === "gitlab.com") && /\/blob\//.test(path)) {
     return false;
@@ -282,6 +292,32 @@ export function isCollectionUrl(url) {
     return true;
   }
   return false;
+}
+
+// Identification is purely local. It says what we are about to try, not
+// whether the origin is accessible or whether it has subtitles or media.
+export function identifyLink(url) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url.replace(/^feed:(?=https?:\/\/)/i, "").replace(/^feed:\/\//i, "https://"));
+    if (!/[a-z0-9]/i.test(parsed.hostname) || !["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+    const host = parsed.hostname;
+    const on = (...domains) => domains.some(domain => host === domain || host.endsWith(`.${domain}`));
+    let label = host;
+    if (on("youtube.com", "youtu.be")) label = "YouTube";
+    else if (on("bilibili.com", "b23.tv")) label = "B 站";
+    else if (on("douyin.com", "iesdouyin.com")) label = "抖音";
+    else if (on("xiaohongshu.com", "xhslink.com", "xhslink.cn")) label = "小红书";
+    else if (on("xiaoyuzhoufm.com")) label = "小宇宙";
+    else if (on("podcasts.apple.com")) label = "Apple 播客";
+    else if (on("zhihu.com")) label = "知乎";
+    else if (on("mp.weixin.qq.com")) label = "微信公众号";
+    const collection = isCollectionUrl(url);
+    const short = on("b23.tv", "xhslink.com", "xhslink.cn", "v.douyin.com");
+    return { label, collection, short };
+  } catch {
+    return null;
+  }
 }
 
 export const renderInlineMarkdown = (text) => {

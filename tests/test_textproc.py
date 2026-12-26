@@ -67,6 +67,11 @@ class TestNormalizeUrl:
         result = normalize_url("分享链接: https://example.com/video 点击查看")
         assert result == "https://example.com/video"
 
+    def test_keeps_localized_apple_podcast_slug_and_episode_id(self):
+        assert normalize_url('分享 https://podcasts.apple.com/cn/podcast/中文/id123?i=77。打开') == (
+            'https://podcasts.apple.com/cn/podcast/%E4%B8%AD%E6%96%87/id123?i=77'
+        )
+
     def test_returns_clean_url_unchanged(self):
         assert normalize_url("https://example.com") == "https://example.com"
 

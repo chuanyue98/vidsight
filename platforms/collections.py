@@ -22,6 +22,9 @@ def resolve_collection(url: str, raw_cookies: str | None = None) -> list[dict[st
     with platform_error_scope():
         normalized = normalize_url(url)
         check_url_safety(normalized)
+        # Retain the explicit feed intent even when the HTTP path has no feed suffix.
+        if url.strip().lower().startswith(('feed://', 'feed:http://', 'feed:https://')):
+            return podcasts_rss.extract_collection('feed:' + normalized)
         for extractor in COLLECTION_EXTRACTORS:
             match_fn = getattr(extractor, "match_collection", None)
             extract_fn = getattr(extractor, "extract_collection", None)

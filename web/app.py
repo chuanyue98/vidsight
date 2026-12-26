@@ -40,6 +40,7 @@ from core import (
 )
 from core.llm_capabilities import resolve_model_capabilities
 from core.perception import prepare_vision_image_inputs, sample_video_keyframes
+from core.platform_errors import classify_platform_error
 from platforms import resolve_content
 from platforms.browser_html import close_browser_pool
 from platforms.browser_runtime import browser_status
@@ -970,6 +971,7 @@ async def resolve_playlist(body: PlaylistResolveRequest):
         raise HTTPException(status_code=400, detail="请提供播放列表链接")
     zhihu_cookies = body.zhihu_cookies.strip() or None
 
+    from core.net import url_has_domain
     from platforms.collections import resolve_collection
     from platforms.extractors import xiaohongshu, zhihu
     from platforms.extractors.xiaohongshu import extract_profile_note_list
@@ -1017,7 +1019,8 @@ async def resolve_playlist(body: PlaylistResolveRequest):
 
     try:
         collection_cookies = zhihu_cookies if (zhihu_cookies and zhihu.match_collection(url)) else None
-        collection_items = await run_in_threadpool(resolve_collection, url, collection_cookies)
+        feed = body.url.strip().lower().startswith(('feed://', 'feed:http://', 'feed:https://'))
+        collection_items = await run_in_threadpool(resolve_collection, f'feed:{url}' if feed else url, collection_cookies)
     except VideoSummaryError as exc:
         return extraction_error_response(exc)
     if collection_items is not None:
@@ -1026,13 +1029,21 @@ async def resolve_playlist(body: PlaylistResolveRequest):
         collection_items = await _annotate_in_library(collection_items)
         return {"items": collection_items, "platform": collection_items[0].get("platform")}
 
+    parsed = urllib.parse.urlsplit(url)
+    youtube_playlist = (url_has_domain(url, 'youtube.com') and parsed.path.rstrip('/') == '/playlist'
+                        and bool(urllib.parse.parse_qs(parsed.query).get('list')))
     try:
         items = await run_in_threadpool(extract_playlist, url)
         if items:
             items = await _annotate_in_library(items)
             return {"items": items, "platform": items[0].get("platform")}
-    except VideoSummaryError:
-        pass
+    except VideoSummaryError as exc:
+        if youtube_playlist:
+            failure = classify_platform_error(exc)
+            return JSONResponse({'detail': f'无法读取 YouTube 播放列表：{failure.hint}',
+                                 'error_code': failure.code}, status_code=400)
+    if youtube_playlist:
+        raise HTTPException(status_code=404, detail='没有找到可导入的公开视频，请核对播放列表链接')
 
     try:
         if zhihu_cookies and zhihu.match(url):

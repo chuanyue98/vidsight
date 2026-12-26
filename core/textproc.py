@@ -20,7 +20,11 @@ from core.models import SubtitleLine, VideoSummaryError
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 _HWS_RE = re.compile(r"[ \t]+")
-_EXTRACT_URL_RE = re.compile(r"https?://[^\s\u4e00-\u9fff]+")
+_EXTRACT_URL_RE = re.compile(r"https?://[^\s\u4e00-\u9fff]+", re.IGNORECASE)
+_APPLE_SHARE_RE = re.compile(
+    r"https?://podcasts\.apple\.com/(?:[^\s\"'<>/?#]+/)*id\d+/?(?:[?#][^\s\"'<>\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]*)?",
+    re.IGNORECASE,
+)
 _TRAILING_SHARE_PUNCT_RE = re.compile(r"[。、！!？?，,；;：:」』「『~～…\u3000-\u303f\uff00-\uffef]+$")
 _ESCAPED_URL_CHARS_RE = re.compile(r"\\([?&=/#:])")
 _SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])\s*|\n+")
@@ -219,6 +223,11 @@ def normalize_url(url: str) -> str:
     match = _EXTRACT_URL_RE.search(url)
     if match:
         url = match.group(0)
+        # Apple Podcasts puts the localized show name before the numeric ID.
+        if url.lower().startswith(('https://podcasts.apple.com/', 'http://podcasts.apple.com/')):
+            apple = _APPLE_SHARE_RE.match(match.string, match.start())
+            if apple:
+                url = urllib.parse.quote(apple.group(0), safe=":/?&=+#%[]!$'()*+,;~@")
         while True:
             stripped = _TRAILING_SHARE_PUNCT_RE.sub("", url)
             if stripped.endswith(")") and stripped.count(")") > stripped.count("("):

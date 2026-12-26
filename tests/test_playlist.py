@@ -187,6 +187,34 @@ async def test_resolve_playlist_resolve_content_failure_returns_400(monkeypatch,
     assert "403" in response.json()["detail"]
 
 
+@pytest.mark.anyio
+async def test_youtube_playlist_does_not_fall_back_to_one_unrelated_entry(monkeypatch, client):
+    from platforms import collections, resolver
+    monkeypatch.setattr(collections, 'resolve_collection', lambda *a: None)
+    monkeypatch.setattr(ytdlp, 'extract_playlist', lambda *_: [])
+    monkeypatch.setattr(resolver, 'resolve_content', lambda *_: pytest.fail('not a single video'))
+    response = await client.post('/api/playlist/resolve', json={'url': 'https://music.youtube.com/playlist?list=PL123'})
+    assert response.status_code == 404
+    assert '播放列表' in response.json()['detail']
+
+
+@pytest.mark.anyio
+async def test_explicit_feed_without_suffix_keeps_its_route(monkeypatch, client):
+    from platforms import collections
+    from platforms.extractors import podcasts_rss
+    calls = []
+    monkeypatch.setattr(collections, 'check_url_safety', calls.append)
+    monkeypatch.setattr(ytdlp, 'extract_playlist', lambda *_: pytest.fail('not a video playlist'))
+    def feed(url, **kwargs):
+        assert podcasts_rss.match_collection(url)
+        assert podcasts_rss._normalize_feed_url(url) == 'https://example.org/channel'
+        return [{'title': '节目', 'url': 'https://example.org/show', 'platform': 'rss'}]
+    monkeypatch.setattr(podcasts_rss, 'extract_collection', feed)
+    response = await client.post('/api/playlist/resolve', json={'url': 'feed://example.org/channel'})
+    assert response.status_code == 200 and response.json()['platform'] == 'rss'
+    assert calls == ['https://example.org/channel']
+
+
 # ---- /api/playlist/resolve zhihu collection tests ----
 
 @pytest.mark.anyio
