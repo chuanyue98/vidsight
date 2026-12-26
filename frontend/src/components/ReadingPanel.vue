@@ -19,6 +19,7 @@ const props = defineProps({
     type: String,
     default: "",
   },
+  citationLine: { type: Number, default: -1 },
 });
 
 const searchInputRef = ref(null);
@@ -466,7 +467,7 @@ onUnmounted(() => {
             v-for="(l, li) in para"
             :key="li"
             class="rline"
-            :class="{ 'line-active': pi * PARAGRAPH_SIZE + li === activeLineIndex }"
+            :class="{ 'line-active': pi * PARAGRAPH_SIZE + li === activeLineIndex, 'citation-line': pi * PARAGRAPH_SIZE + li === citationLine }"
             :data-start="typeof l.start === 'number' ? l.start : 0"
             :title="`跳转到 ${formatDuration(Math.floor(typeof l.start === 'number' ? l.start : 0))}`"
             @click="seek(typeof l.start === 'number' ? l.start : 0)"

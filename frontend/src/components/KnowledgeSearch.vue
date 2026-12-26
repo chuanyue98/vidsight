@@ -12,15 +12,31 @@ const error = ref("");
 const busy = ref("");
 let active = null;
 const sources = computed(() => answer.value?.items ?? result.value?.items ?? []);
+const citedIds = computed(() => {
+  const data = answer.value;
+  if (!data?.used_llm || !Number.isInteger(data.context_count) || !data.citations) return null;
+  return new Set(data.citations.map((item) => item.id));
+});
 const responseText = computed(() => (answer.value?.answer || "").split(/(\[\d+\])/g));
 function sourceFor(part) {
   const match = /^\[(\d+)\]$/.exec(part);
   return match ? sources.value[Number(match[1]) - 1] : null;
 }
-function openRecord(id) {
+let retainAnswer = false;
+function openRecord(item) {
+  retainAnswer = true;
+  cancel();
   dialog.value.close();
-  emit("open", id);
+  emit("open", item.id, item);
 }
+function onClose() {
+  if (!retainAnswer) reset();
+  retainAnswer = false;
+}
+function reopen() {
+  if (dialog.value && !dialog.value.open) dialog.value.showModal();
+}
+defineExpose({ reopen });
 function cancel() {
   active?.abort();
   active = null;
@@ -79,7 +95,7 @@ async function run(ask = false) {
     ref="dialog"
     class="vs-notebook"
     aria-labelledby="knowledge-title"
-    @close="reset"
+    @close="onClose"
   >
     <header>
       <h2 id="knowledge-title">
@@ -147,7 +163,7 @@ async function run(ask = false) {
                   type="button"
                   class="cite"
                   :title="sourceFor(part).title"
-                  @click="openRecord(sourceFor(part).id)"
+                  @click="openRecord(sourceFor(part))"
                 >
                   {{ part }}
                 </button><template v-else>
@@ -155,6 +171,12 @@ async function run(ask = false) {
                 </template>
               </template>
             </p>
+            <div
+              v-if="citedIds"
+              class="evidence-note"
+            >
+              已选 {{ selected.length }} 条记录，请求包含 {{ answer.context_count }} 条，回答引用 {{ citedIds.size }} 条。请对照原文核实结论。
+            </div>
             <button
               type="button"
               class="vs-btn sm"
@@ -176,10 +198,24 @@ async function run(ask = false) {
               :aria-label="`选取 ${item.title}`"
             >
             <div>
+              <div
+                v-if="citedIds"
+                class="evidence-note"
+              >
+                <template v-if="citedIds.has(item.id)">
+                  回答引用
+                </template>
+                <template v-else-if="index < answer.context_count">
+                  已发送，未引用
+                </template>
+                <template v-else>
+                  未发送，超出输入上限
+                </template>
+              </div>
               <button
                 type="button"
                 class="cite"
-                @click="openRecord(item.id)"
+                @click="openRecord(item)"
               >
                 [{{ index + 1 }}] {{ item.title || item.id }}
               </button>
@@ -209,5 +245,6 @@ form input { flex:1; min-width:0; padding:9px 12px; }
 article input { accent-color:var(--accent); }
 .cite { text-align:left; color:var(--accent-hi); cursor:pointer; border:0; background:transparent; font:inherit; padding:0; overflow-wrap:anywhere; }
 .cite:hover { text-decoration:underline; }
+.evidence-note { font-size: 13px; line-height: 1.5; color: var(--fg-3); margin-bottom: 6px; }
 .answer p { white-space:pre-wrap; color:var(--fg); }
 </style>

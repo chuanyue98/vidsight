@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from web import library
+from web import citation_location, library
 
 # Bound CPU inference per request, not the local text scan. Keep a representative
 # passage per record first, then use spare slots for more passages in small DBs.
@@ -43,7 +43,8 @@ def _passages(
         for field in ("plain_text", "description", "title"):
             text = row[field] or ""
             for start in range(0, len(text), 240):
-                excerpt = text[start : start + 300].strip()
+                window = text[start : start + 300]
+                excerpt = window.strip()
                 if not excerpt:
                     continue
                 folded = excerpt.casefold()
@@ -60,6 +61,7 @@ def _passages(
                     "source_url": row["source_url"] or "",
                     "field": field,
                     "excerpt": excerpt,
+                    "offset": start + len(window) - len(window.lstrip()),
                     "score": score,
                 }
                 if best is None or score > best["score"]:
@@ -95,6 +97,7 @@ def _shortlist(
     where = " AND ".join(filter(None, filters)) or "1"
     with library._connect(db_path) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute('BEGIN')
         rows = conn.execute(
             f"SELECT a.id, a.title, a.source_url, a.description, a.plain_text FROM analyses a "
             f"WHERE {where} ORDER BY a.created_at DESC, a.rowid DESC",
@@ -105,7 +108,21 @@ def _shortlist(
             _passages(rows, q, include_extra=semantic),
             key=lambda pair: (pair[0], pair[1]["score"]),
         )
-    return [item for _, item in ranked]
+        items = [item for _, item in ranked]
+        # Fetch line JSON only for shortlisted records, in the same read snapshot.
+        ids = {item['id'] for item in items if item['field'] == 'plain_text'}
+        if ids:
+            marks = ','.join('?' for _ in ids)
+            evidence = {}
+            for row in conn.execute(f'SELECT id, plain_text, lines_json FROM analyses WHERE id IN ({marks})', tuple(ids)):
+                text, lines = row['plain_text'], row['lines_json']
+                evidence[row['id']] = (citation_location.revision(text, lines), citation_location.anchors(text, lines))
+            for item in items:
+                if item['field'] == 'plain_text':
+                    item['location'] = citation_location.locate(item, q, *evidence[item['id']])
+        for item in items:
+            del item['offset']
+        return items
 
 
 @lru_cache(maxsize=1)

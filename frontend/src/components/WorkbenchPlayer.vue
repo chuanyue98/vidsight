@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watchEffect } from "vue";
 import { debugLog } from "../lib/debug.js";
 import MediaArchiveBar from "./MediaArchiveBar.vue";
 import { useWorkbenchMedia, YOUTUBE_EMBED_HOSTS } from "../composables/useWorkbenchMedia.js";
@@ -8,6 +8,7 @@ const props = defineProps({
   videoId: { type: [String, Number], default: null },
   data: { type: Object, default: null },
   docMode: Boolean,
+  citationTime: { type: Number, default: null },
 });
 const emit = defineEmits(["open-source", "restore", "playback", "time-change", "refresh"]);
 const video = computed(() => props.data?.video);
@@ -17,6 +18,17 @@ const hasOriginal = computed(() => /^https?:\/\//i.test(video.value?.source_url 
 const online = computed(() => onlineOnly.value || !(props.data?.archive?.files || []).some(f => ['audio', 'video'].includes(f.type)));
 const playerRef = ref(null);
 const mediaRef = ref(null);
+
+function applyCitationTime(media, seconds) {
+  if (!media?.readyState || !Number.isFinite(seconds) || seconds < 0 || seconds >= media.duration) return false;
+  media.currentTime = seconds;
+  return true;
+}
+function onLoadedMetadata(event) {
+  if (applyCitationTime(event.currentTarget, props.citationTime)) return;
+  emit('restore', event);
+}
+watchEffect(() => applyCitationTime(mediaRef.value, props.citationTime), { flush: 'post' });
 
 function seekTo(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return;
@@ -130,7 +142,7 @@ defineExpose({ seekTo, handlePlayerMessage });
         class="vs-audio-player"
         :src="player.src"
         @error="onLocalVideoError"
-        @loadedmetadata="emit('restore', $event)"
+        @loadedmetadata="onLoadedMetadata"
         @timeupdate="onTimeUpdate"
         @pause="emit('playback', $event)"
         @ended="emit('playback', $event)"
@@ -148,7 +160,7 @@ defineExpose({ seekTo, handlePlayerMessage });
         controls
         :src="player.src"
         style="width:100%; height:100%; border-radius:8px; background:#000;"
-        @loadedmetadata="emit('restore', $event)"
+        @loadedmetadata="onLoadedMetadata"
         @timeupdate="onTimeUpdate"
         @pause="emit('playback', $event)"
         @ended="emit('playback', $event)"

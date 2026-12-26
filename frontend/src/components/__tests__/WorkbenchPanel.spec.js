@@ -87,6 +87,26 @@ describe("WorkbenchPanel", () => {
     expect(wrapper.get("#wb-duration").text()).toBe("0:00");
   });
 
+  it("checks the exact passage before highlighting a repeated line or seeking", async () => {
+    const lines = [{ start: 10, end: 11, text: '同一句' }, { start: 200, end: 201, text: '同一句' }];
+    const data = makeData({ video: { media_url: 'https://example.org/fixture.mp4' },
+      transcript: { plain_text: '同一句\n同一句', lines, revision: 'old' } });
+    const citation = { id: 'v1', excerpt: '同一句', location: { start: 4, end: 7, revision: 'old', line_index: 1, time_seconds: 200 } };
+    const w = mountPanel({ videoId: 'v1', data, citation });
+    await flushPromises();
+    expect(w.get('.citation-line').attributes('data-start')).toBe('200');
+    const player = w.get('video');
+    Object.defineProperties(player.element, { readyState: { value: 1 }, duration: { value: 230 } });
+    await player.trigger('loadedmetadata');
+    expect(player.element.currentTime).toBe(200);
+    await w.setProps({ data: { ...data, transcript: { ...data.transcript, revision: 'new' } } });
+    expect(w.find('.citation-line').exists()).toBe(false);
+    expect(w.get('.citation-card').text()).toContain('无法核对位置');
+    player.element.currentTime = 0;
+    await player.trigger('loadedmetadata');
+    expect(player.element.currentTime).toBe(0);
+  });
+
   it("renders all summary sections when data is provided", () => {
     const wrapper = mountPanel({ videoId: "v1", data: makeData() });
     expect(wrapper.get("#wb-title").text()).toBe("示例标题");

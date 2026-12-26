@@ -42,7 +42,43 @@ it("retrieves locally first, asks only about selected sources and maps citations
     question: "协作", ids: ["b"], use_llm: true, limit: 1, api_key: "test", model: "example",
   });
   await wrapper.get(".answer .cite").trigger("click");
-  expect(wrapper.emitted("open")).toEqual([["b"]]);
+  expect(wrapper.emitted("open")).toEqual([["b", items[1]]]);
+});
+
+it("keeps the original numbers when only the second of two sent records is cited", async () => {
+  const items = ["甲", "乙", "丙"].map((title) => ({ id: title, title, excerpt: `${title}的原文` }));
+  fetchJson.mockResolvedValueOnce({ items }).mockResolvedValueOnce({
+    items, answer: "依据[2]和[2]", used_llm: true, context_count: 2, citations: [items[1]],
+  });
+  wrapper = mount(KnowledgeSearch);
+  await wrapper.get("input").setValue("课程说明");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  await wrapper.get("footer button").trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".answer").text()).toContain("已选 3 条记录，请求包含 2 条，回答引用 1 条");
+  const records = wrapper.findAll("article");
+  expect(records[0].text()).toContain("已发送，未引用");
+  expect(records[1].text()).toContain("回答引用");
+  expect(records[2].text()).toContain("未发送，超出输入上限");
+  await wrapper.get(".answer .cite").trigger("click");
+  expect(wrapper.emitted("open")).toEqual([["乙", items[1]]]);
+});
+
+it("does not present local fallback excerpts as model citations", async () => {
+  const items = [{ id: "a", title: "A", excerpt: "课程原文" }];
+  fetchJson.mockResolvedValueOnce({ items }).mockResolvedValueOnce({
+    items, citations: items, answer: "[1] 课程原文", used_llm: false, fallback_reason: "模型调用失败",
+  });
+  wrapper = mount(KnowledgeSearch);
+  await wrapper.get("input").setValue("课程说明");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  await wrapper.get("footer button").trigger("click");
+  await flushPromises();
+  expect(wrapper.text()).toContain("本地原文摘录");
+  expect(wrapper.text()).not.toContain("回答引用");
+  expect(wrapper.text()).not.toContain("已发送");
 });
 
 it("discards a search result when the question changes", async () => {

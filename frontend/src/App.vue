@@ -166,6 +166,31 @@ function showScreen(name) {
   if (name === "home") loadLibrary();
 }
 
+const knowledgePanel = ref(null);
+const returnToKnowledge = ref(false);
+const focusedCitation = ref(null);
+
+async function openCitation(id, item) {
+  const citation = item || null;
+  focusedCitation.value = citation;
+  returnToKnowledge.value = true;
+  await viewDetail(id);
+  if (store.activeScreen === 'library') {
+    knowledgePanel.value?.reopen();
+    returnToKnowledge.value = false;
+    focusedCitation.value = null;
+  }
+}
+
+watch(() => store.activeScreen, async screen => {
+  if (screen !== 'library' || !returnToKnowledge.value) return;
+  await nextTick();
+  if (store.activeScreen !== 'library') return;
+  knowledgePanel.value?.reopen();
+  returnToKnowledge.value = false;
+  focusedCitation.value = null;
+});
+
 async function viewDetail(id) {
   if (workbenchPanelRef.value?.isProofreading && id !== workbenchPanelRef.value?.proofreadingVideoId) {
     notify("AI 字幕校对进行中，请稍候再切换", "info");
@@ -552,8 +577,9 @@ defineExpose({
         >
           <template #knowledge>
             <KnowledgeSearch
-              v-if="store.activeScreen === 'library'"
-              @open="viewDetail"
+              v-if="store.activeScreen === 'library' || returnToKnowledge"
+              ref="knowledgePanel"
+              @open="openCitation"
             />
           </template>
         </LibraryPanel>
@@ -591,6 +617,9 @@ defineExpose({
           :video-id="store.currentVideoId"
           :data="store.workbenchData"
           :submitting="submitting"
+          :citation="String(focusedCitation?.id) === String(store.currentVideoId) ? focusedCitation : null"
+          :return-to-knowledge="returnToKnowledge"
+          @return-to-knowledge="showScreen('library')"
           @preview="previewInput = $event"
           @open-chat="store.chatOpen = true"
           @open-rewrite="store.rewriteOpen = true"

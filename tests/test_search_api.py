@@ -66,6 +66,26 @@ def test_local_retrieval_filters_and_verbatim_boundaries(client, monkeypatch, tm
     assert "不可用" in degraded["fallback_reason"]
 
 
+def test_quote_anchors_second_occurrence_and_detects_timing_edit(client, tmp_path):
+    db = tmp_path / 'qa.db'
+    lines = [{'start': 10, 'end': 11, 'text': '重复句'},
+             {'start': 20, 'end': 21, 'text': '前文。' * 120},
+             {'start': 200, 'end': 201, 'text': '重复句：第二处有专属证据'}]
+    plain = '\n'.join(line['text'] for line in lines)
+    library.update_analysis_transcript('r1', plain, '', lines, db)
+    response = client.post('/api/search/ask', json={'question': '第二处有专属证据'})
+    item, = response.json()['citations']
+    loc = item['location']
+    assert plain[loc['start']:loc['end']] == item['excerpt']
+    assert loc['time_seconds'] == 200 and loc['line_index'] == 2
+    assert loc['revision'] == library.load_analysis_detail('r1', db)['transcript']['revision']
+    lines[-1]['start'] += .5
+    library.update_analysis_transcript('r1', plain, '', lines, db)
+    assert loc['revision'] != library.load_analysis_detail('r1', db)['transcript']['revision']
+    doc, = client.post('/api/search/semantic', json={'q': '量子计算依赖'}).json()['items']
+    assert 'time_seconds' not in doc['location']
+
+
 def test_semantic_rerank_masked_mean_and_dedup(client, monkeypatch):
     np = pytest.importorskip("numpy")
     from types import SimpleNamespace
@@ -151,6 +171,30 @@ def test_model_context_settings_and_verified_references(client, monkeypatch):
     monkeypatch.setattr(search_api.summarization, "call_llm", fail)
     failed = client.post("/api/search/ask", json=config).json()
     assert not failed["used_llm"] and failed["items"] and "private" not in str(failed)
+
+
+def test_answer_distinguishes_retrieved_sent_and_referenced_records(client, monkeypatch):
+    items = [
+        {"id": str(i), "field": "plain_text", "excerpt": f"第{i}条课程说明"}
+        for i in range(1, 4)
+    ]
+    monkeypatch.setattr(search_api, "retrieve", lambda *a, **kw: {"items": items, "fallback_reason": ""})
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "server-secret")
+    replies = iter(["第二条[2]，仍是第二条[2]", "第三条[3]"])
+
+    def invoke(**kwargs):
+        context = kwargs["messages"][-1]["content"].splitlines()[2:]
+        assert [json.loads(line)["excerpt"] for line in context] == [i["excerpt"] for i in items[:2]]
+        return next(replies)
+
+    monkeypatch.setattr(search_api.summarization, "call_llm", invoke)
+    payload = {"question": "课程说明", "use_llm": True, "max_input_chars": 125}
+    result = client.post("/api/search/ask", json=payload).json()
+    assert result["items"] == items
+    assert result["context_count"] == 2
+    assert result["citations"] == [items[1]]
+    fallback = client.post("/api/search/ask", json=payload).json()
+    assert not fallback["used_llm"] and fallback["citations"] == items
 
 
 def test_validation(client, monkeypatch):

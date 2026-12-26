@@ -13,7 +13,7 @@ from typing import Any
 from core.archive import safe_archive_id
 from platforms.metadata import PLATFORM_DOMAINS, infer_platform
 from platforms.metadata import platform_label_for as _platform_label_for
-from web import media_archive, migrations
+from web import citation_location, media_archive, migrations
 from web.library_query import fetch_page
 from web.organization import init_organization
 from web.search import init_search
@@ -1196,6 +1196,7 @@ def load_analysis_detail(id: str, db_path: Path, archive_dir: Path | None = None
             "transcript": {
                 "plain_text": row["plain_text"],
                 "timestamped_text": row["timestamped_text"],
+                "revision": citation_location.revision(row['plain_text'], row['lines_json']),
                 "lines": lines_data,
                 "line_count": len(lines_data) if lines_data else len((row["plain_text"] or "").splitlines()),
                 "blocks": blocks_data,

@@ -17,8 +17,10 @@ const props = defineProps({
   videoId: { type: [String, Number], default: null },
   data: { type: Object, default: null },
   submitting: { type: String, default: null },
+  citation: { type: Object, default: null },
+  returnToKnowledge: Boolean,
 });
-const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted", "reanalyze", "retranscribe", "preview"]);
+const emit = defineEmits(["open-chat", "open-rewrite", "refresh", "deleted", "reanalyze", "retranscribe", "preview", "return-to-knowledge"]);
 
 const activeTab = ref("summary");
 const readingPanelRef = ref(null);
@@ -28,6 +30,27 @@ const thoughtsListRef = ref(null);
 const video = computed(() => props.data?.video || null);
 const summary = computed(() => props.data?.summary || null);
 const transcript = computed(() => props.data?.transcript || null);
+const citationCard = ref(null);
+const citationSpan = computed(() => {
+  const ref = props.citation?.location;
+  const original = transcript.value?.plain_text;
+  if (!ref?.revision || ref.revision !== transcript.value?.revision || typeof original !== 'string') return null;
+  // Python offsets count Unicode code points, unlike JS string indices.
+  const chars = Array.from(original);
+  const matched = chars.slice(ref.start, ref.end).join('');
+  if (!matched || matched !== props.citation.excerpt) return null;
+  return { before: chars.slice(Math.max(0, ref.start - 72), ref.start).join(''), matched,
+    after: chars.slice(ref.end, ref.end + 72).join('') };
+});
+const citationLine = computed(() => citationSpan.value ? (props.citation.location.line_index ?? -1) : -1);
+const citationTime = computed(() => citationSpan.value ? (props.citation.location.time_seconds ?? null) : null);
+watch(() => props.citation, async item => {
+  if (!item) return;
+  switchTab('reading');
+  await nextTick();
+  if (props.citation !== item) return;
+  (column.value?.querySelector('.citation-line') || citationCard.value)?.scrollIntoView?.({ block: 'center' });
+}, { flush: 'post', immediate: true });
 const archive = computed(() => props.data?.archive || null);
 const procTime = computed(() => {
   const raw = props.data?.procTime ?? summary.value?.elapsed_seconds;
@@ -372,6 +395,18 @@ defineExpose({
     v-else
     style="display:flex; flex-direction:column; height:100%;"
   >
+    <div
+      v-if="returnToKnowledge"
+      class="citation-return"
+    >
+      <button
+        type="button"
+        class="vs-btn sm"
+        @click="emit('return-to-knowledge')"
+      >
+        返回问答
+      </button>
+    </div>
     <div class="vs-top">
       <div
         id="workbench-tabs"
@@ -644,6 +679,7 @@ defineExpose({
           :video-id="videoId"
           :data="data"
           :doc-mode="docMode"
+          :citation-time="citationTime"
           @open-source="onOpenSource"
           @refresh="emit('refresh', $event)"
           @restore="restorePlayback"
@@ -1013,8 +1049,31 @@ defineExpose({
             class="vs-eyebrow"
             style="display: block; margin-bottom: 12px;"
           >全文字幕转写</span>
+          <section
+            v-if="citation"
+            ref="citationCard"
+            class="citation-card"
+            aria-label="引用原文"
+          >
+            <p v-if="citationTime !== null">
+              引用位置 {{ formatDuration(citationTime) }}
+            </p>
+            <p
+              v-if="citationSpan"
+              class="citation-excerpt"
+            >
+              {{ citationSpan.before }}<mark>{{ citationSpan.matched }}</mark>{{ citationSpan.after }}
+            </p>
+            <template v-else>
+              <p>{{ citation.location ? '原文已更新或无法核对位置，以下是当时的摘录。' : '以下是引用摘录，未提供可定位的原文位置。' }}</p>
+              <p class="citation-excerpt">
+                {{ citation.excerpt }}
+              </p>
+            </template>
+          </section>
           <ReadingPanel
             ref="readingPanelRef"
+            :citation-line="citationLine"
             :transcript="transcript"
             :active-tab="activeTab"
             @seek="seekTo"
@@ -1026,6 +1085,11 @@ defineExpose({
 </template>
 
 <style scoped>
+.citation-return { padding: 6px 16px; background: var(--ink-1); border-bottom: 1px solid var(--line); }
+.citation-card { margin-bottom: 18px; padding: 12px; border-inline-start: 2px solid var(--accent); background: var(--ink-2); }
+.citation-card > p { margin: 8px 0 0; font-size: 13px; }
+.citation-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.citation-excerpt mark, :deep(.citation-line) { background: var(--signal-8); color: var(--signal-0); }
 .saved-link { width: min(620px, 100%); margin: auto; padding: 28px; overflow: auto; overflow-wrap: anywhere; }
 .saved-link h2 { margin: 10px 0; }
 .saved-link p { color: var(--fg-3); font-size: 14px; line-height: 1.6; }

@@ -102,6 +102,8 @@ def _answer(request: LibraryAskRequest, result: dict[str, Any]) -> dict[str, Any
     return {
         **result,
         "used_llm": True,
+        # Numbering always follows items[:context_count], not the smaller citations list.
+        "context_count": len(context),
         "answer": answer,
         "citations": [item for i, item in enumerate(items, 1) if str(i) in refs],
     }
