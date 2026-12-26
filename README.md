@@ -153,6 +153,21 @@ uv run --no-sync vidsight agent "字幕.srt" --no-llm
 - 标准输出只返回一行 UTF-8 JSON，日志走标准错误。成功时 `version=1`、`ok=true`，检查 `summary.mode`、`summary.overview`、`summary.key_points`、`saved`、`record_id`、`reused`。`summary.truncated_input=true` 表示只总结了部分原文，旧记录缺少信息时为 `null`。`--include-transcript` 额外返回 `transcript` 字符串。失败时 `ok=false`，使用 `error.code` 和 `error.message`。退出码 `0` 表示成功，`1` 表示运行失败，`2` 表示输入或配置问题，`130` 表示用户中断。不要在平台限制或模型失败时自动重复提交。
 - `--db-path` 不接受空值或纯空白，路径相对于调用者当前目录，`agent` 会在指定数据库旁使用同名加 `.archives` 的归档目录。普通 `summarize --json` 保持与 `summarize --format json` 一致，只返回摘要。旧命令仍支持自动发现服务，设置了数据库路径或使用临时测试环境时跳过自动发现。
 
+### 让 Agent 看画面，而不只是读摘要
+
+这些命令可以分别执行，不需要 Web 服务，也不自动写入内容库。只处理有权保存的音视频；无法访问原媒体时，改用已获授权的本地文件。
+
+```powershell
+# 只下载：JSON 的 path 是实际写出的文件，支持空格和中文路径
+vidsight download "公开媒体链接" -o media --json
+# Agent 能读视频：直接使用返回的 path；读不了则对这个本地文件抽帧
+vidsight frames "media/视频.mp4" -o screenshots --count 12 --ocr
+# 需要口播文字时才执行，OCR 不替代 ASR
+vidsight transcribe "media/视频.mp4" --format srt --asr-backend faster-whisper -o speech.srt
+```
+
+`frames` 依赖 FFmpeg 与 ffprobe，返回 JPEG 路径、计划抽样秒数和可选的 OCR 结果；漏帧或 OCR 失败都有标记。抽样不是逐帧分析。`extract --save` 如入库失败会保留已生成的输出，但返回非零退出码；不带 `--save` 仍只提取。
+
 ### 其他命令
 
 ```bash

@@ -79,7 +79,18 @@ TOPICS = {
     "ask": Topic(
         "根据已保存的原文提问，需要摘要模型密钥", (("查询具体内容", "ID", "核心结论是什么？"),)
     ),
-    "download": Topic("下载公开媒体到本地目录", (("选择输出目录", "URL", "-o", "downloads"),)),
+    "download": Topic(
+        "下载公开媒体到本地目录",
+        (("选择输出目录", "URL", "-o", "downloads"),
+         ("给 Agent 返回实际下载路径", "URL", "-o", "downloads", "--json")),
+        ("--json 成功返回 path（绝对路径）；失败返回 error，不分析、不入库。",),
+    ),
+    "frames": Topic(
+        "为 Agent 从本地视频按时间抽帧，可选 OCR，不入库",
+        (("抽取画面并识别画面文字", "clip.mp4", "-o", "frames", "--count", "12", "--ocr"),),
+        ("stdout 返回一行 JSON，frames 包含 path、time_seconds 和可选的 ocr_text / ocr_error。",
+         "time_seconds 是计划抽样时间，不是逐帧字幕；有口播请另用 transcribe。"),
+    ),
     "models": Topic("查看、校验、安装或删除本地转写模型"),
     "models list": Topic("列出模型 ID、安装状态和占用空间", (("查看模型",),)),
     "models verify": Topic("校验一个或全部模型的完整性", (("校验全部模型",),)),
@@ -96,14 +107,14 @@ _MODULES = {"extract": "extract_cmd", "list": "list_cmd", "export": "export_cmd"
 _GROUPS = {
     "获取与总结": ("agent", "transcribe", "extract", "summarize"),
     "内容库": ("list", "search", "export", "ask"),
-    "下载与模型": ("download", "models"),
+    "媒体与模型": ("download", "frames", "models"),
 }
 _ID_NOTE = "ID 取自 agent 的 record_id 或 list / search --json 的 items[].id。独立库请沿用相同的 --db-path。"
 _AGENT_OUTPUT = (
     "stdout 为一行 UTF-8 JSON，日志走 stderr。先检查 version=1 和 ok。",
     "成功时读取 summary.mode（local 或 llm）、summary.overview 和 summary.key_points。",
     "summary.truncated_input 为 true 时只总结了部分原文，不能当作全文摘要。旧记录缺少信息时返回 null。",
-    "--include-transcript 额外返回 transcript。saved 表示已入库，reused 表示复用，临时结果的 record_id 为 null。",
+    "--include-transcript 额外返回 transcript；仅有画面分析的记录可能为空。saved 表示已入库，reused 表示复用，临时结果的 record_id 为 null。",
     "失败时读取 error.code 和 error.message。preview_only、login_required 或 verification_required 表示未取得完整内容，请停止并说明原因。",
     "asr_disabled 可改用字幕文件。llm_unavailable 表示缺少匹配密钥。失败或中断后请勿自动重复提交。",
 )

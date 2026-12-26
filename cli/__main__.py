@@ -40,6 +40,11 @@ def download_main(argv: list[str] | None = None) -> int:
     return _main(argv)
 
 
+def frames_main(argv: list[str] | None = None) -> int:
+    from cli.frames import main as _main
+    return _main(argv)
+
+
 def models_main(argv: list[str] | None = None) -> int:
     from cli.models import main as _main
     return _main(argv)
@@ -51,9 +56,11 @@ def extract_main(argv: list[str] | None = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if argv is None and hasattr(sys.stdout, 'reconfigure') and not sys.stdout.isatty():
-        # Agent processes on Windows decode redirected CLI output as UTF-8.
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    if argv is None:
+        # Agent processes on Windows decode both redirected streams as UTF-8.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, 'reconfigure') and not stream.isatty():
+                stream.reconfigure(encoding='utf-8', errors='replace')
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] == '--':
         return show_help([])
@@ -76,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         "export": export_main,
         "ask": ask_main,
         "download": download_main,
+        "frames": frames_main,
         "models": models_main,
         "extract": extract_main,
     }

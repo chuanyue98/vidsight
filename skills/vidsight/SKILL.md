@@ -14,6 +14,15 @@ Prefer the local CLI when working on the same computer as the development instal
 - Read the single UTF-8 JSON object on stdout. Check `version == 1` and `ok`. A successful response includes `summary`, `saved`, `record_id`, `reused` and optionally `transcript`. Report a save only if `saved` is true. Distinguish `summary.mode == "local"` from a model-generated summary. If `summary.truncated_input` is true, disclose that only the beginning was summarized. A null value means coverage is unknown. On failure report `error.code` and `error.message`. Exit codes are 0 for success, 1 for processing errors, 2 for input or configuration errors and 130 for interruption. Never resubmit a failed or interrupted analysis through another entry point automatically.
 - For long videos allow time for transcription. Use the HTTP workflow below when the user prefers background jobs, a remote instance or the CLI is unavailable. Select the method before submitting a task.
 
+## When the question is about what happens on screen
+
+Keep download, viewing, OCR, and transcription separate. A transcript answers what was said, not what was shown. Use only a video the user is permitted to access and save; do not work around required login, verification, or access restrictions. If the media is unavailable, report that and ask for an authorized local copy. Never infer video content from a caption, description, or cover alone.
+
+1. **Acquire the file only if needed.** A user-provided local file skips download. Otherwise run `vidsight download INPUT -o MEDIA_DIR --json` and check `ok` and `path`. This does not call a model, transcribe, or create a library record. Use a task directory unless the user asks to keep the media.
+2. **If your current tool genuinely supports video input**, use the returned local file directly. Do not assume image support means video support, or that video input includes audio. Confirm before sending a local file to an external service if the user has not authorized it.
+3. **If you can read only images**, run `vidsight frames VIDEO_FILE -o FRAME_DIR --count 12`. Read the JPEGs in order and use `frames[].time_seconds` as approximate sampling points. Add `--ocr` for `ocr_text` on those frames; an empty result does not imply no speech or text between frames. If needed, rerun with a higher count, or work with a shorter segment supplied by the user. Disclose that sampled frames are not a continuous view.
+4. **If you need speech**, reuse official subtitles when available (`vidsight extract INPUT --format srt`), or run `vidsight transcribe VIDEO_FILE --format srt --asr-backend faster-whisper`. Keep OCR text and spoken subtitles separate. For cached `agent --include-transcript` results, verify the transcript is nonempty; a visual-only summary can legitimately lack one. Do not automatically re-run analysis.
+
 ## HTTP configuration
 
 The following environment variables are expected in the terminal environment:

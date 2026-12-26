@@ -198,7 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"错误: 不支持的输出格式: {fmt!r}", file=sys.stderr)
         return 1
 
-    # Save to library if requested
+    # Keep useful extraction output even if the requested save fails.
+    exit_code = 0
     if args.save:
         try:
             from core.perception import build_raw_payload
@@ -209,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
             payload = build_raw_payload(item, _build_entry_id(item))
             save_analysis(payload, db_path, replace_raw_only=True)
         except Exception as exc:
-            print(f"警告: 无法保存到知识库: {exc}", file=sys.stderr)
+            print(f"错误: 无法保存到知识库: {exc}", file=sys.stderr)
+            exit_code = 1
 
     # Output
     if args.output:
@@ -232,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(output_content)
 
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
